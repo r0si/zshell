@@ -1,51 +1,49 @@
-# 👑 Zshell
+# Zshell
 
-**Self-hosted C2 framework with a native Qt 6 Windows console.** The Go Teamserver (`zshell-server.exe`) with embedded pure-Go SQLite and payload factory pairs with a native Windows Qt 6 Widgets desktop client (`dist/zshell-qt/zshell-qt.exe`): no separate server setup, no account and no password locally. Open the app and the console is ready to operate: <!--fact:tasks-->284<!--/fact--> implant task specs, 9 transports, a server-side payload factory and an AI copilot.
+Zshell is a self-hosted C2 framework. The server is a single Go binary with an embedded SQLite database; the operator console is a native Windows app built with Qt 6 Widgets. The build script compiles both and packages them together, and the packaged client starts its own server on loopback, so a local run needs no setup or login.
 
 [![CI](https://github.com/r0si/zshell/actions/workflows/ci.yml/badge.svg)](https://github.com/r0si/zshell/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **English** · [中文](README.zh.md)
 
-> ⚠️ **Authorized security testing only.** Hold explicit written permission from the system owner before using Zshell against anything. See [LICENSE](LICENSE).
+> Only use Zshell on systems you own or have written permission to test. See [LICENSE](LICENSE).
 
-![Zshell operations dashboard](docs/assets/screens/dashboard.png)
-
-## Quick start
-
-Build the Windows Qt 6 Widgets client and bundled Teamserver into `dist/zshell-qt/`:
+## Build and run
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-qt-client.ps1
 ```
 
-- **Run:** launch `dist/zshell-qt/zshell-qt.exe`. There is no login locally: the client auto-starts the bundled `zshell-server.exe` on loopback (`127.0.0.1:0` with `-local-loopback-noauth`), so opening the app goes straight to the dashboard.
-- **Remote access (optional):** a headless server is still available for VPS deployments with login (`go build -o zshell-server ./cmd/server`), and the Qt client can connect to remote teamservers from the connection dialog.
-- **State:** SQLite database, payloads, plugins and logs live under `%APPDATA%\Zshell\data`.
-- **TLS:** the loopback console uses a self-signed certificate; beacon listeners honor `server.tls_enabled` and the Qt client supports SHA-256 certificate pinning (TOFU) for remote teamservers.
+The script builds `zshell-server.exe`, compiles the Qt client, runs its tests, and writes the result to `dist/zshell-qt/`. Start `dist/zshell-qt/zshell-qt.exe`.
 
-## What's inside
+- The client starts the bundled `zshell-server.exe` on `127.0.0.1` with `-local-loopback-noauth` and opens the console. Local mode has no login.
+- To use a remote teamserver, build the headless server with `go build -o zshell-server ./cmd/server` and connect from the client's connection dialog. Remote servers keep the normal login flow.
+- Local state lives in `%APPDATA%\Zshell\data`: the SQLite database, generated payloads and logs.
+- Loopback traffic uses a self-signed certificate. Beacon listeners follow `server.tls_enabled`. For remote servers the client pins the certificate by SHA-256 on first connection.
 
-| | |
-|---|---|
-| 🚀 **Native Qt 6 desktop, zero external DB** | Native C++20 / Qt 6.8 Widgets client (`client-qt/`) paired with the Go Teamserver and pure-Go SQLite; loopback-only local mode with no account or password (TLS TOFU pinning & native dialogs). |
-| 🧬 **Payload factory** | EXE / DLL / PowerShell / ELF, XOR stagers, shellcode, Donut and one-liners, cross-compiled server-side. |
-| 📡 **Transports** | HTTP(S), WSS, gRPC, mTLS, H2C, TCP, DNS, ICMP, SSH and **MQTT** (embedded broker or external), plus SMB/TCP P2P and external C2. |
-| 🤖 **AI copilot** | DeepSeek, OpenAI, Claude, Command Code or any OpenAI-compatible gateway, with tool calling. Optional event-driven read-only autopilot (`ai.auto_summarize_on_connect`, `ai.auto_triage_alerts`) writes host-onboarding and alert-triage briefings to the notification feed without firing commands. |
-| 🛡️ **OPSEC** | Pre-flight rule engine and read-only task dry run (`POST /api/tasks/preflight`), AMSI/ETW evasion and sleep masks, plus build-time static footprint scrubbing (Go build-info/version erasure) with an honest `evasion_selfcheck` report on every build. |
-| 🧩 **Extensible** | <!--fact:plugins-->0<!--/fact--> drop-in plugins, a scripting engine, workflow automation, a full OpenAPI surface, an external **MCP** tool listener, on-demand runtime memory modules (`exec_module`), and a dedicated read-only payload hosting port. |
-| 📦 **Fleet rollouts** | Signed agent release registry and cohort-by-cohort upgrades with observation windows, automatic pause/rollback on failure, and version-confirmed success (see [docs/RELEASES_ROLLOUTS.md](docs/RELEASES_ROLLOUTS.md)). |
+## What it does
 
-<!--fact:tasks-->284<!--/fact--> task specs live in one registry consumed by both server and agent: access (shell, BOF, execute-assembly, token and credential operations), lateral movement (WMI, WinRM, PsExec, PTH, SOCKS5), persistence, evasion, collection and recon. The registry is exposed at `GET /api/tasks/specs`.
+The server and agent share one task registry in `pkg/protocol`: <!--fact:tasks-->284<!--/fact--> specs covering shell, BOF, execute-assembly, token and credential operations, WMI/WinRM/PsExec/PTH/SOCKS5, persistence, evasion, collection and recon. `GET /api/tasks/specs` returns the list.
+
+Beacons can talk HTTP(S), WSS, gRPC, mTLS, H2C, TCP, UDP, QUIC, DNS, ICMP, SSH and MQTT (embedded or external broker), with SMB/TCP P2P and external C2 for relays. The payload factory builds EXE, DLL, PowerShell and ELF artifacts on the server, including stagers, shellcode, Donut and one-liners.
+
+HTTP beacon traffic can be shaped with Malleable C2 profiles: Cobalt Strike `.profile` files can be imported, and JSON profiles describe request and response transforms, headers, status codes and placement copies. The Qt client also has a live remote desktop view with clipboard sync.
+
+The AI copilot works with OpenAI, DeepSeek, Anthropic (Claude), Command Code or any OpenAI-compatible endpoint, and can call tools. Two optional read-only jobs (`ai.auto_summarize_on_connect`, `ai.auto_triage_alerts`) write onboarding and alert-triage briefings to the notification feed; they never dispatch commands.
+
+OPSEC checks run before a task is queued, and `POST /api/tasks/preflight` performs the same checks as a dry run. Builds can enable AMSI/ETW evasion and sleep masks, and the build-time hardening step erases Go build-info and version strings and reports what it actually did in `evasion_selfcheck`.
+
+Other pieces: signed agent releases with phased rollouts and rollback ([docs/RELEASES_ROLLOUTS.md](docs/RELEASES_ROLLOUTS.md)), runtime memory modules (`exec_module`), an external MCP listener, a dedicated payload hosting port, automation rules and webhooks, and an OpenAPI description in `api/openapi.yaml`.
 
 ## Configuration
 
-One YAML file: [config.example.yaml](config.example.yaml) is the reference; copy it to `config.yaml` (or let the Teamserver initialize it on first start) — the server fills in missing secrets and preserves the file across restarts. You can edit `config.yaml` directly or override values via `FORGEC2_*` environment variables (`FORGEC2_HOST`, `FORGEC2_PORT`, `FORGEC2_AI_API_KEY`, `FORGEC2_BEACON_KEY`, …). The knobs that matter on day one are `server.port` / `server.tls_enabled`, `implant.default_interval` / `default_jitter`, `ai.provider` / `api_key` / `model`, and `rate_limit.beacon.*`.
+`config.example.yaml` is the reference. Copy it to `config.yaml`, or let the server create it on first start; missing secrets are filled in and the file is kept across restarts. Edit `config.yaml` directly or override values with `FORGEC2_*` environment variables such as `FORGEC2_HOST`, `FORGEC2_PORT`, `FORGEC2_AI_API_KEY` and `FORGEC2_BEACON_KEY`. The settings most people touch first are `server.port`, `server.tls_enabled`, `implant.default_interval`, `implant.default_jitter`, `ai.provider`, `ai.api_key`, `ai.model` and `rate_limit.beacon.*`.
 
 ## Requirements
 
-Go <!--fact:go-->1.26<!--/fact--> (pure Go, no CGO) for the Teamserver and implants, plus Qt 6.8.3 (`win64_mingw` + `qtwebsockets`), MinGW 13.1, CMake 3.24+, and Ninja on Windows 10/11 for the desktop client (`scripts/install-qt6.ps1` provisions the Qt toolchain). `scripts/build-qt-client.ps1` builds and packages `dist/zshell-qt/`, and the test suites, gates and formatting rules are listed in the repository's agent instructions.
+Go <!--fact:go-->1.26<!--/fact--> (pure Go, no CGO) for the server and implants. The Windows client needs Qt 6.8.3 (`win64_mingw` with `qtwebsockets`), MinGW 13.1, CMake 3.24+ and Ninja on Windows 10/11; `scripts/install-qt6.ps1` installs the Qt toolchain. `scripts/build-qt-client.ps1` builds and packages `dist/zshell-qt/`. Tests, gates and formatting rules are listed in the repository's agent instructions.
 
 ## Legal
 
-Zshell is for **authorized security testing only**. You must hold explicit written permission from the owner before using it against any system. See [LICENSE](LICENSE).
+Zshell is for authorized security testing only. You must hold explicit written permission from the owner before using it against any system. See [LICENSE](LICENSE).
