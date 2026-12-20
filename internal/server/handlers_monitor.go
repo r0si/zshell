@@ -334,6 +334,29 @@ func (m *MonitorCollector) triggerAlert(rule *db.AlertRule, source, sourceName, 
 	})
 
 	slog.Warn("Alert triggered", "type", rule.Type, "source", source, "message", alert.Message)
+
+	// Automatic AI alert triage. triggerAlert already dedupes on
+	// (rule_id, source, active), so this fires once per newly raised alert.
+	// Agent-sourced alerts carry their agent id (and tenant) into the prompt;
+	// server-wide alerts (source "system") have no agent, only the host label.
+	triageEvt := Event{
+		Type:      EventAlertTriggered,
+		TenantID:  alert.TenantID,
+		AgentHost: alert.SourceName,
+		Timestamp: time.Now(),
+		Data: map[string]interface{}{
+			"rule":   rule.Type,
+			"detail": alert.Message,
+		},
+	}
+	if alert.Source != "" && alert.Source != "system" {
+		triageEvt.AgentID = alert.Source
+		triageEvt.Data["agent_id"] = alert.Source
+	}
+	if alert.SourceName != "" {
+		triageEvt.Data["hostname"] = alert.SourceName
+	}
+	m.server.triggerAutoRun(triageEvt)
 }
 
 func (m *MonitorCollector) getSeverity(ruleType string) string {

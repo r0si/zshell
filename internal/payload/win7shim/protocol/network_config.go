@@ -27,18 +27,45 @@ const NetworkConfigOverWireInfo = "sovereign-network-config-v1"
 // register, and receives the live network config (which the operator can rotate
 // without rebuilding the implant) on first check-in.
 type NetworkConfig struct {
-	C2URL           string `json:"c2_url"`
-	Protocol        string `json:"protocol"`
-	BeaconTransport string `json:"beacon_transport"`
-	Interval        int    `json:"interval"`
-	Jitter          int    `json:"jitter"`
-	UserAgent       string `json:"user_agent"`
-	Proxy           string `json:"proxy"`
-	SkipTLSVerify   bool   `json:"skip_tls"`
-	DNSDomain       string `json:"dns_domain"`
-	DNSServer       string `json:"dns_server"`
-	DomainFront     string `json:"domain_front"`
-	BeaconURI       string `json:"beacon_uri"`
+	C2URL            string `json:"c2_url"`
+	Protocol         string `json:"protocol"`
+	BeaconTransport  string `json:"beacon_transport"`
+	Interval         int    `json:"interval"`
+	Jitter           int    `json:"jitter"`
+	UserAgent        string `json:"user_agent"`
+	Proxy            string `json:"proxy"`
+	SkipTLSVerify    bool   `json:"skip_tls"`
+	DNSDomain        string `json:"dns_domain"`
+	DNSServer        string `json:"dns_server"`
+	DomainFront      string `json:"domain_front"`
+	MalleablePrepend string `json:"malleable_prepend"`
+	MalleableAppend  string `json:"malleable_append"`
+	// MalleableRespDecode carries the serialized output transforms of the
+	// active malleable profile (e.g. "base64;xor:microsoft") so the agent can
+	// reverse them on every beacon response. Empty when no profile preset is
+	// active (the agent then skips transform decoding).
+	MalleableRespDecode string `json:"malleable_resp_decode"`
+	// Request-side transforms applied by the agent to outbound beacons and
+	// stripped by the server on inbound.
+	RequestPrepend string            `json:"request_prepend"`
+	RequestAppend  string            `json:"request_append"`
+	RequestHeaders map[string]string `json:"request_headers"`
+	BeaconURI      string            `json:"beacon_uri"`
+	// BeaconURIs is the comma-joined per-beacon URI rotation pool from the
+	// active profile. Empty disables rotation (fixed BeaconURI). Old agents
+	// ignore unknown fields, so adding it is wire-compatible.
+	BeaconURIs string `json:"beacon_uris,omitempty"`
+	// UserAgents is the newline-joined User-Agent rotation pool. Empty keeps
+	// the single UserAgent + built-in pool behavior.
+	UserAgents string `json:"user_agents,omitempty"`
+	// ParameterNames is the newline-joined junk-query name pool. Empty keeps
+	// random names.
+	ParameterNames string `json:"parameter_names,omitempty"`
+	// RequestHeaderPool is the newline-joined "Name: value" decoy header pool;
+	// the agent sends one random entry per beacon. Empty disables rotation.
+	RequestHeaderPool string `json:"request_header_pool,omitempty"`
+	// v2 placements JSON [{target,chain}] cover copies; empty = body only.
+	MalleablePlacement string `json:"malleable_placement"`
 }
 
 // DeriveNetworkConfigKey derives the AES-256-GCM key used to encrypt/decrypt

@@ -1,5 +1,6 @@
 #include "ui/workspaces/screen_canvas_widget.h"
 
+#include "net/live_desktop_client.h"
 #include "ui/theme/theme_tokens.h"
 
 #include <QKeyEvent>
@@ -167,6 +168,55 @@ void ScreenCanvasWidget::submitJpegFrame(const QByteArray& jpegBytes) {
     if (m_worker) {
         m_worker->submitFrame(jpegBytes);
     }
+}
+
+bool ScreenCanvasWidget::applyTileSignal(const QJsonObject& signal) {
+    const auto frame = zshell::net::parseTileSignal(signal);
+    if (!frame.has_value() || !frame->isValid()) {
+        return false;
+    }
+    QImage composed;
+    if (frame->full) {
+        composed = QImage(frame->width, frame->height, QImage::Format_RGB32);
+        if (composed.isNull()) {
+            return false;
+        }
+        composed.fill(Qt::black);
+    } else {
+        // A delta frame only makes sense on top of a full frame of exactly
+        // this capture size; anything else is stale and is dropped.
+        if (m_currentFrame.isNull() || m_currentFrame.width() != frame->width ||
+            m_currentFrame.height() != frame->height) {
+            return false;
+        }
+        composed = m_currentFrame;
+    }
+
+    QPainter painter(&composed);
+    int painted = 0;
+    for (const zshell::net::LiveTile& tile : frame->tiles) {
+        const QByteArray bytes = QByteArray::fromBase64(tile.data.toLatin1());
+        QImage image;
+        if (!image.loadFromData(bytes) || image.isNull()) {
+            continue;
+        }
+        if (image.width() != tile.w || image.height() != tile.h) {
+            image = image.scaled(tile.w, tile.h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+        painter.drawImage(tile.x, tile.y, image);
+        ++painted;
+    }
+    painter.end();
+    if (painted == 0) {
+        return false;
+    }
+    m_currentFrame = composed;
+    m_lastTilePaintCount = painted;
+    update();
+    if (m_worker) {
+        emit frameUpdated(m_currentFrame.size(), m_worker->decodedCount(), m_worker->droppedCount());
+    }
+    return true;
 }
 
 void ScreenCanvasWidget::setInteractiveInputEnabled(bool enabled) {
@@ -372,10 +422,13 @@ QString ScreenCanvasWidget::mapQtKeyToRemoteKey(const QKeyEvent* event) {
     case Qt::Key_Right:
         return QStringLiteral("right");
     case Qt::Key_Shift:
+        return QStringLiteral("shift");
     case Qt::Key_Control:
+        return QStringLiteral("ctrl");
     case Qt::Key_Alt:
+        return QStringLiteral("alt");
     case Qt::Key_Meta:
-        return {};
+        return QStringLiteral("meta");
     default:
         break;
     }

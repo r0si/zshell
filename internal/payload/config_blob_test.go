@@ -79,7 +79,7 @@ func TestBuildConfigBlobCarriesBeaconURIAndMethod(t *testing.T) {
 		BeaconURI: "/custom/beacon",
 		Method:    "GET",
 	}
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	keyHex, ok := recoverBlobKeyHex(sConfigKey)
 	if !ok {
 		t.Fatal("failed to recover per-build key")
@@ -114,7 +114,7 @@ func TestBuildConfigBlobRoundTrip(t *testing.T) {
 		DNSDomain:     "dns.evil.test",
 	}
 
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	if blob == "" || sConfigKey == "" {
 		t.Fatal("buildConfigBlobKeyed returned empty")
 	}
@@ -188,7 +188,7 @@ func TestBuildLdflagsUsesSingleConfigBlob(t *testing.T) {
 		SelfCheck: true,
 	}
 
-	ldflags, blob, sConfigKey := buildLdflags(cfg, "windows")
+	ldflags, blob, sConfigKey := buildLdflags(cfg, defaultMalleableProfile(), "windows")
 
 	// The config blob and its key are delivered via a generated temp source
 	// file (writeConfigInjectFile), NOT the go build argv (B2), so they must
@@ -219,7 +219,7 @@ func TestBuildLdflagsUsesSingleConfigBlob(t *testing.T) {
 		t.Errorf("windowsgui flag missing: %s", ldflags)
 	}
 	// Linux must NOT include windowsgui.
-	ldflagsLinux, _, _ := buildLdflags(cfg, "linux")
+	ldflagsLinux, _, _ := buildLdflags(cfg, defaultMalleableProfile(), "linux")
 	if containsString(ldflagsLinux, "-H=windowsgui") {
 		t.Errorf("linux build should not include -H=windowsgui")
 	}
@@ -301,7 +301,7 @@ func TestBuildConfigBlobKeyedRoundTrip(t *testing.T) {
 		Jitter:    9,
 		BeaconKey: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
 	}
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	if blob == "" || sConfigKey == "" {
 		t.Fatal("buildConfigBlobKeyed returned empty")
 	}
@@ -369,7 +369,7 @@ func TestBuildConfigBlobKeyedRoundTrip(t *testing.T) {
 	}
 
 	// Distinct builds must use distinct keys (no fleet-wide constant remains).
-	_, sConfigKey2 := buildConfigBlobKeyed(cfg)
+	_, sConfigKey2 := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	if sConfigKey2 == sConfigKey {
 		t.Errorf("per-build keys must differ between builds")
 	}
@@ -388,7 +388,7 @@ func TestConfigBlobCarriesBeaconRandomization(t *testing.T) {
 		BeaconRandomization: "gaussian",
 		MaxRandomIntervalMs: 5000,
 	}
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	if blob == "" || sConfigKey == "" {
 		t.Fatal("buildConfigBlobKeyed returned empty")
 	}
@@ -439,7 +439,7 @@ func TestConfigBlobCarriesModuleHostWatchDir(t *testing.T) {
 		Jitter:             25,
 		ModuleHostWatchDir: "OtherPlugins",
 	}
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	if blob == "" || sConfigKey == "" {
 		t.Fatal("buildConfigBlobKeyed returned empty")
 	}

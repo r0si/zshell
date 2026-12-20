@@ -88,6 +88,13 @@ func (s *Server) buildToolsForContext(reqCtx *aiReqCtx) []toolDef {
 		if !ok || policy.Hidden || (policy.GlobalOnly && reqCtx.Principal.TenantID != 0) || !reqCtx.Principal.hasPermission(s.db, policy.Permission) {
 			continue
 		}
+		// An automatic run is only shown the read-only toolset: mutating tools
+		// are not advertised at all, so the model plans inside the policy
+		// instead of repeatedly proposing refused actions. It also never sees
+		// GlobalOnly tools: those executors are not tenant-scoped.
+		if reqCtx.ApprovalMode == aiApprovalAutoReadOnly && !autoReadOnlyAllowed(tool.Function.Name) {
+			continue
+		}
 		filtered = append(filtered, tool)
 	}
 	if reqCtx.Principal.hasPermission(s.db, db.PermAIUse) && len(reqCtx.KnowledgeCollectionIDs) > 0 {
@@ -153,11 +160,28 @@ func (s *Server) authorizeAITool(reqCtx *aiReqCtx, name, argsJSON string) (bool,
 		return true, ""
 	}
 	policy, exists := aiToolPolicies[name]
-	if !exists || policy.Hidden || (policy.GlobalOnly && reqCtx.Principal.TenantID != 0) {
+	if !exists || policy.Hidden {
+		return false, `{"error":"tool is not available to the AI assistant"}`
+	}
+	// Automatic runs are read-only by construction: only tenant-safe read
+	// tools run, and everything else is refused without an approval intent
+	// (there is no operator conversation to approve it in). This check sits
+	// before the GlobalOnly gate so a mutating GlobalOnly tool reports the
+	// read-only refusal, and before the ApprovedIntent shortcut so a future
+	// caller cannot accidentally approve an automatic write.
+	if reqCtx.ApprovalMode == aiApprovalAutoReadOnly {
+		if reqCtx.ApprovedIntent || !autoReadOnlyAllowed(name) {
+			return false, `{"error":"automatic AI runs are read-only: only tenant-scoped read tools are allowed"}`
+		}
+	}
+	if policy.GlobalOnly && reqCtx.Principal.TenantID != 0 {
 		return false, `{"error":"tool is not available to the AI assistant"}`
 	}
 	if !reqCtx.Principal.hasPermission(s.db, policy.Permission) {
 		return false, fmt.Sprintf(`{"error":"missing permission %s"}`, policy.Permission)
+	}
+	if reqCtx.ApprovalMode == aiApprovalAutoReadOnly {
+		return true, ""
 	}
 	if policy.Risk == aiToolRiskRead || reqCtx.ApprovedIntent || (policy.Risk == aiToolRiskLowRiskWrite && reqCtx.AllowLowRiskWrites) {
 		return true, ""

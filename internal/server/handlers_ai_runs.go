@@ -379,10 +379,12 @@ func (s *Server) handleAIRunsCreate(c *gin.Context) {
 		// The SQLite DSN uses _txlock=immediate, so Transaction() already
 		// begins with a reserved write lock.
 		var userActive, tenantActive int64
-		if err := tx.Model(&db.AIChatRun{}).Where("owner_id = ? AND status IN ?", principal.UserID, aiActiveRunStatuses).Count(&userActive).Error; err != nil {
+		// Automatic runs have their own budget and must never consume an
+		// operator chat slot (or make a human's request hit the 429 limit).
+		if err := tx.Model(&db.AIChatRun{}).Where("owner_id = ? AND status IN ? AND (origin IS NULL OR origin <> ?)", principal.UserID, aiActiveRunStatuses, aiRunOriginAuto).Count(&userActive).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&db.AIChatRun{}).Where("tenant_id = ? AND status IN ?", principal.TenantID, aiActiveRunStatuses).Count(&tenantActive).Error; err != nil {
+		if err := tx.Model(&db.AIChatRun{}).Where("tenant_id = ? AND status IN ? AND (origin IS NULL OR origin <> ?)", principal.TenantID, aiActiveRunStatuses, aiRunOriginAuto).Count(&tenantActive).Error; err != nil {
 			return err
 		}
 		if userActive >= int64(userLimit) || tenantActive >= int64(tenantLimit) {
@@ -392,7 +394,7 @@ func (s *Server) handleAIRunsCreate(c *gin.Context) {
 		run = db.AIChatRun{
 			ID: uuid.NewString(), TenantID: principal.TenantID, OwnerID: principal.UserID,
 			Owner: principal.Username, SessionID: session.ID, ProfileID: profile.ID,
-			Provider: profile.Provider, Model: profile.Model, IdempotencyKey: req.IdempotencyKey,
+			Provider: profile.Provider, Model: profile.Model, IdempotencyKey: req.IdempotencyKey, Origin: aiRunOriginOperator,
 			Status: aiRunStatusQueued, Input: string(input), ContextAgentID: req.Context.AgentID,
 			CreatedAt: now, UpdatedAt: now,
 		}
@@ -425,8 +427,8 @@ func (s *Server) handleAIRunsCreate(c *gin.Context) {
 				return
 			}
 			var userActive, tenantActive int64
-			s.db.Model(&db.AIChatRun{}).Where("owner_id = ? AND status IN ?", principal.UserID, aiActiveRunStatuses).Count(&userActive)
-			s.db.Model(&db.AIChatRun{}).Where("tenant_id = ? AND status IN ?", principal.TenantID, aiActiveRunStatuses).Count(&tenantActive)
+			s.db.Model(&db.AIChatRun{}).Where("owner_id = ? AND status IN ? AND (origin IS NULL OR origin <> ?)", principal.UserID, aiActiveRunStatuses, aiRunOriginAuto).Count(&userActive)
+			s.db.Model(&db.AIChatRun{}).Where("tenant_id = ? AND status IN ? AND (origin IS NULL OR origin <> ?)", principal.TenantID, aiActiveRunStatuses, aiRunOriginAuto).Count(&tenantActive)
 			if userActive >= int64(userLimit) || tenantActive >= int64(tenantLimit) {
 				c.Header("Retry-After", "5")
 				respondError(c, http.StatusTooManyRequests, "AI run concurrency limit reached")
@@ -437,7 +439,7 @@ func (s *Server) handleAIRunsCreate(c *gin.Context) {
 			fallback := db.AIChatRun{
 				ID: uuid.NewString(), TenantID: principal.TenantID, OwnerID: principal.UserID,
 				Owner: principal.Username, SessionID: session.ID, ProfileID: profile.ID,
-				Provider: profile.Provider, Model: profile.Model, IdempotencyKey: req.IdempotencyKey,
+				Provider: profile.Provider, Model: profile.Model, IdempotencyKey: req.IdempotencyKey, Origin: aiRunOriginOperator,
 				Status: aiRunStatusQueued, Input: string(input), ContextAgentID: req.Context.AgentID,
 				CreatedAt: now, UpdatedAt: now,
 			}
@@ -543,8 +545,8 @@ func (s *Server) executeAIBackgroundRun(ctx context.Context, run db.AIChatRun, r
 	if summary := s.sessionSummaryForPrompt(run.SessionID, principal); summary != "" {
 		sysPrompt += "\n\n" + summary
 	}
-	// Inject live situation snapshot for runs to match legacy chat parity (tenant-aware)
-	if snap := s.buildSituationSnapshot(); snap != "" {
+	// Inject live situation snapshot scoped to the run's owner tenant.
+	if snap := s.buildSituationSnapshotFor(&aiReqCtx{Principal: principal}); snap != "" {
 		sysPrompt += "\n\n" + snap
 	}
 	reqCtx := &aiReqCtx{
@@ -673,6 +675,21 @@ func (s *Server) handleAIRunsList(c *gin.Context) {
 	}
 	if c.Query("status") == "active" {
 		query = query.Where("status IN ?", aiActiveRunStatuses)
+	}
+	// origin filters automatic (headless) runs from operator chat runs:
+	// origin=auto / origin=operator; absent or "all" returns both.
+	if origin := strings.TrimSpace(c.Query("origin")); origin != "" && origin != "all" {
+		switch origin {
+		case aiRunOriginOperator:
+			// Legacy rows predate the column and carry "" (or NULL on an older
+			// upgrade) — treat them as operator runs.
+			query = query.Where("(origin = ? OR origin = '' OR origin IS NULL)", origin)
+		case aiRunOriginAuto:
+			query = query.Where("origin = ?", origin)
+		default:
+			respondError(c, http.StatusBadRequest, "origin must be auto, operator, or all")
+			return
+		}
 	}
 	var runs []db.AIChatRun
 	if err := query.Order("created_at DESC").Limit(100).Find(&runs).Error; err != nil {

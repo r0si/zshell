@@ -209,6 +209,31 @@ type Config struct {
 		SessionCipher string `yaml:"session_cipher"`
 	} `yaml:"crypto"`
 
+	Malleable struct {
+		Enabled     bool              `yaml:"enabled"`
+		ProfileName string            `yaml:"profile_name"` // preset name: default, microsoft, google_analytics, cloudflare_cdn, akamai
+		StatusCode  int               `yaml:"status_code"`
+		ContentType string            `yaml:"content_type"`
+		Headers     map[string]string `yaml:"headers"`
+		Prepend     string            `yaml:"prepend"`
+		Append      string            `yaml:"append"`
+		// Request-side transforms: applied by the agent to the OUTGOING beacon
+		// body (and as request headers) and stripped by the server on inbound.
+		// Kept separate from the response-side Prepend/Append so operators can
+		// shape upload and download traffic independently (Cobalt-Strike-style
+		// http-get/http-post prepend/append).
+		RequestPrepend string            `yaml:"request_prepend"`
+		RequestAppend  string            `yaml:"request_append"`
+		RequestHeaders map[string]string `yaml:"request_headers"`
+		// Placements: JSON array [{target,chain}] cover copies, e.g.
+		// [{"target":"cookie:SESSION","chain":"base64"}].
+		Placements string `yaml:"placements"`
+		// RespJitterMs caps the random per-beacon reply delay (0..N ms) that
+		// decorrelates response timing. 0 disables. Applies to beacon replies
+		// on HTTP/TCP/UDP transports.
+		RespJitterMs int `yaml:"resp_jitter_ms"`
+	} `yaml:"malleable"`
+
 	AI struct {
 		Enabled bool `yaml:"enabled"`
 		// Provider names are NOT listed here on purpose: the accepted set lives
@@ -235,6 +260,13 @@ type Config struct {
 		MaxRunsPerUser        int      `yaml:"max_runs_per_user"`        // active background runs per operator (default 2)
 		MaxRunsPerTenant      int      `yaml:"max_runs_per_tenant"`      // active background runs per tenant (default 8)
 		RunRetentionDays      int      `yaml:"run_retention_days"`       // durable event retention (default 30)
+		// Automatic (headless) AI runs are triggered by server events and are
+		// always read-only. They are opt-in per event kind: default off keeps a
+		// fresh install from spending provider tokens without an explicit choice.
+		AutoSummarizeOnConnect bool `yaml:"auto_summarize_on_connect"` // new implant registered → host briefing
+		AutoTriageAlerts       bool `yaml:"auto_triage_alerts"`        // alert rule fired → triage briefing
+		AutoRunCooldownSeconds int  `yaml:"auto_run_cooldown_seconds"` // per-subject cooldown between automatic runs (default 300)
+		AutoRunDailyLimit      int  `yaml:"auto_run_daily_limit"`      // automatic runs per tenant per local day (default 100; 0 = unlimited)
 	} `yaml:"ai"`
 
 	Logging struct {
@@ -508,6 +540,13 @@ func DefaultConfig() *Config {
 	cfg.PasswordPolicy.RequireSymbol = false
 	cfg.PasswordPolicy.MaxAge = 0
 
+	cfg.Malleable.Enabled = false
+	cfg.Malleable.StatusCode = 200
+	cfg.Malleable.ContentType = "application/json"
+	cfg.Malleable.RespJitterMs = 150
+	cfg.Malleable.Headers = map[string]string{
+		"Server": "nginx/1.24.0",
+	}
 	cfg.AI.Enabled = false
 	cfg.AI.Provider = "deepseek"
 	cfg.AI.Model = "deepseek-chat"
@@ -517,6 +556,8 @@ func DefaultConfig() *Config {
 	cfg.AI.MaxRunsPerUser = 2
 	cfg.AI.MaxRunsPerTenant = 8
 	cfg.AI.RunRetentionDays = 30
+	cfg.AI.AutoRunCooldownSeconds = 300
+	cfg.AI.AutoRunDailyLimit = 100
 	// Blank: handlers_ai.effectiveAISystemPrompt substitutes the built-in
 	// operations prompt so new installs get tool-use rules without copying
 	// a long string into every config.yaml.
@@ -1033,6 +1074,18 @@ func (c *Config) Validate() error {
 	if c.AI.RunRetentionDays < 0 {
 		errs = append(errs, errors.New("ai.run_retention_days must be >= 0"))
 	}
+	if c.AI.AutoRunCooldownSeconds < 0 {
+		errs = append(errs, errors.New("ai.auto_run_cooldown_seconds must be >= 0"))
+	}
+	if c.AI.AutoRunDailyLimit < 0 {
+		errs = append(errs, errors.New("ai.auto_run_daily_limit must be >= 0 (0 = unlimited)"))
+	}
+	if c.Malleable.Enabled && c.Malleable.StatusCode != 0 && (c.Malleable.StatusCode < 100 || c.Malleable.StatusCode > 599) {
+		errs = append(errs, errors.New("malleable.status_code must be between 100 and 599 or 0 for default"))
+	}
+	if c.Malleable.RespJitterMs < 0 || c.Malleable.RespJitterMs > 5000 {
+		errs = append(errs, errors.New("malleable.resp_jitter_ms must be between 0 and 5000"))
+	}
 	if c.AI.Enabled && c.AI.Provider != "" {
 		provider := NormalizeAIProvider(c.AI.Provider)
 		if !IsKnownAIProvider(provider) {
@@ -1290,6 +1343,7 @@ func (c *Config) CopyFrom(src *Config) {
 	c.Security = src.Security
 	c.Monitoring = src.Monitoring
 	c.Listeners = src.Listeners
+	c.Malleable = src.Malleable
 	c.PayloadHost = src.PayloadHost
 	c.MCP = src.MCP
 	c.RuntimeModules = src.RuntimeModules

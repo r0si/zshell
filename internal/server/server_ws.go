@@ -391,6 +391,21 @@ func (s *Server) broadcastScreenshotToTenant(message []byte, agentID string) {
 	})
 }
 
+// broadcastNotificationToTenant queues a persisted in-app notification for the
+// operator sockets of one tenant. Tenant 0 broadcasts are legacy-global, so a
+// tenant-0 frame reaches every socket; a real tenant reaches only sockets of
+// that tenant (and legacy tenant-0 operators, matching tenantScope). It is
+// reliable: a dashboard notification the socket forgets would otherwise only
+// reappear after a page reload.
+func (s *Server) broadcastNotificationToTenant(message []byte, tenantID uint) {
+	if s == nil {
+		return
+	}
+	s.deliverLocalFanout(message, true, func(sub wsSubscriber) bool {
+		return tenantID == 0 || sub.TenantID == 0 || sub.TenantID == tenantID
+	})
+}
+
 // broadcastToTenantWhere is broadcastToTenant with a reliability flag and an
 // extra per-subscriber filter (nil keeps every subscriber in the resolved
 // tenant set).

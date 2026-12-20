@@ -10,6 +10,7 @@ func (s *Server) registerGenerateRoutes(auth *gin.RouterGroup) {
 	genRead := auth.Group("/")
 	genRead.Use(middleware.RequirePermission(db.PermAgentsRead))
 	{
+		genRead.GET("/api/generate/profiles", s.handleListProfiles)
 		genRead.GET("/api/generate/modules", s.handleAgentModules)
 		genRead.GET("/generate/builds/:id", s.handleBuildStatus)
 		genRead.GET("/generate/builds/:id/download", s.handleBuildDownload)
@@ -34,6 +35,11 @@ func (s *Server) registerGenerateRoutes(auth *gin.RouterGroup) {
 	genWrite := auth.Group("/")
 	genWrite.Use(middleware.RequirePermission(db.PermAgentsWrite))
 	{
+		genWrite.POST("/api/generate/profile", s.handleSaveProfile)
+		genWrite.POST("/api/generate/profile/import", s.handleImportProfile)
+		genWrite.POST("/api/generate/profile/import-text", s.handleImportProfileText)
+		genWrite.POST("/api/generate/profile/validate", s.handleValidateProfile)
+		genWrite.DELETE("/api/generate/profile/:name", s.handleDeleteProfile)
 		// P4: theme/landing-URL/payload delivery kit zip + manifest (generated
 		// in memory; payload bytes are supplied by the operator).
 		genWrite.POST("/api/payloads/delivery-kit", s.handleGenerateDeliveryKit)
@@ -97,6 +103,7 @@ func (s *Server) registerListenerRoutes(auth *gin.RouterGroup) {
 	// ACME provisioning writes certificates to disk and makes outbound network
 	// requests — admin-only.
 	auth.POST("/infrastructure/acme/provision", middleware.RequireRole(db.RoleAdmin), s.handleACMECertProvision)
+	auth.GET("/infrastructure/profile/export", middleware.RequirePermission(db.PermSettingsWrite), s.handleProfileExport)
 }
 
 // registerReconRoutes registers pivoting, topology, loot, scanner, toolkit, timeline, report, lateral, templates, audit routes.

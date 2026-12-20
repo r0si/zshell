@@ -1,15 +1,18 @@
 #include "ui/workspaces/remote_desktop_workspace.h"
 
 #include "core/app_state.h"
+#include "net/live_desktop_client.h"
 #include "net/transport_iface.h"
 #include "ui/theme/theme_tokens.h"
 #include "ui/workspaces/screen_canvas_widget.h"
 
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,6 +24,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -109,11 +113,40 @@ RemoteDesktopWorkspace::RemoteDesktopWorkspace(const core::Beacon& beacon,
       m_beacon(beacon),
       m_state(state),
       m_api(api),
+      m_liveClient(new net::LiveDesktopClient(api, beacon.id, this)),
       m_pollTimer(new QTimer(this)) {
     setProperty("surface", QStringLiteral("canvas"));
     setMinimumHeight(280);
 
     setupUi();
+
+    connect(m_liveClient, &net::LiveDesktopClient::tileFrameReceived,
+            this, &RemoteDesktopWorkspace::onLiveTileFrame);
+    connect(m_liveClient, &net::LiveDesktopClient::statusChanged,
+            this, &RemoteDesktopWorkspace::onLiveStatusChanged);
+    connect(m_liveClient, &net::LiveDesktopClient::sessionFailed,
+            this, &RemoteDesktopWorkspace::onLiveSessionFailed);
+    connect(m_liveClient, &net::LiveDesktopClient::sessionEnded,
+            this, &RemoteDesktopWorkspace::onLiveSessionEnded);
+    connect(m_liveClient, &net::LiveDesktopClient::inputError,
+            this, &RemoteDesktopWorkspace::onLiveInputProblem);
+    connect(m_liveClient, &net::LiveDesktopClient::inputRejected,
+            this, &RemoteDesktopWorkspace::onLiveInputProblem);
+    connect(m_liveClient, &net::LiveDesktopClient::controlChanged,
+            this, &RemoteDesktopWorkspace::onLiveControlChanged);
+    connect(m_liveClient, &net::LiveDesktopClient::clipboardReceived,
+            this, &RemoteDesktopWorkspace::onClipboardReceived);
+    connect(m_liveClient, &net::LiveDesktopClient::clipboardHistoryReceived,
+            this, &RemoteDesktopWorkspace::onClipboardHistoryReceived);
+    connect(m_liveClient, &net::LiveDesktopClient::clipboardError,
+            this, &RemoteDesktopWorkspace::onClipboardError);
+    connect(m_liveClient, &net::LiveDesktopClient::stopped, this, [this]() {
+        m_pendingLiveStart = false;
+        m_liveActive = false;
+        resetClipboardPanel();
+        syncLiveButton(false);
+        updateToolbarState();
+    });
 
     m_pollTimer->setInterval(1000);
     connect(m_pollTimer, &QTimer::timeout, this, &RemoteDesktopWorkspace::fetchLatestScreenshot);
@@ -162,6 +195,24 @@ void RemoteDesktopWorkspace::setupUi() {
     m_stopBtn->setFixedHeight(30);
     connect(m_stopBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::stopMonitoring);
     tbLayout->addWidget(m_stopBtn);
+
+    // Native live desktop: change-only 64 px tiles over the operator signaling
+    // socket. No QtWebEngine / QtMultimedia modules and no ffmpeg on the target
+    // are needed, so this is the default real-time path on the stock Qt build.
+    m_liveBtn = new QToolButton(toolbar);
+    m_liveBtn->setObjectName(QStringLiteral("screenLiveBtn"));
+    m_liveBtn->setProperty("chip", true);
+    m_liveBtn->setText(tr("实时桌面"));
+    m_liveBtn->setCheckable(true);
+    m_liveBtn->setFixedHeight(30);
+    m_liveBtn->setToolTip(tr("实时桌面（变块流，无需 ffmpeg / WebEngine）：点击开始或停止"));
+    connect(m_liveBtn, &QToolButton::toggled, this, &RemoteDesktopWorkspace::onLiveToggled);
+    tbLayout->addWidget(m_liveBtn);
+
+    m_liveStatusLabel = new QLabel(tr("实时：空闲"), toolbar);
+    m_liveStatusLabel->setObjectName(QStringLiteral("screenLiveStatus"));
+    m_liveStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    tbLayout->addWidget(m_liveStatusLabel);
 
     m_snapshotBtn = new QPushButton(tr("单次截屏"), toolbar);
     m_snapshotBtn->setObjectName(QStringLiteral("screenSnapshotBtn"));
@@ -435,6 +486,105 @@ void RemoteDesktopWorkspace::setupUi() {
     chatLayout->addLayout(chatBottom);
 
     rootLayout->addWidget(chatPanel);
+
+    // Live clipboard over the same operator signaling socket as the tile
+    // stream. The agent watches its clipboard (clipboard_watch), the server
+    // validates/rate-limits/audits clipboard_set and history, and nothing here
+    // creates HTTP tasks. Available while a live session is active.
+    auto* clipPanel = new QFrame(this);
+    clipPanel->setObjectName(QStringLiteral("screenClipboardPanel"));
+    clipPanel->setProperty("panel", QStringLiteral("surface"));
+    auto* clipLayout = new QVBoxLayout(clipPanel);
+    clipLayout->setContentsMargins(10, 8, 10, 8);
+    clipLayout->setSpacing(6);
+
+    auto* clipTop = new QHBoxLayout();
+    clipTop->setSpacing(8);
+    auto* clipLbl = new QLabel(tr("实时剪贴板"), clipPanel);
+    clipLbl->setProperty("role", QStringLiteral("secondary"));
+    clipTop->addWidget(clipLbl);
+
+    m_clipboardSyncBtn = new QToolButton(clipPanel);
+    m_clipboardSyncBtn->setObjectName(QStringLiteral("screenClipboardSyncBtn"));
+    m_clipboardSyncBtn->setProperty("chip", true);
+    m_clipboardSyncBtn->setText(tr("实时同步：开"));
+    m_clipboardSyncBtn->setCheckable(true);
+    m_clipboardSyncBtn->setChecked(true);
+    m_clipboardSyncBtn->setFixedHeight(28);
+    m_clipboardSyncBtn->setToolTip(tr("实时桌面连接期间，目标机剪贴板变化会推送到这里（clipboard_watch）"));
+    connect(m_clipboardSyncBtn, &QToolButton::toggled, this,
+            &RemoteDesktopWorkspace::onClipboardSyncToggled);
+    clipTop->addWidget(m_clipboardSyncBtn);
+
+    m_clipboardSendBtn = new QPushButton(tr("发送到目标"), clipPanel);
+    m_clipboardSendBtn->setObjectName(QStringLiteral("screenClipboardSendBtn"));
+    m_clipboardSendBtn->setFixedHeight(28);
+    m_clipboardSendBtn->setToolTip(tr("把下方文本写入目标机剪贴板（clipboard_set，需要控制权）"));
+    connect(m_clipboardSendBtn, &QPushButton::clicked, this,
+            &RemoteDesktopWorkspace::pushClipboardToTarget);
+    clipTop->addWidget(m_clipboardSendBtn);
+
+    m_clipboardGetBtn = new QPushButton(tr("读取目标"), clipPanel);
+    m_clipboardGetBtn->setObjectName(QStringLiteral("screenClipboardGetBtn"));
+    m_clipboardGetBtn->setFixedHeight(28);
+    m_clipboardGetBtn->setToolTip(tr("请求目标机当前剪贴板（clipboard_get）"));
+    connect(m_clipboardGetBtn, &QPushButton::clicked, this,
+            &RemoteDesktopWorkspace::pullClipboardFromTarget);
+    clipTop->addWidget(m_clipboardGetBtn);
+
+    m_clipboardLocalPasteBtn = new QPushButton(tr("粘贴本机"), clipPanel);
+    m_clipboardLocalPasteBtn->setObjectName(QStringLiteral("screenClipboardPasteBtn"));
+    m_clipboardLocalPasteBtn->setFixedHeight(28);
+    m_clipboardLocalPasteBtn->setToolTip(tr("把操作员本机剪贴板内容填入编辑框"));
+    connect(m_clipboardLocalPasteBtn, &QPushButton::clicked, this,
+            &RemoteDesktopWorkspace::pasteLocalClipboardIntoEditor);
+    clipTop->addWidget(m_clipboardLocalPasteBtn);
+
+    m_clipboardLocalCopyBtn = new QPushButton(tr("复制目标内容到本机"), clipPanel);
+    m_clipboardLocalCopyBtn->setObjectName(QStringLiteral("screenClipboardCopyBtn"));
+    m_clipboardLocalCopyBtn->setFixedHeight(28);
+    m_clipboardLocalCopyBtn->setToolTip(tr("把最近一次收到的目标机剪贴板文本写入操作员本机剪贴板"));
+    connect(m_clipboardLocalCopyBtn, &QPushButton::clicked, this,
+            &RemoteDesktopWorkspace::copyTargetClipboardToLocal);
+    clipTop->addWidget(m_clipboardLocalCopyBtn);
+
+    clipTop->addStretch(1);
+    m_clipboardStatusLabel = new QLabel(tr("未同步"), clipPanel);
+    m_clipboardStatusLabel->setObjectName(QStringLiteral("screenClipboardStatus"));
+    m_clipboardStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    clipTop->addWidget(m_clipboardStatusLabel);
+    clipLayout->addLayout(clipTop);
+
+    auto* clipBottom = new QHBoxLayout();
+    clipBottom->setSpacing(8);
+    m_clipboardEdit = new QPlainTextEdit(clipPanel);
+    m_clipboardEdit->setObjectName(QStringLiteral("screenClipboardEdit"));
+    m_clipboardEdit->setFont(theme::Tokens::monoFont(8.5));
+    m_clipboardEdit->setFixedHeight(64);
+    m_clipboardEdit->setPlaceholderText(tr("目标剪贴板文本（≤64 KiB）；可粘贴本机内容后点「发送到目标」"));
+    clipBottom->addWidget(m_clipboardEdit, 1);
+
+    auto* clipHistoryCol = new QVBoxLayout();
+    clipHistoryCol->setSpacing(4);
+    m_clipboardHistoryBtn = new QPushButton(tr("历史"), clipPanel);
+    m_clipboardHistoryBtn->setObjectName(QStringLiteral("screenClipboardHistoryBtn"));
+    m_clipboardHistoryBtn->setFixedHeight(26);
+    m_clipboardHistoryBtn->setToolTip(tr("请求目标机保留的最近 20 条剪贴板预览（clipboard_history）"));
+    connect(m_clipboardHistoryBtn, &QPushButton::clicked, this,
+            &RemoteDesktopWorkspace::requestClipboardHistory);
+    clipHistoryCol->addWidget(m_clipboardHistoryBtn);
+    m_clipboardHistoryCombo = new QComboBox(clipPanel);
+    m_clipboardHistoryCombo->setObjectName(QStringLiteral("screenClipboardHistoryCombo"));
+    m_clipboardHistoryCombo->setFixedHeight(30);
+    m_clipboardHistoryCombo->setMinimumWidth(220);
+    m_clipboardHistoryCombo->setPlaceholderText(tr("选择历史条目载入编辑框"));
+    connect(m_clipboardHistoryCombo, QOverload<int>::of(&QComboBox::activated), this,
+            &RemoteDesktopWorkspace::onClipboardHistoryActivated);
+    clipHistoryCol->addWidget(m_clipboardHistoryCombo);
+    clipBottom->addLayout(clipHistoryCol);
+    clipLayout->addLayout(clipBottom);
+
+    rootLayout->addWidget(clipPanel);
 
     m_chatPollTimer = new QTimer(this);
     m_chatPollTimer->setInterval(700);
@@ -1265,6 +1415,17 @@ void RemoteDesktopWorkspace::sendRemoteInput(const QJsonObject& payload) {
     if (!m_api || m_beacon.id.isEmpty()) {
         return;
     }
+    // While a live tile session is up, input travels as signaling `input`
+    // events on the same socket: the server still validates, rate-limits,
+    // checks the control lease and relays them to the agent, but no task row
+    // is created per pointer sample.
+    if (m_liveActive && m_liveClient) {
+        if (m_liveClient->sendInput(payload)) {
+            return;
+        }
+        showErrorBanner(tr("实时桌面未连接：输入未发送"));
+        return;
+    }
     const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id));
     const QString path = QStringLiteral("/api/agents/%1/input").arg(encodedId);
 
@@ -1320,6 +1481,417 @@ void RemoteDesktopWorkspace::onTaskUpdated(const core::Task& task) {
     }
 }
 
+// ---- Native live desktop (change-only tile stream) ------------------------
+
+QString RemoteDesktopWorkspace::liveStatusText() const {
+    return m_liveStatusLabel ? m_liveStatusLabel->text() : QString{};
+}
+
+void RemoteDesktopWorkspace::setLiveStatus(const QString& text) {
+    if (m_liveStatusLabel) {
+        m_liveStatusLabel->setText(text);
+    }
+}
+
+void RemoteDesktopWorkspace::syncLiveButton(bool checked) {
+    if (!m_liveBtn) {
+        return;
+    }
+    if (m_liveBtn->isChecked() != checked) {
+        const QSignalBlocker blocker(m_liveBtn);
+        m_liveBtn->setChecked(checked);
+    }
+    m_liveBtn->setText(checked ? tr("停止实时") : tr("实时桌面"));
+}
+
+void RemoteDesktopWorkspace::onLiveToggled(bool checked) {
+    if (checked) {
+        if (m_pendingLiveStart || m_liveActive) {
+            return;
+        }
+        // Live tile mode owns the capture: stop the JPEG poll first.
+        if (m_monitoring) {
+            stopMonitoring();
+        }
+        m_pendingLiveStart = true;
+        clearErrorBanner();
+        setLiveStatus(tr("实时：连接中…"));
+        /* start() synchronously sets m_liveActive when it moves into the
+         * waiting state, or reports failure asynchronously. Refresh the
+         * snapshot buttons once the state settles. */
+        m_liveClient->start(QStringLiteral("720p"), 0, false, QStringLiteral("screen"),
+                            QStringLiteral("mic"), 0, QStringLiteral("standard"), 0);
+        m_liveActive = m_liveClient->isActive() || m_liveClient->isSimulatedTransport();
+        updateToolbarState();
+    } else {
+        if (!m_pendingLiveStart && !m_liveActive && !m_liveClient->isActive()) {
+            syncLiveButton(false);
+            return;
+        }
+        if (m_inputToggleBtn && m_inputToggleBtn->isChecked()) {
+            m_inputToggleBtn->setChecked(false);
+        }
+        m_liveClient->stop();
+    }
+}
+
+void RemoteDesktopWorkspace::startLiveDesktop() {
+    if (m_liveBtn) {
+        m_liveBtn->setChecked(true);
+    } else {
+        onLiveToggled(true);
+    }
+}
+
+void RemoteDesktopWorkspace::stopLiveDesktop() {
+    if (m_liveBtn) {
+        m_liveBtn->setChecked(false);
+    } else {
+        onLiveToggled(false);
+    }
+}
+
+void RemoteDesktopWorkspace::onLiveStatusChanged(const QString& status) {
+    if (status == QLatin1String("connected")) {
+        m_pendingLiveStart = false;
+        m_liveActive = true;
+        syncLiveButton(true);
+        updateToolbarState();
+        setLiveStatus(tr("实时：已连接（变块流）"));
+        // Bring the agent's clipboard watcher in line with the panel toggle.
+        // The agent pushes changes on its own once connected; this makes sure
+        // a toggle turned off earlier is honoured on the new session too.
+        if (m_liveClient && m_liveClient->isSocketOpen()) {
+            m_liveClient->sendClipboardWatch(m_clipboardSyncEnabled);
+            if (m_clipboardSyncEnabled) {
+                setClipboardStatus(tr("等待目标剪贴板…"));
+            }
+        }
+    } else if (status == QLatin1String("waiting")) {
+        m_liveActive = true;
+        updateToolbarState();
+        setLiveStatus(tr("实时：等待信令…"));
+    } else if (status == QLatin1String("error")) {
+        /* sessionFailed (emitted alongside) carries the message and performs
+         * the cleanup; a status flip alone must not hide the error banner. */
+        setLiveStatus(tr("实时：失败"));
+    } else if (status == QLatin1String("idle")) {
+        if (m_liveActive || m_pendingLiveStart) {
+            /* stop() moved us back to idle without going through the stopped
+             * signal yet; the stopped handler finishes the cleanup. */
+            setLiveStatus(tr("实时：正在停止…"));
+        }
+    }
+}
+
+void RemoteDesktopWorkspace::onLiveTileFrame(const QJsonObject& signal) {
+    const auto frame = net::parseTileSignal(signal);
+    if (!frame.has_value() || !m_canvas) {
+        return;
+    }
+    // A delta can only be painted over a full frame of the same size; the
+    // first frame an agent sends is always a full one.
+    if (m_canvas->applyTileSignal(signal)) {
+        const int tiles = m_canvas->lastTilePaintCount();
+        setLiveStatus(tr("实时：已连接 · %1x%2 · %3 块%4")
+                          .arg(frame->width)
+                          .arg(frame->height)
+                          .arg(tiles)
+                          .arg(frame->full ? tr("（全帧）") : QString{}));
+    }
+}
+
+void RemoteDesktopWorkspace::onLiveSessionFailed(const QString& message) {
+    m_pendingLiveStart = false;
+    m_liveActive = false;
+    resetClipboardPanel();
+    syncLiveButton(false);
+    updateToolbarState();
+    setLiveStatus(tr("实时：失败"));
+    showErrorBanner(message);
+}
+
+void RemoteDesktopWorkspace::onLiveSessionEnded(const QString& reason) {
+    m_pendingLiveStart = false;
+    m_liveActive = false;
+    resetClipboardPanel();
+    syncLiveButton(false);
+    updateToolbarState();
+    setLiveStatus(tr("实时：已结束"));
+    if (!reason.isEmpty()) {
+        showErrorBanner(reason);
+    }
+}
+
+void RemoteDesktopWorkspace::onLiveInputProblem(const QString& reason) {
+    if (!reason.isEmpty()) {
+        m_liveStatusLabel->setToolTip(reason);
+    }
+}
+
+void RemoteDesktopWorkspace::onLiveControlChanged(const QString& holder, bool you) {
+    m_controlHolder = you ? QString() : holder;
+    if (!you && !holder.isEmpty() && m_liveStatusLabel) {
+        m_liveStatusLabel->setToolTip(tr("控制权由 %1 持有").arg(holder));
+    } else if (you && m_liveStatusLabel) {
+        m_liveStatusLabel->setToolTip(tr("你当前持有控制权"));
+    }
+}
+
+// ---- Live clipboard (same operator signaling socket) -----------------------
+
+QString RemoteDesktopWorkspace::clipboardStatusText() const {
+    return m_clipboardStatusLabel ? m_clipboardStatusLabel->text() : QString{};
+}
+
+int RemoteDesktopWorkspace::clipboardHistoryCount() const {
+    return m_clipboardHistory.size();
+}
+
+void RemoteDesktopWorkspace::setClipboardStatus(const QString& text) {
+    if (m_clipboardStatusLabel) {
+        m_clipboardStatusLabel->setText(text);
+    }
+}
+
+void RemoteDesktopWorkspace::resetClipboardPanel() {
+    m_lastClipboardText.clear();
+    m_lastClipboardSource.clear();
+    m_clipboardHistory = QJsonArray{};
+    if (m_clipboardEdit) {
+        m_clipboardEdit->clear();
+    }
+    if (m_clipboardHistoryCombo) {
+        const QSignalBlocker blocker(m_clipboardHistoryCombo);
+        m_clipboardHistoryCombo->clear();
+        m_clipboardHistoryCombo->setCurrentIndex(-1);
+    }
+    setClipboardStatus(tr("未同步"));
+    updateClipboardControls();
+}
+
+void RemoteDesktopWorkspace::updateClipboardControls() {
+    const bool online = m_liveActive && m_liveClient && m_liveClient->isSocketOpen();
+    if (m_clipboardSyncBtn) {
+        m_clipboardSyncBtn->setEnabled(online);
+    }
+    if (m_clipboardSendBtn) {
+        m_clipboardSendBtn->setEnabled(online);
+    }
+    if (m_clipboardGetBtn) {
+        m_clipboardGetBtn->setEnabled(online);
+    }
+    if (m_clipboardHistoryBtn) {
+        m_clipboardHistoryBtn->setEnabled(online);
+    }
+    if (m_clipboardHistoryCombo) {
+        m_clipboardHistoryCombo->setEnabled(online && !m_clipboardHistory.isEmpty());
+    }
+    if (m_clipboardLocalCopyBtn) {
+        m_clipboardLocalCopyBtn->setEnabled(!m_lastClipboardText.isEmpty());
+    }
+    // Pasting the operator's own clipboard into the editor only needs the
+    // local desktop; it works even before a live session starts.
+    if (m_clipboardLocalPasteBtn) {
+        m_clipboardLocalPasteBtn->setEnabled(true);
+    }
+}
+
+void RemoteDesktopWorkspace::onClipboardSyncToggled(bool checked) {
+    m_clipboardSyncEnabled = checked;
+    if (m_clipboardSyncBtn) {
+        m_clipboardSyncBtn->setText(checked ? tr("实时同步：开") : tr("实时同步：关"));
+    }
+    const bool online = m_liveActive && m_liveClient && m_liveClient->isSocketOpen();
+    if (!online) {
+        return;
+    }
+    if (m_liveClient->sendClipboardWatch(checked)) {
+        if (checked) {
+            setClipboardStatus(tr("已开启实时同步（等待目标剪贴板）"));
+        } else {
+            setClipboardStatus(tr("实时同步已关闭（仍可手动读取 / 发送）"));
+        }
+    } else {
+        setClipboardStatus(tr("未连接，同步开关未发送"));
+    }
+}
+
+void RemoteDesktopWorkspace::pushClipboardToTarget() {
+    if (!m_liveClient || !m_liveActive || !m_liveClient->isSocketOpen()) {
+        setClipboardStatus(tr("未连接：剪贴板未发送"));
+        showErrorBanner(tr("实时桌面未连接：剪贴板未发送"));
+        return;
+    }
+    if (!m_clipboardEdit) {
+        return;
+    }
+    // The server drops NUL and invalid UTF-8 before checking its 64 KiB bound;
+    // mirror the NUL stripping here so the local size check matches the wire.
+    QString text = m_clipboardEdit->toPlainText();
+    text.remove(QChar(0));
+    if (text.isEmpty()) {
+        setClipboardStatus(tr("剪贴板内容为空"));
+        return;
+    }
+    const int bytes = text.toUtf8().size();
+    if (bytes > 64 * 1024) {
+        setClipboardStatus(tr("剪贴板文本超限"));
+        showErrorBanner(tr("剪贴板文本超过 65536 字节，未发送"));
+        return;
+    }
+    clearErrorBanner();
+    if (m_liveClient->sendClipboardSet(text)) {
+        setClipboardStatus(tr("已发送到目标（%1 字节），等待写入确认…").arg(bytes));
+    } else {
+        setClipboardStatus(tr("未连接：剪贴板未发送"));
+        showErrorBanner(tr("实时桌面未连接：剪贴板未发送"));
+    }
+}
+
+void RemoteDesktopWorkspace::pullClipboardFromTarget() {
+    if (!m_liveClient || !m_liveActive || !m_liveClient->isSocketOpen()) {
+        setClipboardStatus(tr("未连接：未读取"));
+        showErrorBanner(tr("实时桌面未连接：无法读取目标剪贴板"));
+        return;
+    }
+    clearErrorBanner();
+    if (m_liveClient->sendClipboardGet()) {
+        setClipboardStatus(tr("已请求目标剪贴板…"));
+    } else {
+        setClipboardStatus(tr("未连接：未读取"));
+    }
+}
+
+void RemoteDesktopWorkspace::requestClipboardHistory() {
+    if (!m_liveClient || !m_liveActive || !m_liveClient->isSocketOpen()) {
+        setClipboardStatus(tr("未连接：未读取历史"));
+        showErrorBanner(tr("实时桌面未连接：无法读取剪贴板历史"));
+        return;
+    }
+    clearErrorBanner();
+    if (m_liveClient->requestClipboardHistory(20)) {
+        setClipboardStatus(tr("正在读取目标剪贴板历史…"));
+    } else {
+        setClipboardStatus(tr("未连接：未读取历史"));
+    }
+}
+
+void RemoteDesktopWorkspace::onClipboardHistoryActivated(int comboIndex) {
+    if (comboIndex < 0 || !m_clipboardHistoryCombo) {
+        return;
+    }
+    const int index = m_clipboardHistoryCombo->itemData(comboIndex).toInt();
+    if (!m_liveClient || !m_liveActive || !m_liveClient->isSocketOpen()) {
+        setClipboardStatus(tr("未连接：无法载入历史条目"));
+        return;
+    }
+    clearErrorBanner();
+    if (m_liveClient->requestClipboardHistoryGet(index)) {
+        setClipboardStatus(tr("正在载入历史条目 #%1…").arg(index));
+    }
+}
+
+void RemoteDesktopWorkspace::onClipboardHistoryReceived(const QJsonArray& items, int total) {
+    m_clipboardHistory = items;
+    if (m_clipboardHistoryCombo) {
+        const QSignalBlocker blocker(m_clipboardHistoryCombo);
+        m_clipboardHistoryCombo->clear();
+        for (const QJsonValue& v : items) {
+            if (!v.isObject()) {
+                continue;
+            }
+            const QJsonObject item = v.toObject();
+            const int index = item.value(QStringLiteral("index")).toInt(-1);
+            if (index < 0) {
+                continue;
+            }
+            const QString preview = item.value(QStringLiteral("preview")).toString();
+            const int bytes = item.value(QStringLiteral("bytes")).toInt(0);
+            const QString label = tr("#%1 · %2 字节 · %3").arg(index).arg(bytes).arg(preview);
+            m_clipboardHistoryCombo->addItem(label, index);
+        }
+        m_clipboardHistoryCombo->setCurrentIndex(-1);
+    }
+    if (items.isEmpty()) {
+        setClipboardStatus(tr("目标剪贴板历史为空"));
+    } else {
+        setClipboardStatus(tr("目标剪贴板历史：%1 条（共 %2 条）").arg(items.size()).arg(total));
+    }
+    updateClipboardControls();
+}
+
+void RemoteDesktopWorkspace::onClipboardReceived(const QString& text,
+                                                 const QString& source,
+                                                 bool truncated) {
+    m_lastClipboardText = text;
+    m_lastClipboardSource = source;
+    if (m_clipboardEdit && m_clipboardEdit->toPlainText() != text) {
+        m_clipboardEdit->setPlainText(text);
+    }
+    const int bytes = text.toUtf8().size();
+    if (source == QLatin1String("operator")) {
+        setClipboardStatus(tr("目标剪贴板已更新（%1 字节）").arg(bytes));
+    } else if (source == QLatin1String("history")) {
+        setClipboardStatus(tr("已载入历史条目（%1 字节）").arg(bytes));
+    } else if (source == QLatin1String("agent")) {
+        setClipboardStatus(truncated ? tr("目标剪贴板已变化（%1 字节，已截断）").arg(bytes)
+                                     : tr("目标剪贴板已变化（%1 字节）").arg(bytes));
+    } else {
+        setClipboardStatus(tr("已同步目标剪贴板（%1 字节）").arg(bytes));
+    }
+    updateClipboardControls();
+}
+
+void RemoteDesktopWorkspace::onClipboardError(const QString& reason) {
+    const QString detail = reason.isEmpty() ? tr("未知错误") : reason;
+    setClipboardStatus(tr("剪贴板失败：%1").arg(detail));
+    showErrorBanner(tr("剪贴板操作失败: %1").arg(detail));
+}
+
+void RemoteDesktopWorkspace::pasteLocalClipboardIntoEditor() {
+    if (!m_clipboardEdit) {
+        return;
+    }
+    QClipboard* cb = QGuiApplication::clipboard();
+    if (!cb) {
+        setClipboardStatus(tr("本机剪贴板不可用"));
+        showErrorBanner(tr("本机剪贴板不可用"));
+        return;
+    }
+    const QString local = cb->text();
+    if (local.isEmpty()) {
+        setClipboardStatus(tr("本机剪贴板为空"));
+        return;
+    }
+    QString text = local;
+    text.remove(QChar(0));
+    if (text.toUtf8().size() > 64 * 1024) {
+        setClipboardStatus(tr("本机剪贴板超过 65536 字节"));
+        showErrorBanner(tr("本机剪贴板文本超过 65536 字节，未载入编辑框"));
+        return;
+    }
+    clearErrorBanner();
+    m_clipboardEdit->setPlainText(text);
+    setClipboardStatus(tr("已粘贴本机剪贴板到编辑框（%1 字节）").arg(text.toUtf8().size()));
+}
+
+void RemoteDesktopWorkspace::copyTargetClipboardToLocal() {
+    if (m_lastClipboardText.isEmpty()) {
+        setClipboardStatus(tr("没有可复制的目标剪贴板内容"));
+        return;
+    }
+    QClipboard* cb = QGuiApplication::clipboard();
+    if (!cb) {
+        setClipboardStatus(tr("本机剪贴板不可用"));
+        showErrorBanner(tr("本机剪贴板不可用"));
+        return;
+    }
+    cb->setText(m_lastClipboardText);
+    setClipboardStatus(tr("已复制目标内容到本机剪贴板（%1 字节）")
+                           .arg(m_lastClipboardText.toUtf8().size()));
+}
+
 void RemoteDesktopWorkspace::onCanvasFrameUpdated(const QSize& remoteSize,
                                                   int decodedCount,
                                                   int droppedCount) {
@@ -1331,11 +1903,15 @@ void RemoteDesktopWorkspace::onCanvasFrameUpdated(const QSize& remoteSize,
 
 void RemoteDesktopWorkspace::updateToolbarState() {
     if (m_startBtn) {
-        m_startBtn->setEnabled(!m_monitoring);
+        m_startBtn->setEnabled(!m_monitoring && !m_liveActive);
     }
     if (m_stopBtn) {
         m_stopBtn->setEnabled(m_monitoring);
     }
+    if (m_liveBtn) {
+        m_liveBtn->setEnabled(true);
+    }
+    updateClipboardControls();
     if (m_saveBtn) {
         m_saveBtn->setEnabled(m_canvas && !m_canvas->currentFrame().isNull());
     }

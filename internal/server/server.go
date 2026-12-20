@@ -175,6 +175,14 @@ type Server struct {
 	aiRuns        *aiRunBroker
 	aiRunCreateMu sync.Mutex
 
+	// Automatic (headless) AI runs: budget state and lazy init. Trigger
+	// goroutines are tracked on s.wg so shutdown drains them. The gate
+	// serializes starting one with Shutdown closing it.
+	aiAutoState  *aiAutoState
+	aiAutoOnce   sync.Once
+	aiAutoGate   sync.Mutex
+	aiAutoClosed bool
+
 	// Per-(agent,domain) consecutive-failure fuse for credential checks
 	credCheckFuse *credCheckFuseTracker
 
@@ -305,6 +313,9 @@ type Server struct {
 
 	// NTLM relay session tracking
 	ntlmRelays *ntlmRelayStore
+
+	// Cached active placement set for the beacon hot path.
+	placementsCache placementsCache
 
 	// Bulk operation history ring buffer. bulkHistorySeq feeds the row ids, which
 	// must stay unique after the ring wraps (the console keys its list by them).

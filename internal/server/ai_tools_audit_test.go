@@ -31,6 +31,9 @@ func TestAuditAIToolCall(t *testing.T) {
 	if e.User != "alice" {
 		t.Fatalf("audit user = %q, want alice", e.User)
 	}
+	if e.TenantID != 1 {
+		t.Fatalf("audit tenant = %d, want 1 (a tenant-0 row is visible to every tenant)", e.TenantID)
+	}
 	if !strings.Contains(e.Details, "token_make") || !strings.Contains(e.Details, "session_id:7") {
 		t.Fatalf("audit details missing tool/session: %q", e.Details)
 	}
@@ -39,4 +42,11 @@ func TestAuditAIToolCall(t *testing.T) {
 	}
 	// Nil context must not panic and attributes to "ai".
 	s.auditAIToolCall(nil, "list_agents", `{}`)
+	var unscoped db.AuditLog
+	if err := s.db.Where("action = ? AND user = ?", "ai_tool", "ai").First(&unscoped).Error; err != nil {
+		t.Fatalf("nil-context audit row missing: %v", err)
+	}
+	if unscoped.TenantID != 0 {
+		t.Fatalf("nil-context audit tenant = %d, want legacy 0", unscoped.TenantID)
+	}
 }

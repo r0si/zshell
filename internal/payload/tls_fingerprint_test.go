@@ -57,7 +57,7 @@ func TestConfigBlobCarriesTLSFingerprint(t *testing.T) {
 				C2URL: "https://c2.example", Protocol: "https", BeaconTransport: "https",
 				Interval: 15, Jitter: 30, TLSFingerprint: tc.option,
 			}
-			raw := marshalConfigBlobJSON(cfg)
+			raw := marshalConfigBlobJSON(cfg, defaultMalleableProfile())
 			if raw == nil {
 				t.Fatal("blob marshal failed")
 			}
@@ -81,7 +81,7 @@ func TestBootstrapBlobCarriesTLSFingerprint(t *testing.T) {
 		C2URL: "https://c2.example", Protocol: "https", BeaconTransport: "https",
 		NetworkConfigOverWire: true, TLSFingerprint: "random",
 	}
-	raw := marshalConfigBlobJSON(cfg)
+	raw := marshalConfigBlobJSON(cfg, defaultMalleableProfile())
 	if raw == nil {
 		t.Fatal("blob marshal failed")
 	}

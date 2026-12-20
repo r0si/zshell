@@ -312,6 +312,9 @@ func startAgentWebRTC(data webRTCAgentStartData) error {
 	if settings.Display < 0 || settings.Display > MaxDisplayIndex {
 		return fmt.Errorf("unsupported display index %d (0 = all displays)", settings.Display)
 	}
+	if settings.Region && settings.Source != VideoSourceScreen {
+		return fmt.Errorf("tile mode is available for screen capture only")
+	}
 	data.Settings = settings
 
 	// Resolve the requested display BEFORE connecting: a monitor index that
@@ -330,9 +333,15 @@ func startAgentWebRTC(data webRTCAgentStartData) error {
 		}
 	}
 
-	ffmpeg := findFFmpegBinary()
-	if ffmpeg == "" {
-		return fmt.Errorf("ffmpeg not found (install ffmpeg or set FORGEC2_FFMPEG to its full path)")
+	// Tile mode repaints over the signaling socket, so ffmpeg is only needed
+	// when the session may also run the H.264 video pipeline (region can be
+	// toggled off later). A pure tile stream starts without it.
+	ffmpeg := ""
+	if !settings.Region {
+		ffmpeg = findFFmpegBinary()
+		if ffmpeg == "" {
+			return fmt.Errorf("ffmpeg not found (install ffmpeg or set FORGEC2_FFMPEG to its full path)")
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -363,6 +372,15 @@ func startAgentWebRTC(data webRTCAgentStartData) error {
 	}
 	go sess.readLoop()
 	go sess.clipboardWatcher()
+	if settings.Region {
+		// No PeerConnection is needed in tile mode: the signaling socket is the
+		// transport. Start the change-only loop as soon as the socket is up so
+		// the first tiles arrive without waiting for an SDP exchange.
+		if err := sess.startRegionPipeline(); err != nil {
+			sess.stop("tile mode failed to start")
+			return err
+		}
+	}
 	return nil
 }
 
@@ -409,6 +427,14 @@ func (s *agentWebRTCSession) connect(data webRTCAgentStartData) error {
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(webRTCSignalDeadline))
 	})
+
+	if settings := s.settingsSnapshot(); settings.Region {
+		// Tile mode negotiates no media: skip PeerConnection/TURN entirely,
+		// announce what the console needs, and let startRegionPipeline own the
+		// capture. (The readLoop still handles input and region toggles.)
+		s.announceSessionState()
+		return nil
+	}
 
 	media := &webrtc.MediaEngine{}
 	if err := media.RegisterDefaultCodecs(); err != nil {
@@ -508,10 +534,17 @@ func (s *agentWebRTCSession) connect(data webRTCAgentStartData) error {
 		}
 	})
 
-	_ = s.sendJSON(map[string]any{"type": "state", "state": "waiting_for_offer"})
 	// Announce the displays so the console can offer a monitor picker. This is
 	// a `state` frame, which the server already forwards verbatim, so a client
 	// that predates the picker simply ignores it.
+	s.announceSessionState()
+	return nil
+}
+
+// announceSessionState sends the display list and input capabilities the
+// console reads before the first frame. Shared by the video and tile paths.
+func (s *agentWebRTCSession) announceSessionState() {
+	_ = s.sendJSON(map[string]any{"type": "state", "state": "waiting_for_offer"})
 	rects := nativeScreenRects()
 	if virtual, ok := s.captureSnapshot(); ok {
 		_ = s.sendJSON(map[string]any{
@@ -535,7 +568,6 @@ func (s *agentWebRTCSession) connect(data webRTCAgentStartData) error {
 		"type": "state", "state": "input_capabilities", "platform": runtime.GOOS,
 		"pointer": pointer, "held_input": heldInput,
 	})
-	return nil
 }
 
 // captureSnapshot returns the current capture region under the lock.
@@ -830,7 +862,56 @@ func (s *agentWebRTCSession) ackQuality(settings webRTCSettings) {
 func (s *agentWebRTCSession) scaleInput(raw []byte) []byte {
 	capture, ok := s.captureSnapshot()
 	settings := s.settingsSnapshot()
+	if settings.Region {
+		// Tile mode sends blocks at NATIVE capture pixels and the operator's
+		// click is already in that same space: never run it through the video
+		// scaler (which would map 1280x720 stream coords onto e.g. 1920x1080
+		// and move every click to the wrong place). Only add the captured
+		// monitor's desktop origin.
+		if !ok {
+			return raw
+		}
+		return mapTileInput(raw, capture.X, capture.Y, capture.Width, capture.Height)
+	}
 	return mapWebRTCInput(raw, capture.X, capture.Y, capture.Width, capture.Height, settings.Width, settings.Height, ok)
+}
+
+// mapTileInput maps coordinates relative to the captured monitor (the tile
+// canvas space) onto desktop pixels. Unlike video mode there is no scaling:
+// the origin offset is the only difference, and pointer values are clamped to
+// the monitor rectangle so a stray click never lands on a neighbouring display.
+func mapTileInput(raw []byte, screenX, screenY, screenW, screenH int) []byte {
+	if screenW <= 0 || screenH <= 0 {
+		return raw
+	}
+	var ev webRTCInputEvent
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return raw
+	}
+	switch strings.ToLower(ev.Type) {
+	case "move", "click", "click_right", "click_middle", "mouse_down", "mouse_up", "wheel":
+	default:
+		return raw
+	}
+	if ev.X < 0 {
+		ev.X = 0
+	}
+	if ev.X >= screenW {
+		ev.X = screenW - 1
+	}
+	if ev.Y < 0 {
+		ev.Y = 0
+	}
+	if ev.Y >= screenH {
+		ev.Y = screenH - 1
+	}
+	ev.X += screenX
+	ev.Y += screenY
+	out, err := json.Marshal(ev)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // mapWebRTCInput is the testable half of scaleInput. It only rewrites pointer
@@ -963,6 +1044,11 @@ func (s *agentWebRTCSession) readLoop() {
 			if remoteSet {
 				continue
 			}
+			if s.pc == nil {
+				// Tile mode negotiates no PeerConnection; a legacy console
+				// that still sends an offer must not crash the stream.
+				continue
+			}
 			if !strings.Contains(strings.ToUpper(msg.SDP), "H264") {
 				_ = s.sendJSON(map[string]any{"type": "error", "reason": "browser offer does not include H.264"})
 				return
@@ -992,7 +1078,7 @@ func (s *agentWebRTCSession) readLoop() {
 			}
 			// The pipeline starts from OnConnectionStateChange(connected).
 		case "ice":
-			if len(msg.Candidate) == 0 {
+			if len(msg.Candidate) == 0 || s.pc == nil {
 				continue
 			}
 			var cand webrtc.ICECandidateInit
@@ -1010,6 +1096,16 @@ func (s *agentWebRTCSession) readLoop() {
 				// failed (unknown key, no xdotool, a VOID Win32 call checked as
 				// BOOL) looked exactly like a click that landed. Report it, at
 				// most once a second, without ending the session.
+				var ev webRTCInputEvent
+				if json.Unmarshal(msg.Event, &ev) == nil && strings.EqualFold(strings.TrimSpace(ev.Type), "input_release") {
+					// The console sends release as an input event inside the
+					// normal `input` envelope (blur, take-over, teardown). The
+					// platform dispatcher does not know that pseudo-type, so
+					// route it to the held-input tracker instead of letting it
+					// fail and leave keys held down on the target.
+					s.releaseHeldInputs()
+					continue
+				}
 				scaled := s.scaleInput(msg.Event)
 				if _, err := remoteInputDispatch(string(scaled)); err != nil {
 					s.reportInputError(err)
@@ -1158,6 +1254,9 @@ func (s *agentWebRTCSession) stopCapture() {
 func (s *agentWebRTCSession) startRTPPipeline() error {
 	if s.ctx.Err() != nil {
 		return fmt.Errorf("WebRTC session is already closed")
+	}
+	if s.ffmpeg == "" {
+		return fmt.Errorf("ffmpeg is unavailable; the session can only run tile mode")
 	}
 	if s.track == nil {
 		return fmt.Errorf("video track is not initialized")

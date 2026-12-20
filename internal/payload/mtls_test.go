@@ -63,7 +63,7 @@ func TestConfigBlobCarriesMTLSMaterial(t *testing.T) {
 		MTLSCAPEM:   certPEM,
 	}
 
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	if blob == "" || sConfigKey == "" {
 		t.Fatal("buildConfigBlobKeyed returned empty")
 	}
@@ -94,7 +94,7 @@ func TestConfigBlobCarriesMTLSMaterial(t *testing.T) {
 	}
 
 	// The private key must never land on the go build argv either.
-	ldflags, _, _ := buildLdflags(cfg, "windows")
+	ldflags, _, _ := buildLdflags(cfg, defaultMalleableProfile(), "windows")
 	for _, leak := range []string{"main.MTLSCertStr=", "main.MTLSKeyStr=", "main.MTLSCAStr="} {
 		if containsString(ldflags, leak) {
 			t.Errorf("mTLS material leaked into ldflags: %s", leak)
@@ -104,7 +104,7 @@ func TestConfigBlobCarriesMTLSMaterial(t *testing.T) {
 	// Empty material must stay empty (no accidental re-encoding of "").
 	emptyCfg := cfg
 	emptyCfg.MTLSCertPEM, emptyCfg.MTLSKeyPEM, emptyCfg.MTLSCAPEM = "", "", ""
-	emptyBlob, emptyKey := buildConfigBlobKeyed(emptyCfg)
+	emptyBlob, emptyKey := buildConfigBlobKeyed(emptyCfg, defaultMalleableProfile())
 	emptyHex, ok := recoverBlobKeyHex(emptyKey)
 	if !ok {
 		t.Fatal("failed to recover key for empty-config blob")
@@ -137,7 +137,7 @@ func TestBootstrapBlobCarriesMTLSMaterial(t *testing.T) {
 		MTLSCertPEM:           certPEM,
 		MTLSKeyPEM:            keyPEM,
 	}
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	keyHex, ok := recoverBlobKeyHex(sConfigKey)
 	if !ok {
 		t.Fatal("failed to recover per-build key")
@@ -176,7 +176,7 @@ func TestBootstrapBlobCarriesBeaconRandomization(t *testing.T) {
 		BeaconRandomization:   "gaussian",
 		MaxRandomIntervalMs:   3000,
 	}
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, defaultMalleableProfile())
 	keyHex, ok := recoverBlobKeyHex(sConfigKey)
 	if !ok {
 		t.Fatal("failed to recover per-build key")

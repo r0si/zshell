@@ -22,7 +22,10 @@ import (
 // profileAuditHash fingerprints the effective beacon request shape for build audit.
 func profileAuditHash(cfg payload.ImplantConfig) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s", cfg.BeaconURI, cfg.Method, cfg.UserAgent)
+	fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%s",
+		cfg.BeaconURI, cfg.Method, cfg.UserAgent,
+		cfg.MalleablePrepend, cfg.MalleableAppend,
+		cfg.MalleableServerOutput, cfg.MalleableClientMetadata, cfg.MalleableClientID)
 	sum := h.Sum(nil)
 	return hex.EncodeToString(sum)[:12]
 }
@@ -69,6 +72,7 @@ type binaryGenForm struct {
 	Persist        bool   `form:"persist"`
 	SkipTLSVerify  bool   `form:"skip_tls_verify"`
 	Filename       string `form:"filename"`
+	Profile        string `form:"profile"`
 	ListenerID     uint   `form:"listener_id"`
 	P2PMode        string `form:"p2p_mode"`
 	P2PParent      string `form:"p2p_parent"`
@@ -459,6 +463,22 @@ func (s *Server) buildImplantConfig(form *binaryGenForm) (payload.ImplantConfig,
 		beaconKey = s.serverBeaconKey()
 	}
 
+	// Malleable response wrapping: pull the agent-symmetric cover pair so
+	// generated agents embed matching strip tokens (see effectiveCoverTokens:
+	// raw v2/preset bytes would brick parsing). Explicit per-build profile
+	// values (if the form ever exposes them) would win via
+	// NormalizeImplantConfig.
+	// A build bound to a listener inherits that listener's profile unless the
+	// operator chose one explicitly, so a per-listener deviation is baked into
+	// the agents that listener will serve — not only into live config pushes.
+	if form.Profile == "" && s != nil && form.ListenerID != 0 {
+		form.Profile = s.listenerProfileName(form.ListenerID)
+	}
+	prepend, appendBytes := "", ""
+	if s != nil {
+		prepend, appendBytes = s.effectiveCoverTokens(form.Profile)
+	}
+
 	// v3: per-implant registration secret. When no explicit per-build beacon
 	// key was supplied, the build would otherwise embed the fleet master key —
 	// instead generate a unique 32-byte registration secret, persist it sealed
@@ -504,6 +524,9 @@ func (s *Server) buildImplantConfig(form *binaryGenForm) (payload.ImplantConfig,
 		SkipTLSVerify:         form.SkipTLSVerify,
 		Filename:              form.Filename,
 		Debug:                 false,
+		MalleablePrepend:      prepend,
+		MalleableAppend:       appendBytes,
+		Profile:               form.Profile,
 		ListenerID:            form.ListenerID,
 		P2PMode:               p2pMode,
 		P2PParent:             p2pParent,
@@ -660,7 +683,7 @@ func (s *Server) handleGenerateEXE(c *gin.Context) {
 	}
 	agentsDir := s.extractAgentsDir()
 	configHash := implantCacheKey(&cfg, "windows", "exe")
-	job := s.startBuildJobWithProfile("windows", "exe", form.C2URL, form.ListenerID, form.Filename, "", profileAuditHash(cfg), configHash, s.currentTenantID(c))
+	job := s.startBuildJobWithProfile("windows", "exe", form.C2URL, form.ListenerID, form.Filename, form.Profile, profileAuditHash(cfg), configHash, s.currentTenantID(c))
 	stampBuildHardeningInputs(job, &cfg, form)
 
 	if !s.submitBuild(job, func(ctx context.Context) (string, error) {
@@ -703,7 +726,7 @@ func (s *Server) handleGenerateDLL(c *gin.Context) {
 		respondError(c, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	job := s.startBuildJobWithProfile("windows", "dll", form.C2URL, form.ListenerID, form.Filename, "", profileAuditHash(cfg), implantCacheKey(&cfg, "windows", "dll"), s.currentTenantID(c))
+	job := s.startBuildJobWithProfile("windows", "dll", form.C2URL, form.ListenerID, form.Filename, form.Profile, profileAuditHash(cfg), implantCacheKey(&cfg, "windows", "dll"), s.currentTenantID(c))
 	stampBuildHardeningInputs(job, &cfg, form)
 
 	if !s.submitBuild(job, func(ctx context.Context) (string, error) {
@@ -738,7 +761,7 @@ func (s *Server) handleGenerateLinux(c *gin.Context) {
 		return
 	}
 	agentsDir := s.extractAgentsDir()
-	job := s.startBuildJobWithProfile("linux", "elf", form.C2URL, form.ListenerID, form.Filename, "", profileAuditHash(cfg), implantCacheKey(&cfg, "linux", "elf"), s.currentTenantID(c))
+	job := s.startBuildJobWithProfile("linux", "elf", form.C2URL, form.ListenerID, form.Filename, form.Profile, profileAuditHash(cfg), implantCacheKey(&cfg, "linux", "elf"), s.currentTenantID(c))
 	stampBuildHardeningInputs(job, &cfg, form)
 
 	if !s.submitBuild(job, func(ctx context.Context) (string, error) {

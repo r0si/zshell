@@ -47,7 +47,7 @@ An agent built without `sysadmin` answers these 11 task types with the standard 
 
 ## Qt client
 
-`BeaconManageWorkspace` gained a fifth tab **系统管理** (`manageSysadminTab`) with cards for service control, WinINET proxy, hosts file, power/session, registry browse, and operator message, plus an output pane (`manageSysadminOutput`) that shows queued task ids and later appends results/status updates when `AppState::taskUpdated` fires for those task types. Widgets carry `manageSysadmin*` object names for tests (`test_remote_desktop.cpp` checks all six endpoints are POSTed and that the tab count is 5; the P2 interaction/media actions were moved onto the beacon right-click menu, see [INTERACTION_MEDIA.md](INTERACTION_MEDIA.md)).
+`BeaconManageWorkspace` has four tabs (配置 / 持久化 / Token / 系统管理); **系统管理** (`manageSysadminTab`) holds cards for service control, WinINET proxy, hosts file, power/session, registry browse, and operator message, plus an output pane (`manageSysadminOutput`) that shows queued task ids and later appends results/status updates when `AppState::taskUpdated` fires for those task types. Widgets carry `manageSysadmin*` object names for tests (`test_remote_desktop.cpp` checks all six endpoints are POSTed and that the tab count is 4; the P2 interaction/media actions were moved onto the beacon right-click menu, see [INTERACTION_MEDIA.md](INTERACTION_MEDIA.md)).
 
 ## Verification
 

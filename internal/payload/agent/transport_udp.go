@@ -115,6 +115,7 @@ func readUDPResponse(conn *net.UDPConn, asm *protocol.ICMPAssembler, rbuf []byte
 		}
 		data := rbuf[:n]
 		if protocol.DatagramMaybePlain(data) {
+			data = stripMalleableWrapping(data)
 			if beaconResponseBodyIsJSON(data) {
 				return data
 			}
@@ -128,6 +129,7 @@ func readUDPResponse(conn *net.UDPConn, asm *protocol.ICMPAssembler, rbuf []byte
 		if asmErr != nil || full == nil {
 			continue
 		}
+		full = stripMalleableWrapping(full)
 		if beaconResponseBodyIsJSON(full) {
 			return full
 		}

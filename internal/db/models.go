@@ -588,6 +588,13 @@ type Listener struct {
 	RequireClientCert bool   `json:"require_client_cert"`
 	MinTLSVersion     string `gorm:"size:16" json:"min_tls_version"`
 
+	// MalleableProfile is the profile file name (data/profiles/<name>.json)
+	// behind this listener. Empty inherits the server-wide
+	// malleable.profile_name, so a fleet can carry one profile and a single
+	// listener can deviate without a rebuild. Beacon requests routed to this
+	// listener resolve the profile per request (see listenerProfileName).
+	MalleableProfile string `gorm:"size:128" json:"malleable_profile"`
+
 	TenantID uint `gorm:"index" json:"tenant_id"`
 
 	CreatedAt time.Time `gorm:"index" json:"created_at"`
@@ -1716,16 +1723,25 @@ func (AIProviderProfile) TableName() string { return "ai_provider_profiles" }
 // AIChatRun is a durable background generation. Its event stream is replayable
 // after browser disconnects without re-executing tools.
 type AIChatRun struct {
-	ID               string     `gorm:"primaryKey;size:36" json:"id"`
-	TenantID         uint       `gorm:"index;uniqueIndex:idx_ai_run_idempotency;not null" json:"tenant_id"`
-	OwnerID          uint       `gorm:"index;uniqueIndex:idx_ai_run_idempotency;not null" json:"owner_id"`
-	Owner            string     `gorm:"size:100;index;not null" json:"owner"`
-	SessionID        uint       `gorm:"index;not null" json:"session_id"`
-	ProfileID        *uint      `gorm:"index" json:"profile_id,omitempty"`
-	Provider         string     `gorm:"size:32" json:"provider"`
-	Model            string     `gorm:"size:200" json:"model"`
-	IdempotencyKey   string     `gorm:"size:100;uniqueIndex:idx_ai_run_idempotency" json:"-"`
-	Status           string     `gorm:"size:32;index;not null" json:"status"`
+	ID             string `gorm:"primaryKey;size:36" json:"id"`
+	TenantID       uint   `gorm:"index;uniqueIndex:idx_ai_run_idempotency;not null" json:"tenant_id"`
+	OwnerID        uint   `gorm:"index;uniqueIndex:idx_ai_run_idempotency;not null" json:"owner_id"`
+	Owner          string `gorm:"size:100;index;not null" json:"owner"`
+	SessionID      uint   `gorm:"index;not null" json:"session_id"`
+	ProfileID      *uint  `gorm:"index" json:"profile_id,omitempty"`
+	Provider       string `gorm:"size:32" json:"provider"`
+	Model          string `gorm:"size:200" json:"model"`
+	IdempotencyKey string `gorm:"size:100;uniqueIndex:idx_ai_run_idempotency" json:"-"`
+	Status         string `gorm:"size:32;index;not null" json:"status"`
+	// Origin distinguishes operator-initiated runs from automatic (headless,
+	// event-triggered) runs. "" or "operator" = manual; "auto" = triggered by
+	// the server event loop. Auto runs are always read-only and are bounded by
+	// the ai.auto_run_* settings instead of the operator concurrency caps.
+	Origin string `gorm:"size:16;index;default:''" json:"origin,omitempty"`
+	// TriggerKind names the automatic trigger (host_registered, alert_triggered);
+	// TriggerRef is the subject id (agent id or alert dedupe key).
+	TriggerKind      string     `gorm:"size:32" json:"trigger_kind,omitempty"`
+	TriggerRef       string     `gorm:"size:128" json:"trigger_ref,omitempty"`
 	Input            string     `gorm:"type:text" json:"-"`
 	ContextAgentID   string     `gorm:"size:64;index" json:"context_agent_id,omitempty"`
 	LastEventSeq     int64      `gorm:"default:0" json:"last_event_seq"`

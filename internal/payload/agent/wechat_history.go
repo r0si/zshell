@@ -49,11 +49,74 @@ func handleWeChatHistory(task Task, res *TaskResult) {
 		f.Filter = "all"
 	}
 	if strings.EqualFold(f.Filter, "contacts") {
-		res.Output = exportWeChatContacts()
+		if files, _ := wechatDBFiles(); hasWeChat4Files(files) {
+			res.Output = exportWeChatContacts4()
+		} else {
+			res.Output = exportWeChatContacts()
+		}
 		return
 	}
 	out := exportWeChatHistory(f)
 	res.Output = out
+}
+
+// hasWeChat4Files reports whether the enumerated database files contain a
+// WeChat 4.x (xwechat_files/<account>/db_storage) database.
+func hasWeChat4Files(files []string) bool {
+	for _, f := range files {
+		if isWeChatV4Path(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// exportWeChatContacts4 handles a contacts collection on a host with WeChat
+// 4.x data: the 4.x contact databases are decrypted with live-process keys,
+// while legacy 3.x databases keep using the existing path. The envelope is
+// identical to exportWeChatContacts (=== wechat contacts === + JSON Lines +
+// # diagnostic comments).
+func exportWeChatContacts4() string {
+	files, probed := wechatDBFiles()
+	if len(files) == 0 {
+		var sb strings.Builder
+		sb.WriteString("=== wechat contacts ===\n")
+		sb.WriteString("(WeChat data directory not found or not on Windows)\n")
+		fmt.Fprintf(&sb, "# probed: %d containers, 0 db files\n", len(probed))
+		return sb.String()
+	}
+	v4Out := exportWeChat4Contacts(files)
+	_, legacy := splitWeChat4Files(files)
+	if len(legacy) == 0 {
+		return v4Out
+	}
+	// Merge: the 4.x block already starts with the envelope header; append the
+	// legacy contact rows without a second header/duplicate wxid.
+	legacyOut := exportWeChatContactsFrom(legacy, nil)
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(v4Out, "\n") {
+		if strings.HasPrefix(line, "{") {
+			var c wechatContact
+			if json.Unmarshal([]byte(line), &c) == nil && c.Wxid != "" {
+				seen[strings.ToLower(c.Wxid)] = true
+			}
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(v4Out)
+	for _, line := range strings.Split(legacyOut, "\n") {
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var c wechatContact
+		if json.Unmarshal([]byte(line), &c) != nil || c.Wxid == "" || seen[strings.ToLower(c.Wxid)] {
+			continue
+		}
+		seen[strings.ToLower(c.Wxid)] = true
+		sb.WriteString(line)
+		sb.WriteString("\n")
+	}
+	return sb.String()
 }
 
 // wechatContainers returns candidate account-container dirs: the current
@@ -266,6 +329,13 @@ type wechatContact struct {
 	Remark   string `json:"remark"`
 	Type     int    `json:"type"`
 	Kind     string `json:"kind"`
+	// Description is the WeChat 4.x contact signature/description column (the
+	// contact's "what's up" text); it is absent on most 3.x exports and omitted
+	// from JSON when empty.
+	Description string `json:"description,omitempty"`
+	// Account is the owning WeChat account (the xwechat_files/<wxid>_<n> or
+	// WeChat Files/<wxid> directory); useful when several accounts are present.
+	Account string `json:"account,omitempty"`
 }
 
 // wechatContactKind classifies a wxid by the conventions every WeChat version
@@ -356,7 +426,8 @@ func queryWeChatContacts(db *sql.DB) []wechatContact {
 	nick := pick("nickname", "nick_name")
 	alias := pick("alias")
 	remark := pick("remark")
-	typeCol := pick("type")
+	desc := pick("description", "signature")
+	typeCol := pick("type", "local_type")
 
 	expr := func(name string) string {
 		if name == "" {
@@ -370,6 +441,11 @@ func queryWeChatContacts(db *sql.DB) []wechatContact {
 		typeExpr = `IFNULL("` + typeCol + `",0)`
 	}
 	selectCols += ", " + typeExpr
+	descExpr := "''"
+	if desc != "" {
+		descExpr = `IFNULL("` + desc + `",'')`
+	}
+	selectCols += ", " + descExpr
 
 	rows, err := db.Query(`SELECT ` + selectCols + ` FROM "` + table + `"`) // #nosec G202 -- table and column names come from this database's own schema, not request input; every one is double-quoted.
 	if err != nil {
@@ -380,7 +456,7 @@ func queryWeChatContacts(db *sql.DB) []wechatContact {
 	for rows.Next() {
 		var c wechatContact
 		var typ int64
-		if rows.Scan(&c.Wxid, &c.Nickname, &c.Alias, &c.Remark, &typ) != nil {
+		if rows.Scan(&c.Wxid, &c.Nickname, &c.Alias, &c.Remark, &typ, &c.Description) != nil {
 			continue
 		}
 		if c.Wxid == "" {
@@ -481,9 +557,15 @@ func wechatDBTalkerIDs(db *sql.DB) []string {
 
 // exportWeChatContacts returns JSON Lines for every readable contact table.
 func exportWeChatContacts() string {
+	files, probed := wechatDBFiles()
+	return exportWeChatContactsFrom(files, probed)
+}
+
+// exportWeChatContactsFrom is exportWeChatContacts over an explicit database
+// list (used by the 4.x + legacy merge).
+func exportWeChatContactsFrom(files []string, probed []string) string {
 	var sb strings.Builder
 	sb.WriteString("=== wechat contacts ===\n")
-	files, probed := wechatDBFiles()
 	if len(files) == 0 {
 		sb.WriteString("(WeChat data directory not found or not on Windows)\n")
 		fmt.Fprintf(&sb, "# probed: %d containers, 0 db files\n", len(probed))
@@ -495,15 +577,34 @@ func exportWeChatContacts() string {
 	seen := make(map[string]bool)
 	total := 0
 	var encrypted []string
+	// WeChat 4.x databases (xwechat_files/<account>/db_storage) use SQLCipher 4
+	// with per-database raw keys; decrypt those first with the live-process
+	// key while Weixin.exe is running. Anything that stays encrypted falls
+	// through to the legacy 3.x path below.
+	legacyFiles, v4Files := splitWeChat4Files(files)
+	var v4Decrypted wechatDecrypted
+	if len(v4Files) > 0 {
+		v4Decrypted = wechat4DecryptAll(v4Files)
+		defer v4Decrypted.cleanup()
+	}
 	// Split the encrypted shards out first: decryption opens them once, and the
 	// reader below keeps working on plain SQLite only.
 	var readable []string
-	for _, dbPath := range files {
+	for _, dbPath := range legacyFiles {
 		if !wechatIsPlainSQLite(dbPath) {
 			encrypted = append(encrypted, dbPath)
 			continue
 		}
 		readable = append(readable, dbPath)
+	}
+	for _, src := range v4Files {
+		if wechatIsPlainSQLite(src) {
+			readable = append(readable, src)
+			continue
+		}
+		if dst, ok := v4Decrypted.paths[src]; ok {
+			readable = append(readable, dst)
+		}
 	}
 	decrypted := wechatDecryptAll(encrypted)
 	defer decrypted.cleanup()
@@ -535,6 +636,9 @@ func exportWeChatContacts() string {
 				continue
 			}
 			seen[key] = true
+			if c.Account == "" {
+				c.Account = wechatAccountOf(dbPath)
+			}
 			line, _ := json.Marshal(c)
 			sb.WriteString(string(line))
 			sb.WriteString("\n")
@@ -564,6 +668,7 @@ func exportWeChatContacts() string {
 		sb.WriteString("(no readable contacts found)\n")
 	}
 	fmt.Fprintf(&sb, "# total_contacts=%d\n", total)
+	sb.WriteString(wechatDecryptReport(v4Decrypted, wechatEncryptedRemaining(v4Files, v4Decrypted), len(v4Files)))
 	sb.WriteString(wechatDecryptReport(decrypted, remaining, encryptedTotal))
 	return sb.String()
 }

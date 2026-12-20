@@ -428,6 +428,8 @@ func (s *Server) handleUpdateListener(c *gin.Context) {
 		ClientCAFile      *string `json:"client_ca_file"`
 		RequireClientCert *bool   `json:"require_client_cert"`
 		MinTLSVersion     *string `json:"min_tls_version"`
+		// MalleableProfile inherits the server-wide profile when empty.
+		MalleableProfile *string `json:"malleable_profile"`
 	}
 	if err := c.ShouldBindJSON(&updates); err != nil {
 		respondErrorSafe(c, http.StatusBadRequest, err, "")
@@ -484,6 +486,13 @@ func (s *Server) handleUpdateListener(c *gin.Context) {
 	}
 	if updates.MinTLSVersion != nil {
 		l.MinTLSVersion = strings.TrimSpace(*updates.MinTLSVersion)
+	}
+	if updates.MalleableProfile != nil {
+		l.MalleableProfile = strings.TrimSpace(*updates.MalleableProfile)
+		// A profile switch changes wire shaping for this listener only; it does
+		// not rebind the socket, but live agents picking the profile up from the
+		// delivered network config should not wait for the periodic refresh.
+		s.markNetworkConfigChanged()
 	}
 	if err := s.validateListenerTLSShape(l.Scheme, listenerTLSOverridesFor(&l)); err != nil {
 		respondError(c, http.StatusBadRequest, err.Error())

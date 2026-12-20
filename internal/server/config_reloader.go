@@ -348,6 +348,14 @@ func diffConfig(old, new *config.Config) (hotReloadable []string, staticOnly []s
 	if old.Server.GRPCEnabled != new.Server.GRPCEnabled || old.Server.GRPCAddr != new.Server.GRPCAddr {
 		staticOnly = append(staticOnly, "server.grpc")
 	}
+	// Malleable profile rotation and other operator-tunable fields were
+	// previously not in the whitelist at all, so edits like rotating the
+	// profile were silently ignored ("no values differ, skipping" → C2 profile
+	// rotation never took effect). Every field is live-read per request, so
+	// the whole block is hot-reloadable.
+	if !reflect.DeepEqual(old.Malleable, new.Malleable) {
+		hotReloadable = append(hotReloadable, "malleable")
+	}
 	if old.Server.GeoIPEnabled != new.Server.GeoIPEnabled {
 		hotReloadable = append(hotReloadable, "server.geoip_enabled")
 	}

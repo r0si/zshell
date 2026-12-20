@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QJsonObject>
 #include <QMutex>
 #include <QObject>
 #include <QPoint>
@@ -69,6 +70,13 @@ public:
     ~ScreenCanvasWidget() override;
 
     void submitJpegFrame(const QByteArray& jpegBytes);
+    // Applies a live "tiles" signaling frame (change-only 64 px blocks, or a
+    // full repaint when full=true) to the current canvas. Tiles are decoded on
+    // the UI thread and never dropped: unlike snapshot polling, a skipped
+    // partial patch would leave a stale rectangle until the next keyframe.
+    // Returns false for malformed/empty frames, which are then ignored.
+    bool applyTileSignal(const QJsonObject& signal);
+    int lastTilePaintCount() const { return m_lastTilePaintCount; }
     void setInteractiveInputEnabled(bool enabled);
     bool interactiveInputEnabled() const { return m_interactiveInputEnabled; }
 
@@ -103,6 +111,7 @@ private:
     JpegDecodeWorker* m_worker = nullptr;
     QImage m_currentFrame;
     bool m_interactiveInputEnabled = false;
+    int m_lastTilePaintCount = 0;
     QElapsedTimer m_moveThrottleTimer;
 };
 

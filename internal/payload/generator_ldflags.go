@@ -20,8 +20,8 @@ import (
 // copy that patchSelfCheckHash must not patch). Instead they are delivered
 // through an ephemeral generated source file — see writeConfigInjectFile — so
 // the returned values are (ldflags, configBlob, sConfigKey).
-func buildLdflags(cfg ImplantConfig, goos string) (string, string, string) {
-	blob, sConfigKey := buildConfigBlobKeyed(cfg)
+func buildLdflags(cfg ImplantConfig, profile MalleableProfile, goos string) (string, string, string) {
+	blob, sConfigKey := buildConfigBlobKeyed(cfg, profile)
 
 	flags := "-s -w -buildid="
 	if goos == "windows" && !cfg.Debug {

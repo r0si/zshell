@@ -94,7 +94,7 @@ func GenerateWindowsDLL(ctx context.Context, cfg ImplantConfig, outputDir string
 		return "", err
 	}
 	dataDir := filepath.Dir(outputDir)
-	NormalizeImplantConfig(&cfg, dataDir)
+	profile := NormalizeImplantConfig(&cfg, dataDir)
 	if err := ValidateImplantBuild("windows", "dll", &cfg); err != nil {
 		return "", err
 	}
@@ -127,7 +127,7 @@ func GenerateWindowsDLL(ctx context.Context, cfg ImplantConfig, outputDir string
 		return "", err
 	}
 
-	ldflags, blob, sKey := buildLdflags(cfg, "windows")
+	ldflags, blob, sKey := buildLdflags(cfg, profile, "windows")
 
 	outName := cfg.Filename
 	if outName == "" {

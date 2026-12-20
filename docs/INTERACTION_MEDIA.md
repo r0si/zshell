@@ -110,7 +110,8 @@ keep working.
 ### 尚未实现（P2 §4.5 的其余项）
 
 - **双向语音对讲**（`talk_start/talk_stop` 信令 + agent 播放）与 **WASAPI 原生回环采集**未做；现有 WebRTC 音频为 agent → operator 单向采集（`audio_mode=mic|speaker`，后者依赖 Stereo Mix/virtual-audio-capturer）。
-- **Qt 内嵌 WebEngine 实时桌面**未做：本机 Qt 6.8.3 只装了 `mingw_64` 套件且不含 `Qt6WebEngineWidgets`/`Qt6Multimedia` 模块；`remote_desktop_workspace` 目前仍是原生 `ScreenCanvasWidget` 轮询截屏 + 输入转发。计划书中的回退（系统浏览器打开 `/ws/rd/operator`）也未接线。
+- **Qt 原生实时桌面（变块流，已落地）**：本机 Qt 6.8.3 只装了 `mingw_64` 套件且不含 `Qt6WebEngineWidgets`/`Qt6Multimedia` 模块，因此没有走 `QtWebEngineWidgets` 内嵌网页，而是用**原生 Qt WebSockets 直连 `/ws/rd/operator`** 驱动 agent 已有的 `region`（change-only 64 px JPEG tile）模式：`client-qt/src/net/live_desktop_client.{h,cpp}` 发起 `POST /agents/:id/webrtc/start`（`region=true, source=screen`）→ 连信令 socket → 解析/转发 `tiles` 帧；`ScreenCanvasWidget::applyTileSignal` 在画布上按坐标合成（`full=true` 整帧重绘，`full=false` 只覆盖变更块；没有基线整帧的 delta 被丢弃）；`remote_desktop_workspace` 工具栏的「实时桌面」开关（`screenLiveBtn`、状态 `screenLiveStatus`）在轮询截屏与实时模式间切换，实时模式下的键鼠输入改走同一信令 socket 的 `input` 事件（沿用服务端限流、独占控制租约与校验），不再为每个指针事件建任务；坐标映射用 `mapTileCanvasPointToCapture`（letterbox 之外的点击丢弃，块坐标与采集像素 1:1，不做视频缩放）。agent 侧 `region` 启动**不再要求 ffmpeg / PeerConnection / TURN**：`screen_webrtc_start` 在 `region=true` 时跳过媒体协商直接进入 tile 循环，输入坐标由 `mapTileInput` 只补显示器原点、不做缩放，`input_release` 走 held-input 释放路径。本机 Qt `ctest` 的 `test_remote_desktop` 覆盖解析、整帧/增量合成与输入走信令的端到端路径（mock transport 模拟 socket 已连接）；**未**在真实 Teamserver + 在线 agent 上做窗口级联调。仍**未做**：Qt 内嵌 WebEngine 播放 H.264/音频、Qt 多媒体语音对讲、系统浏览器 fallback、显示器/画质切换 UI（服务端与 agent 的 `display`/`quality`/`region` 信令仍在，只是原生 Qt 面板暂未暴露）。
+- **实时剪贴板（Qt 面板，本轮新增）**：`remote_desktop_workspace` 在远程交谈面板下方新增 `screenClipboardPanel`（控件：`screenClipboardSyncBtn`「实时同步：开/关」→ `clipboard_watch {enabled}`；`screenClipboardSendBtn`「发送到目标」→ `clipboard_set {text}`；`screenClipboardGetBtn`「读取目标」→ `clipboard_get`；`screenClipboardPasteBtn`「粘贴本机」把操作员本机剪贴板填入编辑框；`screenClipboardCopyBtn`「复制目标内容到本机」把最近收到的目标文本写入本机剪贴板；`screenClipboardHistoryBtn`「历史」→ `clipboard_history {limit:20}`；`screenClipboardHistoryCombo` 列出预览，选中条目 → `clipboard_history_get {index}` 后由 agent 回传完整文本；`screenClipboardEdit` 只读/编辑框显示最近的目标剪贴板值；`screenClipboardStatus` 状态行）。`LiveDesktopClient` 新增 `sendClipboardGet/sendClipboardSet/sendClipboardWatch/requestClipboardHistory/requestClipboardHistoryGet` 与 `clipboardReceived(text, source, truncated)`/`clipboardHistoryReceived(items, total)`/`clipboardError(reason)` 信号，全部走同一条信令 socket：**不创建 HTTP 任务**；`clipboard_set` 仍由服务端校验 UTF-8/NUL/≤64 KiB、限流（10 次/10 秒）、要求控制权并写 `clipboard_sync` 审计（仅字节数），`clipboard_history(_get)` 受 20 次/10 秒限流与索引校验，agent→operator 的 `clipboard`/`clipboard_error`/`clipboard_history` 帧仍受服务端大小上限转发。在线（实时会话已连接）时目标相关控件才启用；空闲时点击不会发任何信令；实时桌面连接时客户端按同步开关向 agent 发一次 `clipboard_watch`（默认开）；目标侧变化（`source=agent`）自动填入编辑框并提示字节数/是否截断，操作员写入确认（`source=operator`）与历史条目载入（`source=history`）各自更新状态；`clipboard_error`（超限、限流、控制权冲突、写入失败）只显示横幅与状态，不结束实时会话；停止/失败/会话结束时清空编辑框、历史与最近值并禁用目标控件，同步开关的选择保留到下一次会话。本机校验：发送前去掉 NUL、空文本或 >65536 字节拒发；本机粘贴 >65536 字节拒载入。测试：`test_remote_desktop` 新增 `remoteDesktopWorkspaceLiveClipboardSyncEndToEnd`（离线控件禁用且无信令；启动后首次 `clipboard_watch enabled=true`；agent→operator 帧两参数与截断状态；历史列表/选中/完整值回传；同步开关发 `enabled=false`；`clipboard_set` 文本逐字节；空/超限本地拒发；`clipboard_get`；`clipboard_history limit=20`；`clipboard_error` 不拆会话；全程无 `/clipboard`、`/input` HTTP 请求；停止后状态复位）。**未做**：真实 Teamserver + 在线目标机剪贴板往返联调（本机仅 mock socket + offscreen），以及非文本剪贴板格式（图片/文件）。
 - **`remote_message` 发送框已补**（本轮新增，见下面「Remote message composer」一节）：它只覆盖 P2 §4.5 中的单向通知一项；`remote_chat_open/send/close`（双向交谈窗口）仍由右击菜单的 `互动与媒体` 动作经 `/remote_chat` 派发，未在会话面板内嵌独立聊天视图。
 - **屏幕墙**已按上面「Screen wall」一节落地（本轮新增）；首屏与「刷新全部」走 `GET /api/screens/latest?limit=64` 聚合读（`agentsRead` 组 / `agents:read`，只读）；未覆盖/失败时回退现有 `GET /agents/:id/screenshot?format=json`（`agentCmd` 组 / `agents:write`），单卡刷新仍用逐条路由。
 
@@ -183,12 +184,14 @@ Session ids, length limits, the JSON params object and the CDP method list are
 validated client-side before any request is sent. Success or failure is shown
 inline on the sessions page (`sessionsActionNotice` / `sessionsErrorBanner`).
 
-`BeaconManageWorkspace` keeps five tabs (配置 / 持久化 / Token / 流量 /
-系统管理); the former sixth "互动与媒体" tab (`manageP2Tab`, `manageP2Output`)
-was removed so the features are not buried behind workspace → tab navigation.
+`BeaconManageWorkspace` keeps four tabs (配置 / 持久化 / Token / 系统管理); the
+former "流量" timeline tab was removed (its `manageTrafficTab` / `manageTrafficTable`
+UI and the workspace's own `/api/agents/{id}/timeline` load are gone), and the
+former sixth "互动与媒体" tab (`manageP2Tab`, `manageP2Output`) was removed so the
+features are not buried behind workspace → tab navigation.
 `test_beacon_table` asserts the ten leaf actions, that all ten ops are posted
 directly, and that the sessions right-click menu dispatches without opening a
-workspace; `test_remote_desktop` asserts the five-tab workspace.
+workspace; `test_remote_desktop` asserts the four-tab workspace.
 
 ## MITRE mapping
 

@@ -31,7 +31,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-qt-client.ps1
 | 🚀 **原生 Qt 6 桌面端、零外部数据库** | 原生 C++20 / Qt 6.8 Widgets 客户端（`client-qt/`）搭配 Go Teamserver 与纯 Go SQLite；本地模式仅回环可访问，无账号无密码（支持 TLS TOFU 指纹钉扎与原生文件对话框）。 |
 | 🧬 **载荷工厂** | EXE / DLL / PowerShell / ELF、XOR Stager、shellcode、Donut 与单行命令，服务端交叉编译。 |
 | 📡 **传输** | HTTP(S)、WSS、gRPC、mTLS、H2C、TCP、DNS、ICMP、SSH 与 **MQTT**（内嵌 broker 或外部 broker），另有 SMB/TCP P2P 与外部 C2。 |
-| 🤖 **AI 副驾** | DeepSeek、OpenAI、Claude、Command Code 或任意 OpenAI 兼容网关，支持工具调用。 |
+| 🤖 **AI 副驾** | DeepSeek、OpenAI、Claude、Command Code 或任意 OpenAI 兼容网关，支持工具调用。可选的事件驱动只读值守（`ai.auto_summarize_on_connect`、`ai.auto_triage_alerts`）会在新主机上线或告警触发时把简报写入通知栏，不派发任何命令。 |
 | 🛡️ **OPSEC** | 预检规则引擎与只读任务预演（`POST /api/tasks/preflight`）、AMSI/ETW 规避、sleep mask，以及构建期静态降特征（擦除 Go build-info/版本串）与每次构建如实回传的 `evasion_selfcheck` 报告。 |
 | 🧩 **可扩展** | <!--fact:plugins-->0<!--/fact--> 个插件、脚本引擎、工作流自动化、完整的 OpenAPI 接口、对外 **MCP** 工具监听、按需下发的内存模块（`exec_module`），以及独立的只读载荷托管端口。 |
 | 📦 **舰队灰度升级** | 签名植入体版本登记与分波次升级：观察窗口、失败自动暂停/回滚、以版本回连确认升级成功（详见 [docs/RELEASES_ROLLOUTS.md](docs/RELEASES_ROLLOUTS.md)）。 |

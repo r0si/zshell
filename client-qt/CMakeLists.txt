@@ -38,6 +38,8 @@ add_library(zshell_qt_core STATIC
     src/models/task_table_model.h
     src/net/api_client.cpp
     src/net/api_client.h
+    src/net/live_desktop_client.cpp
+    src/net/live_desktop_client.h
     src/net/server_launcher.cpp
     src/net/server_launcher.h
     src/net/sse_parser.cpp

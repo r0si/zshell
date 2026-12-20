@@ -379,7 +379,18 @@ func qqReadDBContacts(dbPath string) []qqContact {
 		if !ok {
 			continue
 		}
-		out = append(out, qqTableContacts(db, table, kind, base+"/"+table)...)
+		rows := qqTableContacts(db, table, kind, base+"/"+table)
+		if len(rows) == 0 {
+			// NTQQ tables spell their columns as numeric field ids (1002 uin,
+			// 20002 nickname, 20009 remark, 60001 group code); the legacy
+			// by-name reader finds no uin column there.
+			if cols, colErr := qqTableColumns(db, table); colErr == nil {
+				if numeric, ok := qqNumericTableContacts(db, table, cols, base); ok {
+					rows = numeric
+				}
+			}
+		}
+		out = append(out, rows...)
 	}
 	return out
 }
@@ -571,5 +582,22 @@ func exportQQContactsFrom(containers []string) string {
 
 // handleQQContacts is the qq_contacts task entry point.
 func handleQQContacts(task Task, res *TaskResult) {
-	res.Output = exportQQContacts()
+	containers := qqContainers()
+	files := qqAccountDBs(containers)
+	encrypted := false
+	for _, path := range files {
+		if kind, _, _ := qqContainerInfo(path); kind != qqContainerPlain {
+			encrypted = true
+			break
+		}
+	}
+	if encrypted {
+		// NTQQ (QQ 9.x) encrypts its databases. Decrypt them with the passphrase
+		// recovered from the signed-in QQ process and export the contact rows
+		// (QQ number, nickname, remark, QID, group name). If the client is not
+		// running the report names that instead of showing an empty address book.
+		res.Output = exportQQContactsDecrypted(containers)
+	} else {
+		res.Output = exportQQContactsFrom(containers)
+	}
 }

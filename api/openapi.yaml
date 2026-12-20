@@ -10085,6 +10085,66 @@ paths:
       responses:
         '200':
           description: OK
+  /api/generate/profiles:
+    get:
+      tags: [Generate]
+      summary: List malleable profiles
+      description: Built-in presets plus operator-imported profiles under data/profiles.
+      operationId: listMalleableProfiles
+      security: [{SessionCookie: []}]
+      responses:
+        '200':
+          description: Malleable profiles with source and builtin flags
+  /api/generate/profile:
+    post:
+      tags: [Generate]
+      summary: Create or overwrite a malleable profile
+      operationId: saveMalleableProfile
+      security: [{SessionCookie: []}]
+      responses:
+        '200':
+          description: Saved profile
+  /api/generate/profile/import:
+    post:
+      tags: [Generate]
+      summary: Import a malleable profile file
+      operationId: importMalleableProfile
+      security: [{SessionCookie: []}]
+      responses:
+        '200':
+          description: Imported profile
+  /api/generate/profile/import-text:
+    post:
+      tags: [Generate]
+      summary: Import a malleable profile from text
+      operationId: importMalleableProfileText
+      security: [{SessionCookie: []}]
+      responses:
+        '200':
+          description: Imported profile with diagnostics
+  /api/generate/profile/validate:
+    post:
+      tags: [Generate]
+      summary: Validate a malleable profile without saving
+      operationId: validateMalleableProfile
+      security: [{SessionCookie: []}]
+      responses:
+        '200':
+          description: Validation result, compiled preview and round-trip warnings
+  /api/generate/profile/{name}:
+    delete:
+      tags: [Generate]
+      summary: Delete an operator-imported malleable profile
+      operationId: deleteMalleableProfile
+      security: [{SessionCookie: []}]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Deleted
   /api/opsec/rules:
     get:
       tags: [Settings]
@@ -10796,6 +10856,7 @@ paths:
       parameters:
         - {name: session_id, in: query, schema: {type: integer}}
         - {name: status, in: query, schema: {type: string, enum: [active]}}
+        - {name: origin, in: query, schema: {type: string, enum: [auto, operator, all]}, description: Filter by run origin. auto = event-triggered headless read-only runs, operator = chat-initiated runs (legacy rows with an empty origin count as operator). Absent or all returns both.}
       responses:
         '200':
           description: Operator-owned runs

@@ -305,10 +305,8 @@ func (s *Server) handleAIChat(c *gin.Context) {
 			sysPrompt += "\n\n## Engagement memory (operator-maintained, persistent)\n" + notes
 		}
 	}
-	if principal.TenantID == 0 {
-		if snap := s.buildSituationSnapshot(); snap != "" {
-			sysPrompt += "\n\n" + snap
-		}
+	if snap := s.buildSituationSnapshotFor(&aiReqCtx{Principal: principal}); snap != "" {
+		sysPrompt += "\n\n" + snap
 	}
 
 	// Operator context: which page/agent the human is looking at right now.
@@ -553,12 +551,16 @@ type aiUsage struct {
 // operator is currently viewing, used as fallback target when a tool call
 // omits agent_id ("run mimikatz on this box" while looking at that box).
 type aiReqCtx struct {
-	DefaultAgentID         string
-	Principal              aiPrincipal
-	SessionID              uint
-	RunID                  string
-	AllowLowRiskWrites     bool
-	ApprovedIntent         bool
+	DefaultAgentID     string
+	Principal          aiPrincipal
+	SessionID          uint
+	RunID              string
+	AllowLowRiskWrites bool
+	ApprovedIntent     bool
+	// ApprovalMode is the policy overlay for this run. The zero value keeps
+	// operator behaviour; aiApprovalAutoReadOnly marks a headless automatic
+	// run, where every mutating tool is refused without creating an intent.
+	ApprovalMode           aiApprovalMode
 	KnowledgeCollectionIDs []uint
 	DisableTools           bool
 }

@@ -117,7 +117,8 @@ type webrtcStartOptions struct {
 	// (64 kbps, Opus audio mode).
 	AudioQuality string `json:"audio_quality,omitempty"`
 	// Region streams change-only 64 px tiles over the signaling socket instead
-	// of H.264 video: bandwidth tracks the changed area, not the frame size.
+	// of H.264 video: bandwidth tracks the changed area and no media plane is
+	// negotiated at all, so it needs neither ffmpeg nor a relay.
 	Region bool `json:"region,omitempty"`
 	// Source selects what the video track shows: screen (default) or webcam.
 	// Camera mode is view-only: input injection targets a desktop, not a lens.
@@ -842,6 +843,9 @@ func (s *Server) handleWebRTCStart(c *gin.Context) {
 		respondError(c, http.StatusConflict, "agent already has a live WebRTC session")
 		return
 	}
+	// A session can be created in region mode and toggled to H.264 live, so
+	// the media relay must be resolvable whichever way it starts. The tile
+	// transport itself simply never uses the relay.
 	turnURL, err := hub.turnURL(c)
 	if err != nil {
 		slog.Error("WebRTC TURN unavailable", "agent_id", id, "err", err)
@@ -861,17 +865,18 @@ func (s *Server) handleWebRTCStart(c *gin.Context) {
 		return
 	}
 
+	iceServers := []webrtcIceServer{{
+		URLs:       []string{turnURL},
+		Username:   sess.TurnUser,
+		Credential: sess.TurnPass,
+	}}
 	data := webrtcAgentStartData{
-		SessionID: sess.ID,
-		Token:     token,
-		AgentID:   id,
-		Path:      "/ws/rd/agent",
-		IceServers: []webrtcIceServer{{
-			URLs:       []string{turnURL},
-			Username:   sess.TurnUser,
-			Credential: sess.TurnPass,
-		}},
-		Settings: opts,
+		SessionID:  sess.ID,
+		Token:      token,
+		AgentID:    id,
+		Path:       "/ws/rd/agent",
+		IceServers: iceServers,
+		Settings:   opts,
 	}
 	rawData, err := json.Marshal(data)
 	if err != nil {

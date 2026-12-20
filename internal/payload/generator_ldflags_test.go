@@ -32,7 +32,7 @@ func TestBuildLdflagsStampsUpdatePubKey(t *testing.T) {
 		Jitter:    20,
 		BeaconKey: "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
 	}
-	ldflags, _, _ := buildLdflags(cfg, "linux")
+	ldflags, _, _ := buildLdflags(cfg, defaultMalleableProfile(), "linux")
 	want := `-X "main.updatePinnedPubKeyHex=` + pub + `"`
 	if !containsString(ldflags, want) {
 		t.Fatalf("ldflags missing update pin %q: %s", want, ldflags)

@@ -3,6 +3,8 @@
 #include "core/models.h"
 
 #include <QByteArray>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QString>
 #include <QWidget>
 
@@ -22,6 +24,7 @@ class AppState;
 
 namespace zshell::net {
 class TransportIface;
+class LiveDesktopClient;
 }
 
 namespace zshell::ui {
@@ -43,6 +46,18 @@ public:
     bool isRecording() const { return m_recording; }
     bool isHiddenDesktopActive() const { return m_hiddenActive; }
     bool isChatActive() const { return m_chatActive; }
+    /** True while this workspace owns a live tile desktop session (starting or connected). */
+    bool isLiveModeActive() const { return m_liveActive; }
+    /** The native live-desktop transport (tiles over the operator signaling socket). */
+    net::LiveDesktopClient* liveClient() const { return m_liveClient; }
+    /** Human-readable live desktop status text. */
+    QString liveStatusText() const;
+    /** Live clipboard (same signaling socket): status, last value, history. */
+    QString clipboardStatusText() const;
+    QString lastClipboardText() const { return m_lastClipboardText; }
+    QString lastClipboardSource() const { return m_lastClipboardSource; }
+    bool isClipboardSyncEnabled() const { return m_clipboardSyncEnabled; }
+    int clipboardHistoryCount() const;
     QString chatSessionId() const { return m_chatSessionId; }
     QString chatTranscript() const;
     ScreenCanvasWidget* canvas() const { return m_canvas; }
@@ -58,6 +73,19 @@ public:
 public slots:
     void startMonitoring();
     void stopMonitoring();
+    /** Start / stop the native live desktop (change-only tiles, no ffmpeg). */
+    void startLiveDesktop();
+    void stopLiveDesktop();
+    /** Send the clipboard editor text to the target clipboard (clipboard_set). */
+    void pushClipboardToTarget();
+    /** Ask the agent for the target's current clipboard (clipboard_get). */
+    void pullClipboardFromTarget();
+    /** Load the target clipboard history previews (clipboard_history). */
+    void requestClipboardHistory();
+    /** Copy the last received target value into the operator's local clipboard. */
+    void copyTargetClipboardToLocal();
+    /** Paste the operator's local clipboard into the editor. */
+    void pasteLocalClipboardIntoEditor();
     void requestSingleScreenshot();
     void fetchLatestScreenshot();
     void saveScreenshot();
@@ -89,6 +117,18 @@ private slots:
     void onScreenStreamError(const QString& beaconId, const QString& errorMessage);
     void onTaskUpdated(const zshell::core::Task& task);
     void onCanvasFrameUpdated(const QSize& remoteSize, int decodedCount, int droppedCount);
+    void onLiveToggled(bool checked);
+    void onLiveTileFrame(const QJsonObject& signal);
+    void onLiveStatusChanged(const QString& status);
+    void onLiveSessionFailed(const QString& message);
+    void onLiveSessionEnded(const QString& reason);
+    void onLiveInputProblem(const QString& reason);
+    void onLiveControlChanged(const QString& holder, bool you);
+    void onClipboardReceived(const QString& text, const QString& source, bool truncated);
+    void onClipboardHistoryReceived(const QJsonArray& items, int total);
+    void onClipboardError(const QString& reason);
+    void onClipboardSyncToggled(bool checked);
+    void onClipboardHistoryActivated(int comboIndex);
 
 private:
     void setupUi();
@@ -98,6 +138,11 @@ private:
     void setRecordStatus(const QString& text);
     void setHiddenDesktopStatus(const QString& text);
     void setChatStatus(const QString& text);
+    void setLiveStatus(const QString& text);
+    void syncLiveButton(bool checked);
+    void setClipboardStatus(const QString& text);
+    void updateClipboardControls();
+    void resetClipboardPanel();
     void appendChatTranscript(const QString& line);
     void updateChatControls();
     QString agentPath(const QString& suffix) const;
@@ -110,13 +155,31 @@ private:
     bool m_recording = false;
     bool m_hiddenActive = false;
     bool m_chatActive = false;
+    bool m_liveActive = false;
+    bool m_pendingLiveStart = false;
     bool m_pollInFlight = false;
+    QString m_controlHolder;
     QString m_lastCaptureId;
     QSize m_lastRemoteSize;
     int m_decodedCount = 0;
     int m_droppedCount = 0;
 
     QPushButton* m_startBtn = nullptr;
+    QToolButton* m_liveBtn = nullptr;
+    QLabel* m_liveStatusLabel = nullptr;
+    QToolButton* m_clipboardSyncBtn = nullptr;
+    QPlainTextEdit* m_clipboardEdit = nullptr;
+    QPushButton* m_clipboardSendBtn = nullptr;
+    QPushButton* m_clipboardGetBtn = nullptr;
+    QPushButton* m_clipboardLocalCopyBtn = nullptr;
+    QPushButton* m_clipboardLocalPasteBtn = nullptr;
+    QPushButton* m_clipboardHistoryBtn = nullptr;
+    QComboBox* m_clipboardHistoryCombo = nullptr;
+    QLabel* m_clipboardStatusLabel = nullptr;
+    bool m_clipboardSyncEnabled = true;
+    QString m_lastClipboardText;
+    QString m_lastClipboardSource;
+    QJsonArray m_clipboardHistory;
     QPushButton* m_stopBtn = nullptr;
     QPushButton* m_snapshotBtn = nullptr;
     QPushButton* m_msgSendBtn = nullptr;
@@ -156,6 +219,7 @@ private:
 
     ScreenCanvasWidget* m_canvas = nullptr;
     QTimer* m_pollTimer = nullptr;
+    net::LiveDesktopClient* m_liveClient = nullptr;
 };
 
 } // namespace zshell::ui

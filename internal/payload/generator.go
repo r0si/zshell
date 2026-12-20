@@ -2,6 +2,7 @@ package payload
 
 import (
 	"embed"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +22,7 @@ const buildCompileTimeout = 15 * time.Minute
 // (donut, stager, obfuscation) that has not been given a dedicated timeout.
 const buildTimeout = buildCompileTimeout
 
-//go:embed agent/* powershell_template.ps1 loader/*.go
+//go:embed agent/* powershell_template.ps1 profiles/* loader/*.go
 var payloadFS embed.FS
 
 //go:embed icons/*.ico
@@ -119,39 +120,92 @@ const (
 	defaultWSBeaconURI = "/ws/beacon"
 )
 
+var profileNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
+
+// MalleableProfile defines customizable beacon behavior similar to Cobalt Strike.
+// v2 fields (beacon_uris, transform chains, jitter extensions) are optional
+// and backward compatible: old readers ignore them, new code prefers them.
+type MalleableProfile struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	UserAgent   string            `json:"user_agent"`
+	BeaconURI   string            `json:"beacon_uri"`
+	Method      string            `json:"method"` // GET or POST
+	Headers     map[string]string `json:"headers"`
+	Sleep       int               `json:"sleep"`
+	Jitter      int               `json:"jitter"`
+	Prepend     string            `json:"prepend,omitempty"` // bytes prepended to server HTTP responses
+	Append      string            `json:"append,omitempty"`  // bytes appended to server HTTP responses
+	// Request-side transforms (applied by the agent to outbound beacons).
+	RequestPrepend string            `json:"request_prepend,omitempty"`
+	RequestAppend  string            `json:"request_append,omitempty"`
+	RequestHeaders map[string]string `json:"request_headers,omitempty"`
+	// RequestHeaderPool rotates one extra decoy header per beacon.
+	RequestHeaderPool []string `json:"request_header_pool,omitempty"`
+	// v2: multi-URI rotation and full transform chains (CS parity).
+	BeaconURIs          []string `json:"beacon_uris,omitempty"`
+	URIs                []string `json:"uris,omitempty"`
+	ClientMetadata      string   `json:"client_metadata,omitempty"`
+	ClientID            string   `json:"client_id,omitempty"`
+	ServerOutput        string   `json:"server_output,omitempty"`
+	ContentLengthJitter int      `json:"content_length_jitter,omitempty"`
+	JitterURI           bool     `json:"jitter_uri,omitempty"`
+	JitterParameter     bool     `json:"jitter_parameter,omitempty"`
+	Parameter           string   `json:"parameter,omitempty"`
+	ParameterNames      []string `json:"parameter_names,omitempty"`
+	// Placements: JSON array of {target, chain}, e.g.
+	// [{"target":"cookie:SESSION","chain":"base64"}].
+	Placements string `json:"placements,omitempty"`
+	// UA rotation pool (one per line in UI); empty = single UserAgent.
+	UserAgents []string `json:"user_agents,omitempty"`
+	// Working-hours window; empty = disabled (per-build form wins).
+	WorkStart string `json:"work_start,omitempty"`
+	WorkEnd   string `json:"work_end,omitempty"`
+	WorkTZ    string `json:"work_tz,omitempty"`
+}
+
 // ImplantConfig holds parameters injected into the generated agent (EXE or PS1).
 // All agents must be produced exclusively through the Generate page.
 type ImplantConfig struct {
-	C2URL         string
-	Protocol      string // http, tcp, p2p
-	Interval      int
-	Jitter        int
-	UserAgent     string
-	Persist       bool
-	SkipTLSVerify bool
-	Filename      string // for output name
-	Debug         bool   // for debug agent (shows console logs)
-	BeaconURI     string
-	Method        string
-	ListenerID    uint
-	P2PMode       string // "", "smb", "tcp" — how parent listens for children
-	P2PParent     string // parent agent addr to connect to (child mode)
-	P2PListenAddr string // parent listen addr (pipe name or tcp addr)
-	DNSDomain     string // DNS C2 domain (e.g. "c2.example.com")
-	DNSServer     string // DNS C2 server IP
-	Proxy         string // HTTP proxy URL (e.g. "http://proxy:8080")
-	CryptoKey     string // 32-byte hex key for StreamCipher (empty = disabled)
-	BeaconKey     string // PSK used to derive registration auth (empty = no PSK auth)
-	RegSecretID   string // v3 per-implant registration secret id (compiled into the binary)
-	RegSecret     string // v3 per-implant registration secret, base64 (replaces BeaconKey in v3 builds)
-	ExpiryDate    string // Compile-time expiry date "YYYY-MM-DD" (empty = disabled)
-	SelfCheck     bool   // Embed a SHA-256 self-integrity hash and verify it at startup (empty = disabled)
-	Evasion       bool   // Enable chunked sleep obfuscation (Windows EDR basics)
-	GhostMode     bool   // Enable ghost protocol (sandbox/anti-debug deep-hiding; opt-in, default off)
-	C2Resolver    string // Dead-drop C2 resolver JSON (chain eth_call / dga). Empty = compiled-in C2 list only.
-	Obfuscate     bool   // Enable garble build-time obfuscation (string/literal hiding)
-	DomainFront   string // CDN front domain for domain fronting ("" = disabled)
-	Architecture  string // "amd64" (default), "arm64", "arm"
+	C2URL            string
+	Protocol         string // http, tcp, p2p
+	Interval         int
+	Jitter           int
+	UserAgent        string
+	Persist          bool
+	SkipTLSVerify    bool
+	Filename         string // for output name
+	Debug            bool   // for debug agent (shows console logs)
+	Profile          string // malleable profile name
+	BeaconURI        string
+	Method           string
+	ListenerID       uint
+	P2PMode          string // "", "smb", "tcp" — how parent listens for children
+	P2PParent        string // parent agent addr to connect to (child mode)
+	P2PListenAddr    string // parent listen addr (pipe name or tcp addr)
+	DNSDomain        string // DNS C2 domain (e.g. "c2.example.com")
+	DNSServer        string // DNS C2 server IP
+	Proxy            string // HTTP proxy URL (e.g. "http://proxy:8080")
+	CryptoKey        string // 32-byte hex key for StreamCipher (empty = disabled)
+	BeaconKey        string // PSK used to derive registration auth (empty = no PSK auth)
+	RegSecretID      string // v3 per-implant registration secret id (compiled into the binary)
+	RegSecret        string // v3 per-implant registration secret, base64 (replaces BeaconKey in v3 builds)
+	ExpiryDate       string // Compile-time expiry date "YYYY-MM-DD" (empty = disabled)
+	SelfCheck        bool   // Embed a SHA-256 self-integrity hash and verify it at startup (empty = disabled)
+	MalleablePrepend string // bytes prepended to server HTTP responses (strip on parse)
+	MalleableAppend  string // bytes appended to server HTTP responses (strip on parse)
+	// Request-side malleable transforms: applied by the agent to the OUTGOING
+	// beacon body and as request headers; the server strips the body wrapping
+	// on inbound. Distinct from MalleablePrepend/Append (response-side).
+	MalleableRequestPrepend string
+	MalleableRequestAppend  string
+	MalleableRequestHeaders map[string]string
+	Evasion                 bool   // Enable chunked sleep obfuscation (Windows EDR basics)
+	GhostMode               bool   // Enable ghost protocol (sandbox/anti-debug deep-hiding; opt-in, default off)
+	C2Resolver              string // Dead-drop C2 resolver JSON (chain eth_call / dga). Empty = compiled-in C2 list only.
+	Obfuscate               bool   // Enable garble build-time obfuscation (string/literal hiding)
+	DomainFront             string // CDN front domain for domain fronting ("" = disabled)
+	Architecture            string // "amd64" (default), "arm64", "arm"
 	// Max random bytes appended to the HTTP/WS beacon body so the on-wire
 	// body length varies per beacon (0=disabled). The server strips the
 	// 8-byte length prefix on inbound; see stripBodyPadding/padBeaconBody.
@@ -243,6 +297,20 @@ type ImplantConfig struct {
 	// keeps the fixed Chrome Auto hello, "random" rotates a browser profile per
 	// handshake (JA3 and JA4 both change), and a profile name pins one.
 	TLSFingerprint string
+	// v2 malleable chains (wire form, agent parses via MalleableRespDecode).
+	MalleableServerOutput   string
+	MalleableClientMetadata string
+	MalleableClientID       string
+	BeaconURIs              []string
+	RequestHeaderPool       []string
+	Parameter               string
+	// Placements: JSON array of {target, chain} cover copies.
+	Placements string
+	// URL rotation pool.
+	UserAgents []string
+	// Timing jitter extensions.
+	JitterURI      bool
+	ParameterNames []string
 	// Authenticode code signing (Windows EXE/DLL only). SignMode is "",
 	// "none", "self", "pfx" or "pem". PFX/PEM material is per-build and kept
 	// in memory only: it is never persisted, logged or audited.

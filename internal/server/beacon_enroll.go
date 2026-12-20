@@ -171,6 +171,17 @@ func (s *Server) processAgentRegistration(req beaconRequest, publicIP string, no
 			Timestamp: now,
 			Data:      map[string]interface{}{"new": true, "ip": agent.IP},
 		})
+		// Automatic AI onboarding briefing: only for a brand-new registration
+		// (not a reconnect or steady-state beacon), and a silent no-op unless
+		// ai.auto_summarize_on_connect is enabled with a reachable provider.
+		s.triggerAutoRun(Event{
+			Type:      EventImplantCheckin,
+			AgentID:   agent.ID,
+			AgentHost: agent.Hostname,
+			TenantID:  agent.TenantID,
+			Timestamp: now,
+			Data:      map[string]interface{}{"new": true, "ip": agent.IP},
+		})
 		// Plugin connect hook fires here (and on reconnect below) — never on
 		// steady-state beacons, which previously forked a plugin process per
 		// beacon per plugin (log/exec storm, beacon latency).

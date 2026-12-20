@@ -18,7 +18,7 @@ func GenerateWindowsEXE(ctx context.Context, cfg ImplantConfig, outputDir string
 		return "", err
 	}
 	dataDir := filepath.Dir(outputDir)
-	NormalizeImplantConfig(&cfg, dataDir)
+	profile := NormalizeImplantConfig(&cfg, dataDir)
 	if err := ValidateImplantBuild("windows", "exe", &cfg); err != nil {
 		return "", err
 	}
@@ -57,7 +57,7 @@ func GenerateWindowsEXE(ctx context.Context, cfg ImplantConfig, outputDir string
 		return "", err
 	}
 
-	ldflags, blob, sKey := buildLdflags(cfg, "windows")
+	ldflags, blob, sKey := buildLdflags(cfg, profile, "windows")
 
 	// Output filename — honor disguise: photo.jpg.exe / doc.pdf.exe / ...
 	outName := cfg.Filename
@@ -321,7 +321,7 @@ func GenerateLinuxELF(ctx context.Context, cfg ImplantConfig, outputDir string) 
 		return "", err
 	}
 	dataDir := filepath.Dir(outputDir)
-	NormalizeImplantConfig(&cfg, dataDir)
+	profile := NormalizeImplantConfig(&cfg, dataDir)
 	if err := ValidateImplantBuild("linux", "elf", &cfg); err != nil {
 		return "", err
 	}
@@ -357,7 +357,7 @@ func GenerateLinuxELF(ctx context.Context, cfg ImplantConfig, outputDir string) 
 		return "", err
 	}
 
-	ldflags, blob, sKey := buildLdflags(cfg, "linux")
+	ldflags, blob, sKey := buildLdflags(cfg, profile, "linux")
 
 	outName := cfg.Filename
 	if outName == "" {

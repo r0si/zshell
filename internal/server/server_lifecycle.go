@@ -178,6 +178,9 @@ func (s *Server) shutdown() {
 		s.eventManager.Shutdown()
 	}
 
+	// Stop automatic AI triggers from adding to s.wg before we wait on it.
+	s.closeAIAutoGate()
+
 	// Signal all goroutines to stop
 	if s.ctxCancel != nil {
 		s.ctxCancel()

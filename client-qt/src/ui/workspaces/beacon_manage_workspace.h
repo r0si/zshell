@@ -63,7 +63,6 @@ public slots:
     void impersonateSelectedToken();
     void dropSelectedToken();
 
-    void refreshTimeline();
     void clearErrorBanner();
 
 private slots:
@@ -76,7 +75,6 @@ private:
     QWidget* buildConfigTab(QWidget* parent);
     QWidget* buildPersistenceTab(QWidget* parent);
     QWidget* buildTokenTab(QWidget* parent);
-    QWidget* buildTrafficTab(QWidget* parent);
     QWidget* buildSysadminTab(QWidget* parent);
 
     void showErrorBanner(const QString& message);
@@ -85,7 +83,7 @@ private:
     void sendSysadminAction(const QString& path, const QJsonObject& payload, const QString& label);
     int selectedTokenId() const;
     QString agentPath(const QString& suffix) const;
-    void updateHeaderAndTrafficMeta();
+    void updateHeaderMeta();
 
     core::Beacon m_beacon;
     core::AppState* m_state = nullptr;
@@ -136,17 +134,7 @@ private:
     QPushButton* m_tokenDropBtn = nullptr;
     QPlainTextEdit* m_tokenOutput = nullptr;
 
-    // Tab 4: Traffic / Timeline
-    QLabel* m_totalTasksLabel = nullptr;
-    QLabel* m_trafficSleepLabel = nullptr;
-    QLabel* m_trafficJitterLabel = nullptr;
-    QLabel* m_trafficLastSeenLabel = nullptr;
-    QComboBox* m_trafficKindCombo = nullptr;
-    QPushButton* m_trafficRefreshBtn = nullptr;
-    QTableView* m_trafficTable = nullptr;
-    QStandardItemModel* m_trafficModel = nullptr;
-
-    // Tab 5: System administration (optional "sysadmin" agent module)
+    // Tab 4: System administration (optional "sysadmin" agent module)
     QComboBox* m_svcActionCombo = nullptr;
     QLineEdit* m_svcNameEdit = nullptr;
     QComboBox* m_svcStartTypeCombo = nullptr;

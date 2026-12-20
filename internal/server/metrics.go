@@ -33,6 +33,7 @@ type MetricsCollector struct {
 	FileChainEventsTotal *prometheus.CounterVec
 	AgentResultGapsTotal prometheus.Counter
 	DBBusyRetriesTotal   *prometheus.CounterVec
+	MalleableEventsTotal *prometheus.CounterVec
 
 	BackupAgeSeconds           prometheus.Gauge
 	BackupFailuresTotal        prometheus.Counter
@@ -162,6 +163,10 @@ func NewMetricsCollector(s *Server) *MetricsCollector {
 			Name: "zshell_db_busy_retries_total",
 			Help: "SQLite lock-contention retries on the beacon hot path, by operation.",
 		}, []string{"op"}),
+		MalleableEventsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "zshell_malleable_events_total",
+			Help: "Malleable profile shaping events, by outcome and profile.",
+		}, []string{"outcome", "profile"}),
 		BackupAgeSeconds: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "zshell_backup_age_seconds",
 			Help: "Seconds since the last successful encrypted database backup; +Inf when no backup has succeeded or backups are unavailable.",
@@ -265,6 +270,7 @@ func (mc *MetricsCollector) Register(reg prometheus.Registerer) {
 		mc.FileChainEventsTotal,
 		mc.AgentResultGapsTotal,
 		mc.DBBusyRetriesTotal,
+		mc.MalleableEventsTotal,
 		mc.BackupAgeSeconds,
 		mc.BackupFailuresTotal,
 		mc.BackupSuccessTotal,

@@ -792,10 +792,12 @@ func (s *Server) auditAIToolCall(reqCtx *aiReqCtx, name, argsJSON string) {
 		return
 	}
 	user, target := "ai", ""
+	tenantID := uint(0)
 	if reqCtx != nil {
 		if reqCtx.Principal.Username != "" {
 			user = reqCtx.Principal.Username
 		}
+		tenantID = reqCtx.Principal.TenantID
 		target = reqCtx.RunID
 		if reqCtx.SessionID != 0 {
 			target = "session_id:" + strconv.FormatUint(uint64(reqCtx.SessionID), 10)
@@ -812,6 +814,10 @@ func (s *Server) auditAIToolCall(reqCtx *aiReqCtx, name, argsJSON string) {
 		User:     user,
 		Action:   "ai_tool",
 		Resource: "ai",
+		// Stamp the caller's tenant: AI tool arguments can name hosts and
+		// targets, and an unstamped (tenant 0) audit row is visible to every
+		// tenant through auditTenantScope. Automatic runs also write here.
+		TenantID: tenantID,
 		Success:  true,
 		Details:  truncateString(details, 1000),
 	}})

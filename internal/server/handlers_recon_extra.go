@@ -251,6 +251,10 @@ func (s *Server) handleQQContacts(c *gin.Context) {
 	if filter == "" {
 		filter = "contacts"
 	}
+	// The collector always reads every discovered local account, so there is
+	// no server-side filter to send. The command stays the historical JSON
+	// envelope (filter=contacts) for agents that still expect it; the current
+	// agent ignores the value and decrypts because NTQQ databases are encrypted.
 	payload, err := json.Marshal(map[string]string{"filter": filter})
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "failed to encode qq filter")

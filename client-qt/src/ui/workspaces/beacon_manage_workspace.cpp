@@ -124,7 +124,7 @@ BeaconManageWorkspace::BeaconManageWorkspace(const core::Beacon& beacon,
     setMinimumHeight(280);
 
     setupUi();
-    updateHeaderAndTrafficMeta();
+    updateHeaderMeta();
 
     if (m_state) {
         connect(m_state, &core::AppState::taskUpdated,
@@ -136,7 +136,6 @@ BeaconManageWorkspace::BeaconManageWorkspace(const core::Beacon& beacon,
     if (m_api && !m_beacon.id.isEmpty()) {
         loadAgentConfig();
         refreshTokens();
-        refreshTimeline();
     }
 }
 
@@ -192,7 +191,6 @@ void BeaconManageWorkspace::setupUi() {
     m_tabs->addTab(buildConfigTab(m_tabs), tr("配置"));
     m_tabs->addTab(buildPersistenceTab(m_tabs), tr("持久化"));
     m_tabs->addTab(buildTokenTab(m_tabs), tr("Token"));
-    m_tabs->addTab(buildTrafficTab(m_tabs), tr("流量"));
     m_tabs->addTab(buildSysadminTab(m_tabs), tr("系统管理"));
     rootLayout->addWidget(m_tabs, 1);
 }
@@ -562,86 +560,12 @@ QWidget* BeaconManageWorkspace::buildTokenTab(QWidget* parent) {
     return tab;
 }
 
-QWidget* BeaconManageWorkspace::buildTrafficTab(QWidget* parent) {
-    auto* tab = new QWidget(parent);
-    tab->setObjectName(QStringLiteral("manageTrafficTab"));
-    tab->setProperty("surface", QStringLiteral("canvas"));
-
-    auto* layout = new QVBoxLayout(tab);
-    layout->setContentsMargins(0, 10, 0, 0);
-    layout->setSpacing(8);
-
-    auto* statsBar = new QFrame(tab);
-    statsBar->setProperty("panel", QStringLiteral("surface"));
-    auto* statsLayout = new QHBoxLayout(statsBar);
-    statsLayout->setContentsMargins(10, 8, 10, 8);
-    statsLayout->setSpacing(14);
-
-    m_totalTasksLabel = new QLabel(tr("任务总数: -"), statsBar);
-    m_totalTasksLabel->setObjectName(QStringLiteral("manageTotalTasksLabel"));
-    statsLayout->addWidget(m_totalTasksLabel);
-
-    m_trafficSleepLabel = new QLabel(tr("Sleep: -"), statsBar);
-    m_trafficSleepLabel->setObjectName(QStringLiteral("manageTrafficSleepLabel"));
-    statsLayout->addWidget(m_trafficSleepLabel);
-
-    m_trafficJitterLabel = new QLabel(tr("Jitter: -"), statsBar);
-    m_trafficJitterLabel->setObjectName(QStringLiteral("manageTrafficJitterLabel"));
-    statsLayout->addWidget(m_trafficJitterLabel);
-
-    m_trafficLastSeenLabel = new QLabel(tr("最后在线: -"), statsBar);
-    m_trafficLastSeenLabel->setObjectName(QStringLiteral("manageTrafficLastSeenLabel"));
-    statsLayout->addWidget(m_trafficLastSeenLabel);
-
-    statsLayout->addStretch(1);
-
-    m_trafficKindCombo = new QComboBox(statsBar);
-    m_trafficKindCombo->setObjectName(QStringLiteral("manageTrafficKindCombo"));
-    m_trafficKindCombo->addItem(tr("全部事件"), QString());
-    m_trafficKindCombo->addItem(tr("任务 (task)"), QStringLiteral("task"));
-    m_trafficKindCombo->addItem(tr("截屏 (screenshot)"), QStringLiteral("screenshot"));
-    m_trafficKindCombo->addItem(tr("凭据 (credential)"), QStringLiteral("credential"));
-    m_trafficKindCombo->addItem(tr("状态 (status)"), QStringLiteral("status"));
-    connect(m_trafficKindCombo, &QComboBox::currentIndexChanged, this, &BeaconManageWorkspace::refreshTimeline);
-    statsLayout->addWidget(m_trafficKindCombo);
-
-    m_trafficRefreshBtn = new QPushButton(tr("刷新"), statsBar);
-    m_trafficRefreshBtn->setObjectName(QStringLiteral("manageTrafficRefreshBtn"));
-    m_trafficRefreshBtn->setFixedHeight(30);
-    connect(m_trafficRefreshBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::refreshTimeline);
-    statsLayout->addWidget(m_trafficRefreshBtn);
-
-    layout->addWidget(statsBar);
-
-    m_trafficModel = new QStandardItemModel(this);
-    m_trafficModel->setHorizontalHeaderLabels({
-        tr("时间"),
-        tr("分类"),
-        tr("类型"),
-        tr("标题 / 命令"),
-        tr("详情"),
-        tr("状态"),
-    });
-
-    m_trafficTable = new QTableView(tab);
-    m_trafficTable->setObjectName(QStringLiteral("manageTrafficTable"));
-    m_trafficTable->setModel(m_trafficModel);
-    m_trafficTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_trafficTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_trafficTable->setAlternatingRowColors(true);
-    m_trafficTable->verticalHeader()->hide();
-    m_trafficTable->horizontalHeader()->setStretchLastSection(true);
-    layout->addWidget(m_trafficTable, 1);
-
-    return tab;
-}
-
 QString BeaconManageWorkspace::agentPath(const QString& suffix) const {
     const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id));
     return QStringLiteral("/agents/%1%2").arg(encodedId, suffix);
 }
 
-void BeaconManageWorkspace::updateHeaderAndTrafficMeta() {
+void BeaconManageWorkspace::updateHeaderMeta() {
     const QString host = m_beacon.hostname.isEmpty() ? m_beacon.id : m_beacon.hostname;
     if (m_headerLabel) {
         m_headerLabel->setText(tr("%1 (%2) · %3/%4 · %5")
@@ -650,16 +574,6 @@ void BeaconManageWorkspace::updateHeaderAndTrafficMeta() {
                                         m_beacon.os.isEmpty() ? QStringLiteral("?") : m_beacon.os,
                                         m_beacon.arch.isEmpty() ? QStringLiteral("?") : m_beacon.arch,
                                         m_beacon.status.isEmpty() ? QStringLiteral("-") : m_beacon.status));
-    }
-    if (m_trafficSleepLabel) {
-        m_trafficSleepLabel->setText(tr("Sleep: %1s").arg(m_beacon.sleepSec));
-    }
-    if (m_trafficJitterLabel) {
-        m_trafficJitterLabel->setText(tr("Jitter: %1%").arg(m_beacon.jitterPct));
-    }
-    if (m_trafficLastSeenLabel) {
-        m_trafficLastSeenLabel->setText(
-            tr("最后在线: %1").arg(m_beacon.lastSeen.isEmpty() ? QStringLiteral("-") : m_beacon.lastSeen));
     }
 }
 
@@ -717,7 +631,7 @@ void BeaconManageWorkspace::applySleepJitter() {
                         }
                         self->m_beacon.sleepSec = interval;
                         self->m_beacon.jitterPct = jitter;
-                        self->updateHeaderAndTrafficMeta();
+                        self->updateHeaderMeta();
                         self->setStatusNotice(tr("已下发 Sleep=%1s Jitter=%2%").arg(interval).arg(jitter));
                     });
 }
@@ -1109,59 +1023,6 @@ void BeaconManageWorkspace::onTokenContextMenuRequested(const QPoint& pos) {
     }
 }
 
-void BeaconManageWorkspace::refreshTimeline() {
-    if (!m_api || m_beacon.id.isEmpty() || !m_trafficModel) {
-        return;
-    }
-    clearErrorBanner();
-
-    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id));
-    QString path = QStringLiteral("/api/agents/%1/timeline?limit=200").arg(encodedId);
-    const QString kind = m_trafficKindCombo ? m_trafficKindCombo->currentData().toString() : QString();
-    if (!kind.isEmpty()) {
-        path += QStringLiteral("&kinds=%1").arg(kind);
-    }
-
-    QPointer<BeaconManageWorkspace> self(this);
-    m_api->get(path, [self](const QByteArray& body, int status, const QString& err) {
-        if (!self || !self->m_trafficModel) {
-            return;
-        }
-        if (!err.isEmpty() || status >= 400) {
-            self->showErrorBanner(tr("加载 Beacon 时间线失败: %1").arg(formatHttpError(status, err)));
-            return;
-        }
-
-        const QJsonObject data = unwrapDataObject(body);
-        if (self->m_totalTasksLabel) {
-            const qint64 total = data.value(QStringLiteral("total")).toInteger();
-            self->m_totalTasksLabel->setText(tr("任务总数: %1").arg(total));
-        }
-
-        self->m_trafficModel->removeRows(0, self->m_trafficModel->rowCount());
-        const QJsonArray events = data.value(QStringLiteral("events")).toArray();
-        for (const QJsonValue& val : events) {
-            if (!val.isObject()) {
-                continue;
-            }
-            const QJsonObject ev = val.toObject();
-            auto* timeItem = new QStandardItem(ev.value(QStringLiteral("time")).toString());
-            timeItem->setFont(theme::Tokens::monoFont(8.5));
-            auto* kindItem = new QStandardItem(ev.value(QStringLiteral("kind")).toString());
-            auto* typeItem = new QStandardItem(ev.value(QStringLiteral("type")).toString());
-            auto* titleItem = new QStandardItem(ev.value(QStringLiteral("title")).toString());
-            auto* detailItem = new QStandardItem(ev.value(QStringLiteral("detail")).toString());
-            auto* statusItem = new QStandardItem(ev.value(QStringLiteral("status")).toString());
-
-            QList<QStandardItem*> row{timeItem, kindItem, typeItem, titleItem, detailItem, statusItem};
-            for (QStandardItem* it : row) {
-                it->setEditable(false);
-            }
-            self->m_trafficModel->appendRow(row);
-        }
-    });
-}
-
 void BeaconManageWorkspace::onTaskUpdated(const core::Task& task) {
     if (task.beaconId != m_beacon.id) {
         return;
@@ -1208,7 +1069,7 @@ void BeaconManageWorkspace::onBeaconUpserted(const core::Beacon& beacon) {
         return;
     }
     m_beacon = beacon;
-    updateHeaderAndTrafficMeta();
+    updateHeaderMeta();
 }
 
 QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {

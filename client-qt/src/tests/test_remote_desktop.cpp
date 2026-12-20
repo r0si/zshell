@@ -28,6 +28,7 @@
 
 #include "core/app_state.h"
 #include "core/models.h"
+#include "net/live_desktop_client.h"
 #include "net/transport_iface.h"
 #include "ui/main_window.h"
 #include "ui/theme/light_palette.h"
@@ -895,6 +896,427 @@ private slots:
         QVERIFY(!stopBtn->isEnabled());
     }
 
+    void liveTileSignalsParseAndMapCoordinates() {
+        using zshell::net::parseTileSignal;
+        using zshell::net::mapTileCanvasPointToCapture;
+
+        // A full frame with two blocks is valid; malformed blocks are dropped.
+        const QJsonObject good{
+            {QStringLiteral("type"), QStringLiteral("tiles")},
+            {QStringLiteral("width"), 128},
+            {QStringLiteral("height"), 64},
+            {QStringLiteral("tile"), 64},
+            {QStringLiteral("full"), true},
+            {QStringLiteral("tiles"), QJsonArray{
+                QJsonObject{{QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                            {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                            {QStringLiteral("data"), QStringLiteral("AAAA")}},
+                QJsonObject{{QStringLiteral("x"), 64}, {QStringLiteral("y"), 0},
+                            {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                            {QStringLiteral("data"), QStringLiteral("BBBB")}},
+            }},
+        };
+        const auto frame = parseTileSignal(good);
+        QVERIFY(frame.has_value());
+        QCOMPARE(frame->width, 128);
+        QCOMPARE(frame->height, 64);
+        QVERIFY(frame->full);
+        QCOMPARE(frame->tiles.size(), 2);
+
+        // Not a tiles frame -> rejected.
+        QVERIFY(!parseTileSignal(QJsonObject{{QStringLiteral("type"), QStringLiteral("state")}}).has_value());
+        // Block outside the announced capture bounds -> dropped entirely.
+        QJsonObject outside = good;
+        outside.insert(QStringLiteral("tiles"), QJsonArray{QJsonObject{
+            {QStringLiteral("x"), 100}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), 64},
+            {QStringLiteral("h"), 64}, {QStringLiteral("data"), QStringLiteral("AAAA")}}});
+        QVERIFY(!parseTileSignal(outside).has_value());
+        // Captures larger than the supported ceiling are not screen frames.
+        QJsonObject huge = good;
+        huge.insert(QStringLiteral("width"), 99999);
+        QVERIFY(!parseTileSignal(huge).has_value());
+
+        // Click mapping on a letterboxed canvas: 128x64 inside 400x300 gives a
+        // 400x200 content rect at y=50..250. Edges outside are refused.
+        QVERIFY(!mapTileCanvasPointToCapture(QPointF(10, 10), QSize(400, 300), QSize(128, 64)).has_value());
+        QVERIFY(!mapTileCanvasPointToCapture(QPointF(10, 290), QSize(400, 300), QSize(128, 64)).has_value());
+        const auto mid = mapTileCanvasPointToCapture(QPointF(200, 150), QSize(400, 300), QSize(128, 64));
+        QVERIFY(mid.has_value());
+        QCOMPARE(mid->x(), 64);
+        QCOMPARE(mid->y(), 32);
+        const auto right = mapTileCanvasPointToCapture(QPointF(399, 249), QSize(400, 300), QSize(128, 64));
+        QVERIFY(right.has_value());
+        QCOMPARE(right->x(), 127);
+        QCOMPARE(right->y(), 63);
+    }
+
+    void remoteDesktopWorkspaceLiveTileDesktopEndToEnd() {
+        zshell::core::AppState state;
+        MockRemoteDesktopTransport api;
+        const QString startPath = QStringLiteral("/agents/b1/webrtc/start");
+        const QString stopPath = QStringLiteral("/agents/b1/webrtc/stop");
+        api.queuedPosts[startPath].append(MockRemoteDesktopTransport::Reply{
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"session_id\":\"sess-1\",\"agent_id\":\"b1\"}}"), 200, {}});
+
+        zshell::ui::RemoteDesktopWorkspace ws(makeTestBeacon(), &state, &api);
+        ws.resize(1000, 700);
+        ws.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&ws));
+
+        auto* liveBtn = ws.findChild<QToolButton*>(QStringLiteral("screenLiveBtn"));
+        auto* inputToggle = ws.findChild<QToolButton*>(QStringLiteral("screenInputToggleBtn"));
+        auto* canvas = ws.findChild<zshell::ui::ScreenCanvasWidget*>(QStringLiteral("screenCanvas"));
+        QVERIFY(liveBtn && inputToggle && canvas && ws.liveClient());
+        QVERIFY(!ws.isLiveModeActive());
+
+        // Start: POST webrtc/start with region=true (tile mode), screen source.
+        liveBtn->click();
+        QJsonObject startBody;
+        bool sawStart = false;
+        for (const auto& req : api.requests) {
+            if (req.method == QLatin1String("POST") && req.path == startPath) {
+                sawStart = true;
+                startBody = req.jsonBody.toObject();
+            }
+        }
+        QVERIFY(sawStart);
+        QCOMPARE(startBody.value(QStringLiteral("region")).toBool(), true);
+        QCOMPARE(startBody.value(QStringLiteral("source")).toString(), QStringLiteral("screen"));
+        QCOMPARE(startBody.value(QStringLiteral("width")).toInt(), 1280);
+        // A mock transport has no real socket: the client reports a simulated
+        // connected state so the rest of the flow is deterministic.
+        QCOMPARE(ws.liveClient()->sessionId(), QStringLiteral("sess-1"));
+        QVERIFY(ws.liveClient()->isSocketOpen());
+        QVERIFY(ws.isLiveModeActive());
+        QVERIFY(liveBtn->isChecked());
+        QVERIFY(ws.liveStatusText().contains(QStringLiteral("已连接")));
+        // A live session owns the capture: the snapshot poll was not started.
+        QVERIFY(!ws.isMonitoring());
+
+        // Full tile frame: two halves, red left / green right.
+        const QByteArray red = makeSolidJpeg(QColor(230, 20, 20), QSize(64, 64));
+        const QByteArray green = makeSolidJpeg(QColor(20, 220, 30), QSize(64, 64));
+        const QJsonObject fullFrame{
+            {QStringLiteral("type"), QStringLiteral("tiles")},
+            {QStringLiteral("width"), 128},
+            {QStringLiteral("height"), 64},
+            {QStringLiteral("tile"), 64},
+            {QStringLiteral("full"), true},
+            {QStringLiteral("tiles"), QJsonArray{
+                QJsonObject{{QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                            {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                            {QStringLiteral("data"), QString::fromLatin1(red.toBase64())}},
+                QJsonObject{{QStringLiteral("x"), 64}, {QStringLiteral("y"), 0},
+                            {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                            {QStringLiteral("data"), QString::fromLatin1(green.toBase64())}},
+            }},
+        };
+        ws.liveClient()->handleSignalFrame(fullFrame);
+        QCOMPARE(canvas->remoteSize(), QSize(128, 64));
+        QCOMPARE(canvas->lastTilePaintCount(), 2);
+        QCOMPARE(canvas->currentFrame().pixelColor(10, 10).red() > 180, true);
+        QCOMPARE(canvas->currentFrame().pixelColor(110, 10).green() > 150, true);
+        QVERIFY(ws.liveStatusText().contains(QStringLiteral("全帧")));
+
+        // Change-only delta: blue replaces ONLY the left block; the right one
+        // stays green. A delta before any full frame is ignored.
+        zshell::ui::ScreenCanvasWidget scratch;
+        QCOMPARE(scratch.applyTileSignal(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("tiles")},
+            {QStringLiteral("width"), 128}, {QStringLiteral("height"), 64},
+            {QStringLiteral("full"), false},
+            {QStringLiteral("tiles"), QJsonArray{QJsonObject{
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                {QStringLiteral("data"), QString::fromLatin1(red.toBase64())}}}},
+        }), false);
+        const QByteArray blue = makeSolidJpeg(QColor(20, 30, 230), QSize(64, 64));
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("tiles")},
+            {QStringLiteral("width"), 128}, {QStringLiteral("height"), 64},
+            {QStringLiteral("full"), false},
+            {QStringLiteral("tiles"), QJsonArray{QJsonObject{
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                {QStringLiteral("data"), QString::fromLatin1(blue.toBase64())}}}},
+        });
+        QCOMPARE(canvas->lastTilePaintCount(), 1);
+        QCOMPARE(canvas->currentFrame().pixelColor(10, 10).blue() > 180, true);
+        QCOMPARE(canvas->currentFrame().pixelColor(110, 10).green() > 150, true);
+
+        // Control-capability frame: pointer + held input come from the agent.
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("state")},
+            {QStringLiteral("state"), QStringLiteral("input_capabilities")},
+            {QStringLiteral("platform"), QStringLiteral("windows")},
+            {QStringLiteral("pointer"), true},
+            {QStringLiteral("held_input"), true},
+        });
+
+        // Input now travels on the signaling socket as {"type":"input","event":
+        // {...}} and creates no HTTP task.
+        ws.liveClient()->clearSentFrames();
+        inputToggle->click();
+        QVERIFY(canvas->interactiveInputEnabled());
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvas->rect().center());
+        QStringList inputTypes;
+        QJsonObject downEvent;
+        QJsonObject upEvent;
+        for (const QString& raw : ws.liveClient()->sentFrames()) {
+            const QJsonObject obj = QJsonDocument::fromJson(raw.toUtf8()).object();
+            if (obj.value(QStringLiteral("type")).toString() == QLatin1String("input")) {
+                const QJsonObject ev = obj.value(QStringLiteral("event")).toObject();
+                const QString t = ev.value(QStringLiteral("type")).toString();
+                inputTypes.append(t);
+                if (t == QLatin1String("mouse_down")) downEvent = ev;
+                if (t == QLatin1String("mouse_up")) upEvent = ev;
+            }
+        }
+        // A click arrives as the held-input pair (press + release) when the
+        // agent reports held_input capability; both carry remote coordinates.
+        QVERIFY(inputTypes.contains(QStringLiteral("mouse_down")));
+        QVERIFY(inputTypes.contains(QStringLiteral("mouse_up")));
+        QVERIFY(downEvent.contains(QStringLiteral("x")));
+        QVERIFY(downEvent.contains(QStringLiteral("y")));
+        QCOMPARE(downEvent.value(QStringLiteral("button")).toString(), QStringLiteral("left"));
+        QVERIFY(upEvent.contains(QStringLiteral("x")));
+        QVERIFY(upEvent.contains(QStringLiteral("y")));
+        for (const auto& req : api.requests) {
+            QVERIFY(req.path != QLatin1String("/api/agents/b1/input"));
+        }
+
+        // Stop: socket `stop` frame plus POST webrtc/stop carrying the session.
+        liveBtn->click();
+        bool sawStop = false;
+        for (const auto& req : api.requests) {
+            if (req.method == QLatin1String("POST") && req.path == stopPath) {
+                sawStop = true;
+                QCOMPARE(req.jsonBody.toObject().value(QStringLiteral("session_id")).toString(),
+                         QStringLiteral("sess-1"));
+            }
+        }
+        QVERIFY(sawStop);
+        QVERIFY(!ws.isLiveModeActive());
+        QVERIFY(!liveBtn->isChecked());
+        QVERIFY(ws.findChild<QPushButton*>(QStringLiteral("screenStartBtn"))->isEnabled());
+    }
+
+    void remoteDesktopWorkspaceLiveClipboardSyncEndToEnd() {
+        zshell::core::AppState state;
+        MockRemoteDesktopTransport api;
+        const QString startPath = QStringLiteral("/agents/b1/webrtc/start");
+        api.queuedPosts[startPath].append(MockRemoteDesktopTransport::Reply{
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"session_id\":\"sess-clip\",\"agent_id\":\"b1\"}}"),
+            200, {}});
+
+        zshell::ui::RemoteDesktopWorkspace ws(makeTestBeacon(), &state, &api);
+        ws.resize(1100, 900);
+        ws.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&ws));
+
+        auto* liveBtn = ws.findChild<QToolButton*>(QStringLiteral("screenLiveBtn"));
+        auto* syncBtn = ws.findChild<QToolButton*>(QStringLiteral("screenClipboardSyncBtn"));
+        auto* sendBtn = ws.findChild<QPushButton*>(QStringLiteral("screenClipboardSendBtn"));
+        auto* getBtn = ws.findChild<QPushButton*>(QStringLiteral("screenClipboardGetBtn"));
+        auto* historyBtn = ws.findChild<QPushButton*>(QStringLiteral("screenClipboardHistoryBtn"));
+        auto* copyBtn = ws.findChild<QPushButton*>(QStringLiteral("screenClipboardCopyBtn"));
+        auto* edit = ws.findChild<QPlainTextEdit*>(QStringLiteral("screenClipboardEdit"));
+        auto* historyCombo = ws.findChild<QComboBox*>(QStringLiteral("screenClipboardHistoryCombo"));
+        auto* statusLabel = ws.findChild<QLabel*>(QStringLiteral("screenClipboardStatus"));
+        auto* errorLabel = ws.findChild<QLabel*>(QStringLiteral("screenErrorLabel"));
+        QVERIFY(liveBtn && syncBtn && sendBtn && getBtn && historyBtn && copyBtn && edit && historyCombo);
+        QVERIFY(statusLabel && errorLabel && ws.liveClient());
+
+        // Offline: every clipboard control that talks to the target is disabled
+        // and clicking one creates no request and no signaling frame.
+        QVERIFY(!sendBtn->isEnabled());
+        QVERIFY(!getBtn->isEnabled());
+        QVERIFY(!historyBtn->isEnabled());
+        QVERIFY(ws.isClipboardSyncEnabled());
+        QVERIFY(syncBtn->isChecked());
+        sendBtn->click();
+        getBtn->click();
+        historyBtn->click();
+        QVERIFY(ws.liveClient()->sentFrames().isEmpty());
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("未同步")));
+
+        // Start live: on connected the client aligns the agent watcher with the
+        // panel toggle (enabled by default).
+        liveBtn->click();
+        QVERIFY(ws.isLiveModeActive());
+        QVERIFY(ws.liveClient()->sessionId() == QStringLiteral("sess-clip"));
+        auto framesOfType = [&](const QString& type) {
+            QList<QJsonObject> out;
+            for (const QString& raw : ws.liveClient()->sentFrames()) {
+                const QJsonObject obj = QJsonDocument::fromJson(raw.toUtf8()).object();
+                if (obj.value(QStringLiteral("type")).toString() == type) {
+                    out.append(obj);
+                }
+            }
+            return out;
+        };
+        {
+            const auto watch = framesOfType(QStringLiteral("clipboard_watch"));
+            QVERIFY(!watch.isEmpty());
+            QCOMPARE(watch.last().value(QStringLiteral("enabled")).toBool(), true);
+        }
+        QVERIFY(sendBtn->isEnabled() && getBtn->isEnabled() && historyBtn->isEnabled());
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("等待目标剪贴板")));
+
+        // Agent -> operator: a target clipboard change arrives on the signaling
+        // socket and fills the editor; nothing goes through HTTP.
+        QSignalSpy clipSpy(ws.liveClient(), &zshell::net::LiveDesktopClient::clipboardReceived);
+        const int requestsBefore = api.requests.size();
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QStringLiteral("from target\nline2")},
+            {QStringLiteral("source"), QStringLiteral("agent")},
+            {QStringLiteral("truncated"), false},
+        });
+        QCOMPARE(clipSpy.count(), 1);
+        const QList<QVariant> sigArgs = clipSpy.takeFirst();
+        QCOMPARE(sigArgs.at(0).toString(), QStringLiteral("from target\nline2"));
+        QCOMPARE(sigArgs.at(1).toString(), QStringLiteral("agent"));
+        QCOMPARE(sigArgs.at(2).toBool(), false);
+        QCOMPARE(ws.lastClipboardText(), QStringLiteral("from target\nline2"));
+        QCOMPARE(ws.lastClipboardSource(), QStringLiteral("agent"));
+        QCOMPARE(edit->toPlainText(), QStringLiteral("from target\nline2"));
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("目标剪贴板已变化")));
+        QVERIFY(copyBtn->isEnabled());
+        QVERIFY(api.requests.size() == requestsBefore);
+
+        // A truncated frame is reported as truncated in the status line.
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QString::fromUtf8(QByteArray(65536, 'a'))},
+            {QStringLiteral("source"), QStringLiteral("agent")},
+            {QStringLiteral("truncated"), true},
+        });
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("已截断")));
+        QCOMPARE(ws.lastClipboardText().size(), 65536);
+
+        // History list: previews only, newest first; choosing an entry asks the
+        // agent for that index and the full remembered value comes back as a
+        // source=history clipboard frame.
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard_history")},
+            {QStringLiteral("total"), 2},
+            {QStringLiteral("items"), QJsonArray{
+                QJsonObject{{QStringLiteral("index"), 0}, {QStringLiteral("preview"), QStringLiteral("newest")},
+                            {QStringLiteral("bytes"), 6}, {QStringLiteral("at"), QStringLiteral("2026-12-20T00:00:00Z")}},
+                QJsonObject{{QStringLiteral("index"), 1}, {QStringLiteral("preview"), QStringLiteral("older")},
+                            {QStringLiteral("bytes"), 5}, {QStringLiteral("at"), QStringLiteral("2026-12-20T00:00:01Z")}},
+            }},
+        });
+        QCOMPARE(historyCombo->count(), 2);
+        QCOMPARE(ws.clipboardHistoryCount(), 2);
+        QVERIFY(historyCombo->itemText(0).contains(QStringLiteral("newest")));
+        QCOMPARE(historyCombo->itemData(1).toInt(), 1);
+        QVERIFY(historyCombo->isEnabled());
+        historyCombo->setCurrentIndex(1);
+        emit historyCombo->activated(1);
+        {
+            const auto gets = framesOfType(QStringLiteral("clipboard_history_get"));
+            QVERIFY(!gets.isEmpty());
+            QCOMPARE(gets.last().value(QStringLiteral("index")).toInt(), 1);
+        }
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("正在载入历史条目 #1")));
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QStringLiteral("older full value")},
+            {QStringLiteral("source"), QStringLiteral("history")},
+            {QStringLiteral("truncated"), false},
+        });
+        QCOMPARE(edit->toPlainText(), QStringLiteral("older full value"));
+        QCOMPARE(ws.lastClipboardSource(), QStringLiteral("history"));
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("已载入历史条目")));
+
+        // Sync toggle off: clipboard_watch enabled=false goes out; the manual
+        // read/send controls stay available.
+        syncBtn->click();
+        QVERIFY(!ws.isClipboardSyncEnabled());
+        {
+            const auto watch = framesOfType(QStringLiteral("clipboard_watch"));
+            QVERIFY(!watch.isEmpty());
+            QCOMPARE(watch.last().value(QStringLiteral("enabled")).toBool(), false);
+        }
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("实时同步已关闭")));
+        QVERIFY(sendBtn->isEnabled() && getBtn->isEnabled());
+
+        // Operator -> target: the editor text is sent as clipboard_set on the
+        // same socket; the agent's confirmation (source=operator) updates it.
+        ws.liveClient()->clearSentFrames();
+        edit->setPlainText(QStringLiteral("echo hello\n"));
+        sendBtn->click();
+        {
+            const auto sets = framesOfType(QStringLiteral("clipboard_set"));
+            QCOMPARE(sets.size(), 1);
+            QCOMPARE(sets.first().value(QStringLiteral("text")).toString(), QStringLiteral("echo hello\n"));
+        }
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("已发送到目标")));
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QStringLiteral("echo hello\n")},
+            {QStringLiteral("source"), QStringLiteral("operator")},
+            {QStringLiteral("truncated"), false},
+        });
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("目标剪贴板已更新")));
+
+        // Local validation: empty and oversized text create no frame.
+        ws.liveClient()->clearSentFrames();
+        edit->setPlainText(QString{});
+        sendBtn->click();
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("剪贴板内容为空")));
+        QVERIFY(framesOfType(QStringLiteral("clipboard_set")).isEmpty());
+        edit->setPlainText(QString::fromUtf8(QByteArray(64 * 1024 + 1, 'x')));
+        sendBtn->click();
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("超限")));
+        QVERIFY(framesOfType(QStringLiteral("clipboard_set")).isEmpty());
+        QVERIFY(errorLabel->text().contains(QStringLiteral("65536")));
+
+        // Manual pull: clipboard_get goes out on the signaling socket.
+        getBtn->click();
+        QCOMPARE(framesOfType(QStringLiteral("clipboard_get")).size(), 1);
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("已请求目标剪贴板")));
+
+        // History list request is a tiny clipboard_history frame with limit 20.
+        historyBtn->click();
+        {
+            const auto lists = framesOfType(QStringLiteral("clipboard_history"));
+            QVERIFY(!lists.isEmpty());
+            QCOMPARE(lists.last().value(QStringLiteral("limit")).toInt(), 20);
+        }
+
+        // Server/agent refusal (rate limit, lost control lease, oversize) comes
+        // back as clipboard_error and is shown without tearing the live session down.
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard_error")},
+            {QStringLiteral("reason"), QStringLiteral("clipboard rate limit exceeded")},
+        });
+        QVERIFY(ws.isLiveModeActive());
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("剪贴板失败")));
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("rate limit")));
+        QVERIFY(errorLabel->text().contains(QStringLiteral("rate limit")));
+        // Clear the banner for the next checks.
+        ws.clearErrorBanner();
+
+        // No clipboard frame ever became an HTTP request.
+        for (const auto& req : api.requests) {
+            QVERIFY(!req.path.contains(QStringLiteral("/clipboard")));
+            QVERIFY(!req.path.contains(QStringLiteral("/input")));
+        }
+
+        // Stop: local clipboard state is reset and controls are disabled again.
+        liveBtn->click();
+        QVERIFY(!ws.isLiveModeActive());
+        QVERIFY(ws.lastClipboardText().isEmpty());
+        QVERIFY(edit->toPlainText().isEmpty());
+        QCOMPARE(historyCombo->count(), 0);
+        QVERIFY(ws.clipboardStatusText().contains(QStringLiteral("未同步")));
+        QVERIFY(!sendBtn->isEnabled() && !getBtn->isEnabled() && !historyBtn->isEnabled());
+        QVERIFY(!copyBtn->isEnabled());
+    }
+
     void beaconManageWorkspaceCoversFiveTabs() {
         zshell::core::AppState state;
         MockRemoteDesktopTransport api;
@@ -944,12 +1366,12 @@ private slots:
         zshell::ui::BeaconManageWorkspace manage(makeTestBeacon(), &state, &api);
         auto* tabs = manage.findChild<QTabWidget*>(QStringLiteral("manageTabs"));
         QVERIFY(tabs != nullptr);
-        QCOMPARE(tabs->count(), 5);
+        QCOMPARE(tabs->count(), 4);
         QCOMPARE(tabs->tabText(0), QStringLiteral("配置"));
         QCOMPARE(tabs->tabText(1), QStringLiteral("持久化"));
         QCOMPARE(tabs->tabText(2), QStringLiteral("Token"));
-        QCOMPARE(tabs->tabText(3), QStringLiteral("流量"));
-        QCOMPARE(tabs->tabText(4), QStringLiteral("系统管理"));
+        QCOMPARE(tabs->tabText(3), QStringLiteral("系统管理"));
+        QVERIFY(manage.findChild<QWidget*>(QStringLiteral("manageTrafficTab")) == nullptr);
         // P2 interaction/media actions are no longer buried in a workspace
         // tab; they live on the beacon right-click menu (see
         // test_beacon_table's interactionActions* cases).
@@ -1000,11 +1422,6 @@ private slots:
         makeBtn->click();
         revertBtn->click();
 
-        // Traffic / Timeline
-        auto* trafficTable = manage.findChild<QTableView*>(QStringLiteral("manageTrafficTable"));
-        QVERIFY(trafficTable && trafficTable->model());
-        QCOMPARE(trafficTable->model()->rowCount(), 1);
-
         // System administration tab dispatches to the new endpoints.
         auto* svcName = manage.findChild<QLineEdit*>(QStringLiteral("manageSysadminSvcNameEdit"));
         auto* svcBtn = manage.findChild<QPushButton*>(QStringLiteral("manageSysadminSvcBtn"));
@@ -1054,7 +1471,7 @@ private slots:
         QVERIFY(hasReq(QStringLiteral("POST"), QStringLiteral("/agents/b1/persistence")));
         QVERIFY(hasReq(QStringLiteral("POST"), QStringLiteral("/agents/b1/token/make")));
         QVERIFY(hasReq(QStringLiteral("POST"), QStringLiteral("/agents/b1/token/revert")));
-        QVERIFY(hasReq(QStringLiteral("GET"), QStringLiteral("/api/agents/b1/timeline")));
+        QVERIFY(!hasReq(QStringLiteral("GET"), QStringLiteral("/api/agents/b1/timeline")));
         QVERIFY(hasReq(QStringLiteral("POST"), QStringLiteral("/agents/b1/service_manage")));
         QVERIFY(hasReq(QStringLiteral("POST"), QStringLiteral("/agents/b1/proxy")));
         QVERIFY(hasReq(QStringLiteral("POST"), QStringLiteral("/agents/b1/hosts")));

@@ -141,6 +141,16 @@ func (s *agentWebRTCSession) stopRegionPipeline(restoreVideo bool) {
 
 // setRegion switches the capture mode live.
 func (s *agentWebRTCSession) setRegion(enabled bool) {
+	if !enabled && s.ffmpeg == "" {
+		// A session started without ffmpeg owns no video pipeline to fall back
+		// to. Refuse the switch honestly instead of failing inside ffmpeg and
+		// tearing the live desktop down.
+		_ = s.sendJSON(map[string]any{
+			"type": "region", "enabled": true,
+			"reason": "ffmpeg is unavailable; tile mode stays active",
+		})
+		return
+	}
 	s.settingsMu.Lock()
 	changed := s.settings.Region != enabled
 	s.settings.Region = enabled

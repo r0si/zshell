@@ -239,7 +239,8 @@ func (s *Server) handleTCPConnection(conn net.Conn) {
 			// Length-prefixed resync instead of a bare close: the agent
 			// fast-forwards and re-handshakes on the same connection.
 			if body, ok := s.resyncResponseFor(env); ok {
-				if err := protocol.WriteFrame(conn, body, TCPMaxMessageSize); err != nil {
+				syncBytes := s.applyMalleableWrapping(body, "")
+				if err := protocol.WriteFrame(conn, syncBytes, TCPMaxMessageSize); err != nil {
 					return
 				}
 			}
@@ -267,6 +268,11 @@ func (s *Server) handleTCPConnection(conn net.Conn) {
 			}
 		}
 
+		// Apply the same malleable prepend/append cover used by the HTTP
+		// transport so raw TCP links are not distinguishable by an un-wrapped
+		// JSON envelope on the wire (I2). The agent strips these bytes on read.
+		respBytes = s.applyMalleableWrapping(respBytes, "")
+		s.jitterBeaconResponse()
 		if err := protocol.WriteFrame(conn, respBytes, TCPMaxMessageSize); err != nil {
 			return
 		}
@@ -364,7 +370,10 @@ func (s *Server) handleUDPBeacon(data []byte, addr net.Addr) []byte {
 	if len(resp) == 0 {
 		return nil
 	}
-	return resp
+	// Mirror the TCP transport's optional malleable cover (a no-op unless a
+	// malleable profile with prepend/append is configured).
+	s.jitterBeaconResponse()
+	return s.applyMalleableWrapping(resp, "")
 }
 
 type udpPacketCloser struct {

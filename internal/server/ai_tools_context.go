@@ -142,8 +142,17 @@ func (s *Server) collectSituation(reqCtx *aiReqCtx) aiSituation {
 	return out
 }
 
+// buildSituationSnapshot is the unscoped (legacy) variant kept for callers
+// without a tenant context. Tenant-facing callers should prefer
+// buildSituationSnapshotFor so counts never cross a tenant boundary.
 func (s *Server) buildSituationSnapshot() string {
-	snap := s.collectSituation(nil)
+	return s.buildSituationSnapshotFor(nil)
+}
+
+// buildSituationSnapshotFor renders the live situation snapshot through the
+// same tenant scoping and permission gates as the get_situation tool.
+func (s *Server) buildSituationSnapshotFor(reqCtx *aiReqCtx) string {
+	snap := s.collectSituation(reqCtx)
 	if s.db == nil {
 		return ""
 	}

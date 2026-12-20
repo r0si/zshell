@@ -191,12 +191,44 @@ crypto:
   # session_cipher: ""           # OPTIONAL: "" or "aes-gcm" (default) or "chacha20" �?session AEAD suite (ChaCha20-Poly1305 when chacha20). Agreed at handshake (auth field sc); wire framing identical (12-byte nonce). Changing this requires rebuilt agents that parse sc.
   # audit_signing_key: ""         # OPTIONAL: 64-char hex Ed25519 SEED. New audit rows and the external anchor head are signed; legacy rows stay hash-only. Keep the seed out of DB backups. Generate with: go run ./cmd/verify-audit -gen
 
+malleable:
+  # Traffic shaping for HTTP(S)/TCP/UDP/SMB beacon replies. Disabled by default
+  # keeps the plain JSON envelope; enabling wraps every reply with prepend/append
+  # (and the profile's output chain) while agents built with the matching profile
+  # strip the same bytes on read.
+  enabled: false
+  profile_name: default         # default | microsoft | google_analytics | cloudflare_cdn | akamai, or data/profiles/<name>.json
+  status_code: 200
+  content_type: application/json
+  headers:
+    Server: nginx/1.24.0
+  prepend: ""
+  append: ""
+  # Request-side transforms: the agent wraps its outgoing beacon body and the
+  # server strips it on inbound (HTTP only; binary transports stay bare).
+  request_prepend: ""
+  request_append: ""
+  request_headers: {}
+  # Cover copies at other locations: JSON array of {target, chain}, e.g.
+  # '[{"target":"cookie:SESSION","chain":"base64"}]' (target: body|query:<name>|cookie:<name>|header:<Name>)
+  placements: ""
+  # Random per-reply delay in ms to decorrelate response timing (0 disables).
+  resp_jitter_ms: 150
+
 ai:
   enabled: false
   provider: deepseek
   api_key: ""
   model: deepseek-chat
   allow_execute: false
+  # Automatic read-only AI runs triggered by server events (both off by default).
+  # Each run executes as the tenant's first active admin (read-only tools only,
+  # no task dispatch, no approvals). Output is persisted as an in-app notification
+  # and in the AI console under that admin's "Auto: ..." sessions.
+  auto_summarize_on_connect: false   # new implant registered → onboarding briefing
+  auto_triage_alerts: false          # alert rule raised → triage briefing
+  auto_run_cooldown_seconds: 300     # per-subject cooldown between automatic runs
+  auto_run_daily_limit: 100          # automatic runs per tenant per local day (0 = unlimited)
 
 logging:
   level: info
