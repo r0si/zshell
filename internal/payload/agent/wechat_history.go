@@ -96,7 +96,7 @@ func exportWeChatContacts4From(files, probed []string) string {
 		return sb.String()
 	}
 	v4Lines, v4Diag := wechat4ContactLines(files)
-	_, legacy := splitWeChat4Files(files)
+	legacy, _ := splitWeChat4Files(files)
 	var legacyLines []string
 	var legacyDiag []string
 	if len(legacy) > 0 {

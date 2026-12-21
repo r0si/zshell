@@ -74,13 +74,13 @@ func telegramTDataCandidates(goos string, getenv func(string) string, home strin
 	seen := map[string]bool{}
 	join := func(elem ...string) string {
 		if goos == "windows" {
-			return filepath.Join(elem...)
+			return strings.Join(elem, `\`)
 		}
 		return path.Join(elem...)
 	}
 	clean := func(p string) string {
 		if goos == "windows" {
-			return filepath.Clean(p)
+			return strings.ReplaceAll(path.Clean(strings.ReplaceAll(p, `\`, `/`)), `/`, `\`)
 		}
 		return path.Clean(p)
 	}
@@ -107,7 +107,7 @@ func telegramTDataCandidates(goos string, getenv func(string) string, home strin
 	}
 	if goos == "windows" {
 		if appdata := getenv("APPDATA"); appdata != "" {
-			add(filepath.Join(appdata, "Telegram Desktop", "tdata"))
+			add(join(appdata, "Telegram Desktop", "tdata"))
 		}
 		if home != "" {
 			addTData(home)

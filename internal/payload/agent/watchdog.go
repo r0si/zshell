@@ -298,7 +298,7 @@ func handleWatchdogStop(_ Task, res *TaskResult) {
 // restart the implant after kill/uninstall.
 func terminateWatchdogForExit() string {
 	token := watchdogToken()
-	_, stopFile := watchdogPaths(token)
+	pidFile, stopFile := watchdogPaths(token)
 	if err := os.WriteFile(stopFile, []byte("stop"), 0o600); err != nil {
 		return "write stop marker: " + err.Error()
 	}
@@ -307,7 +307,6 @@ func terminateWatchdogForExit() string {
 			return err.Error()
 		}
 	}
-	_, pidFile := watchdogPaths(token)
 	_ = os.Remove(pidFile)
 	return ""
 }

@@ -108,27 +108,30 @@ func peImportLibraries(data []byte) []string {
 		// 64 descriptors and 128 bytes per name.
 		dd := peDataDirectory(f, 1)
 		if dd != nil && dd.VirtualAddress != 0 {
-			for i := 0; i < 64; i++ {
-				off := int(dd.VirtualAddress) + i*20
-				if off+20 > len(data) {
-					break
-				}
-				nameRVA := binary.LittleEndian.Uint32(data[off+12 : off+16])
-				if nameRVA == 0 {
-					break
-				}
-				fileOff := peRVAToFileOffset(f, nameRVA)
-				if fileOff < 0 || fileOff >= len(data) {
-					continue
-				}
-				end := fileOff
-				for end < len(data) && end-fileOff < 128 && data[end] != 0 {
-					end++
-				}
-				if end > fileOff {
-					name := string(data[fileOff:end])
-					if strings.HasSuffix(strings.ToLower(name), ".dll") {
-						add(name)
+			tableOff := peRVAToFileOffset(f, dd.VirtualAddress)
+			if tableOff >= 0 {
+				for i := 0; i < 64; i++ {
+					off := tableOff + i*20
+					if off+20 > len(data) {
+						break
+					}
+					nameRVA := binary.LittleEndian.Uint32(data[off+12 : off+16])
+					if nameRVA == 0 {
+						break
+					}
+					fileOff := peRVAToFileOffset(f, nameRVA)
+					if fileOff < 0 || fileOff >= len(data) {
+						continue
+					}
+					end := fileOff
+					for end < len(data) && end-fileOff < 128 && data[end] != 0 {
+						end++
+					}
+					if end > fileOff {
+						name := string(data[fileOff:end])
+						if strings.HasSuffix(strings.ToLower(name), ".dll") {
+							add(name)
+						}
 					}
 				}
 			}

@@ -77,7 +77,7 @@ func mkScanProcess(pid uint32, visit func(chunk []byte) bool) (int64, error) {
 	addr := uintptr(0x10000)
 	var scanned int64
 	var carry []byte
-	for addr < 0x7fffffffffff && scanned < mkMaxScanBytes {
+	for uint64(addr) < 0x7fffffffffff && scanned < mkMaxScanBytes {
 		var mbi mkMemoryBasicInformation
 		n, _, _ := mkVirtualQueryEx.Call(h, addr, uintptr(unsafe.Pointer(&mbi)), unsafe.Sizeof(mbi))
 		if n == 0 || mbi.RegionSize == 0 {

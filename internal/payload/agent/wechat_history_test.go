@@ -783,7 +783,11 @@ func TestExportWeChatContactsOrdersKindsAndBoundsOutput(t *testing.T) {
 	}
 	// Emit rows in reverse-priority insertion order to prove ordering comes
 	// from classification, not from the table scan.
-	stmt, err := db.Prepare(`INSERT INTO Contact (UserName, Alias, NickName, Remark, Type, VerifyFlag, DelFlag) VALUES (?,?,?,?,?,?,?)`)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.Prepare(`INSERT INTO Contact (UserName, Alias, NickName, Remark, Type, VerifyFlag, DelFlag) VALUES (?,?,?,?,?,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,6 +813,9 @@ func TestExportWeChatContactsOrdersKindsAndBoundsOutput(t *testing.T) {
 		}
 	}
 	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 
 	out := exportWeChatContactsFrom([]string{dbPath}, nil)
@@ -841,8 +848,20 @@ func TestExportWeChatContactsOrdersKindsAndBoundsOutput(t *testing.T) {
 	if len(rows) == 0 || rows[0].Kind != wechatKindFriend {
 		t.Fatalf("first rows must be friends, got %+v", rows[:min(3, len(rows))])
 	}
-	if rows[len(rows)-1].Kind != wechatKindStranger {
-		t.Fatalf("last row should be the stranger after room members, got %+v", rows[len(rows)-1])
+	strangerIdx, firstMemberIdx := -1, -1
+	for i, r := range rows {
+		if r.Kind == wechatKindStranger && strangerIdx == -1 {
+			strangerIdx = i
+		}
+		if r.Kind == "group_member" && firstMemberIdx == -1 {
+			firstMemberIdx = i
+		}
+	}
+	if strangerIdx == -1 {
+		t.Fatalf("stranger missing from export (crowded out by group members)")
+	}
+	if firstMemberIdx != -1 && strangerIdx > firstMemberIdx {
+		t.Fatalf("stranger (idx=%d) should appear before room members (idx=%d)", strangerIdx, firstMemberIdx)
 	}
 	sawFriend := map[string]bool{}
 	for _, r := range rows {
