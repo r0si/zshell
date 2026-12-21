@@ -14,6 +14,6 @@ func wechat4ExtractKeys(roots []string) (map[string][]byte, error) {
 	return nil, fmt.Errorf("WeChat 4.x database decryption needs a running Windows Weixin.exe client")
 }
 
-func qqNTQQExtractPassphrases(containers []string) ([][]byte, error) {
-	return nil, fmt.Errorf("NTQQ database decryption needs a running Windows QQ client")
+func qqNTQQExtractKeys(containers []string) (qqNTKeys, error) {
+	return qqNTKeys{}, fmt.Errorf("NTQQ database decryption needs a running Windows QQ client")
 }

@@ -8,17 +8,20 @@ namespace {
 
 theme::PillKind taskStatusPillKind(const QString& status) {
     const QString s = status.trimmed().toLower();
-    if (s == QLatin1String("completed") || s == QLatin1String("success") || s == QLatin1String("done")) {
+    if (s == QLatin1String("completed") || s == QLatin1String("success") ||
+        s == QLatin1String("done") || s == QLatin1String("succeeded")) {
         return theme::PillKind::Online;
     }
     if (s == QLatin1String("pending") || s == QLatin1String("queued") ||
         s == QLatin1String("running") || s == QLatin1String("dispatched") ||
-        s == QLatin1String("awaiting_approval")) {
+        s == QLatin1String("sent") || s == QLatin1String("awaiting_approval") ||
+        s == QLatin1String("pending_approval")) {
         return theme::PillKind::Sleep;
     }
     if (s == QLatin1String("failed") || s == QLatin1String("error") ||
-        s == QLatin1String("cancelled") || s == QLatin1String("rejected") ||
-        s == QLatin1String("timeout")) {
+        s == QLatin1String("cancelled") || s == QLatin1String("canceled") ||
+        s == QLatin1String("rejected") || s == QLatin1String("timeout") ||
+        s == QLatin1String("timed_out") || s == QLatin1String("expired")) {
         return theme::PillKind::Offline;
     }
     return theme::PillKind::Neutral;
@@ -26,12 +29,21 @@ theme::PillKind taskStatusPillKind(const QString& status) {
 
 QString taskStatusLabel(const QString& status) {
     const QString s = status.trimmed().toLower();
-    if (s == QLatin1String("completed") || s == QLatin1String("success")) return TaskTableModel::tr("已完成");
+    if (s == QLatin1String("completed") || s == QLatin1String("success") ||
+        s == QLatin1String("succeeded")) return TaskTableModel::tr("已完成");
     if (s == QLatin1String("pending") || s == QLatin1String("queued")) return TaskTableModel::tr("等待中");
+    if (s == QLatin1String("sent")) return TaskTableModel::tr("已发送");
     if (s == QLatin1String("running") || s == QLatin1String("dispatched")) return TaskTableModel::tr("执行中");
-    if (s == QLatin1String("awaiting_approval")) return TaskTableModel::tr("待审批");
+    // The server uses pending_approval for work waiting on a second operator;
+    // awaiting_approval is kept as a compatibility alias.
+    if (s == QLatin1String("pending_approval") || s == QLatin1String("awaiting_approval")) {
+        return TaskTableModel::tr("待审批");
+    }
     if (s == QLatin1String("failed") || s == QLatin1String("error")) return TaskTableModel::tr("失败");
-    if (s == QLatin1String("cancelled") || s == QLatin1String("rejected")) return TaskTableModel::tr("已取消");
+    if (s == QLatin1String("cancelled") || s == QLatin1String("canceled") ||
+        s == QLatin1String("rejected")) return TaskTableModel::tr("已取消");
+    if (s == QLatin1String("timeout") || s == QLatin1String("timed_out")) return TaskTableModel::tr("已超时");
+    if (s == QLatin1String("expired")) return TaskTableModel::tr("已过期");
     return status.isEmpty() ? QStringLiteral("-") : status;
 }
 

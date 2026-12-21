@@ -153,3 +153,28 @@ func TestClearWatchdogStopMarker(t *testing.T) {
 		t.Fatal("clearing an absent marker created one")
 	}
 }
+
+// TestTerminateWatchdogForExitLeavesStopMarker pins the kill/uninstall
+// teardown: the recorded watcher PID is terminated and the stop marker is
+// left behind so a watcher that survived (or was not alive at this moment)
+// still sees the stop on its next tick instead of restarting the parent.
+func TestTerminateWatchdogForExitLeavesStopMarker(t *testing.T) {
+	oldDir := watchdogStateDir
+	watchdogStateDir = t.TempDir()
+	defer func() { watchdogStateDir = oldDir }()
+	oldUUID := agentUUID
+	agentUUID = "11111111-2222-4333-8444-555555555555"
+	defer func() { agentUUID = oldUUID }()
+
+	token := watchdogToken()
+	if msg := terminateWatchdogForExit(); msg != "" {
+		t.Fatalf("terminateWatchdogForExit with no recorded watcher = %q", msg)
+	}
+	if !watchdogStopRequested(token) {
+		t.Fatal("terminateWatchdogForExit did not leave a stop marker")
+	}
+	_, pidFile := watchdogPaths(token)
+	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+		t.Fatalf("watcher pid file still present after teardown (err=%v)", err)
+	}
+}

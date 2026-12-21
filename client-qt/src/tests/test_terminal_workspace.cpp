@@ -185,6 +185,48 @@ private slots:
         QCOMPARE(term.terminalBackgroundColor(), QColor(QStringLiteral("#FAFAFA")));
     }
 
+    void qqContactsButtonDispatchesTaskAndReportsInOutput() {
+        zshell::core::AppState state;
+        RecordingTransport transport;
+        const auto beacon = makeBeacon(QStringLiteral("b-qq"));
+        zshell::ui::TerminalWorkspace term(beacon, &state, &transport);
+
+        auto* btn = term.findChild<QPushButton*>(QStringLiteral("terminalQQContactsBtn"));
+        QVERIFY(btn != nullptr);
+        btn->click();
+
+        QCOMPARE(transport.posts.size(), 1);
+        QCOMPARE(transport.posts.last().path, QStringLiteral("/agents/b-qq/qq_contacts"));
+        QCOMPARE(transport.posts.last().body.toObject().value(QStringLiteral("filter")).toString(),
+                 QStringLiteral("contacts"));
+        term.flushOutputNow();
+        auto* edit = term.findChild<QPlainTextEdit*>(QStringLiteral("terminalOutputView"));
+        QVERIFY(edit != nullptr);
+        QVERIFY2(edit->toPlainText().contains(QStringLiteral("已下发采集任务")),
+                 qPrintable(edit->toPlainText()));
+    }
+
+    void wechatContactsButtonDispatchesTaskAndReportsInOutput() {
+        zshell::core::AppState state;
+        RecordingTransport transport;
+        const auto beacon = makeBeacon(QStringLiteral("b-wx"));
+        zshell::ui::TerminalWorkspace term(beacon, &state, &transport);
+
+        auto* btn = term.findChild<QPushButton*>(QStringLiteral("terminalWechatContactsBtn"));
+        QVERIFY(btn != nullptr);
+        btn->click();
+
+        QCOMPARE(transport.posts.size(), 1);
+        QCOMPARE(transport.posts.last().path, QStringLiteral("/agents/b-wx/wechat_history"));
+        QCOMPARE(transport.posts.last().body.toObject().value(QStringLiteral("filter")).toString(),
+                 QStringLiteral("contacts"));
+        term.flushOutputNow();
+        auto* edit = term.findChild<QPlainTextEdit*>(QStringLiteral("terminalOutputView"));
+        QVERIFY(edit != nullptr);
+        QVERIFY2(edit->toPlainText().contains(QStringLiteral("已下发采集任务")),
+                 qPrintable(edit->toPlainText()));
+    }
+
     void taskUpdatedForMatchingBeaconStreamsOutput() {
         zshell::core::AppState state;
         RecordingTransport transport;

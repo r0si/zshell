@@ -270,9 +270,9 @@ func (s *Server) globalAdminOnly() gin.HandlerFunc {
 	}
 }
 
-// requireOperator accepts the built-in operator roles plus a custom role that
-// exists in custom_roles. An unknown role is refused: the operator gate must
-// never inherit operator rights from a typo.
+// requireOperator accepts only the admin role in single-admin mode. An
+// unknown role is refused: the operator gate must never inherit operator
+// rights from a typo.
 func (s *Server) requireOperator(c *gin.Context) bool {
 	if !s.roleGrantsOperator(c.GetString("user_role")) {
 		respondError(c, http.StatusForbidden, "operator role required")

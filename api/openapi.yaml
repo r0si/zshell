@@ -6305,7 +6305,7 @@ paths:
   /generate/delivery:
     post:
       tags: [Generate]
-      summary: Build HTML smuggling, URL shortcut, LNK, ISO, CHM, or ZIP wrapper
+      summary: Build HTML smuggling, URL shortcut, LNK, ISO, CHM, ZIP wrapper, or macro-enabled Office document
       operationId: generateDelivery
       security:
         - SessionCookie: []
@@ -9185,7 +9185,17 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: OK
+          description: Uninstall task queued for the agent
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/TaskResponse'
 
   /agents/{id}/users:
     post:
@@ -13675,6 +13685,10 @@ components:
           example: true
         task_id:
           type: integer
+        status:
+          type: string
+          description: Initial status of the queued task (pending, or pending_approval when a second operator must approve it first).
+          enum: [pending, pending_approval, running, cancelled]
 
     Error:
       type: object

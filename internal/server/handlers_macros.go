@@ -402,7 +402,8 @@ func (s *Server) executeMacroRun(runID uint, agentID string, steps []MacroStep, 
 			return
 		}
 
-		task, err := s.createTask(agentID, "shell", step.Command, "", "", "", 0, 0)
+		macroOpts := callerTaskOptions(operator)
+		task, err := s.createTask(agentID, "shell", step.Command, "", "", "", 0, 0, macroOpts...)
 		if err != nil {
 			slog.Warn("Macro step dispatch failed", "run_id", runID, "agent_id", agentID, "err", err)
 			appendLog(macroRunLogEntry{Step: i + 1, Command: step.Command, Status: "failed", Error: err.Error()})

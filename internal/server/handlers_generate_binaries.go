@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -184,7 +185,13 @@ func (s *Server) parseBinaryForm(c *gin.Context) (*binaryGenForm, bool) {
 		if err == nil {
 			defer f.Close()
 			buf := make([]byte, 256*1024+1)
-			n, _ := f.Read(buf)
+			// A single Read may legally return a short chunk; only ReadFull
+			// guarantees the whole icon is in buf before we validate it.
+			n, rerr := io.ReadFull(f, buf)
+			if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+				respondError(c, http.StatusBadRequest, "failed to read icon file")
+				return nil, false
+			}
 			if n > 256*1024 {
 				respondError(c, http.StatusBadRequest, "icon file too large (max 256KB)")
 				return nil, false
@@ -276,6 +283,17 @@ func (s *Server) parseBinaryForm(c *gin.Context) (*binaryGenForm, bool) {
 		}
 	}
 
+	// Restrict disguise_as via shared payload helper (canonical keys + aliases)
+	// BEFORE applying the filename helper: an unknown client value is ignored,
+	// and the generator applies the same helper again at build time (idempotent
+	// for an already-disguised name).
+	if form.DisguiseAs != "" {
+		if !payload.AllowedDisguise(form.DisguiseAs) {
+			form.DisguiseAs = ""
+		} else {
+			form.DisguiseAs = payload.NormalizeDisguise(form.DisguiseAs)
+		}
+	}
 	// Disguise filename via shared payload helper (single source of truth).
 	if form.Filename != "" {
 		form.Filename = payload.ApplyDisguiseFilename(form.Filename, form.DisguiseAs)
@@ -289,14 +307,6 @@ func (s *Server) parseBinaryForm(c *gin.Context) (*binaryGenForm, bool) {
 		if _, err := base64.StdEncoding.DecodeString(form.IconB64); err != nil {
 			respondError(c, http.StatusBadRequest, "icon is not valid base64")
 			return nil, false
-		}
-	}
-	// Restrict disguise_as via shared payload helper (canonical keys + aliases).
-	if form.DisguiseAs != "" {
-		if !payload.AllowedDisguise(form.DisguiseAs) {
-			form.DisguiseAs = ""
-		} else {
-			form.DisguiseAs = payload.NormalizeDisguise(form.DisguiseAs)
 		}
 	}
 	// Normalize PE options

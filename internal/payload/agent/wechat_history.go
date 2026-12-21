@@ -22,6 +22,9 @@ import (
 const (
 	wechatHistoryMaxDBBytes = 64 << 20 // 64 MB
 	wechatHistoryMaxRows    = 200
+	// wechatContactOutputBudget keeps the contact JSON Lines envelope safely
+	// inside the server's 1 MiB per-task result cap so rows are never split.
+	wechatContactOutputBudget = 900 * 1024
 )
 
 type wechatFilter struct {
@@ -50,7 +53,7 @@ func handleWeChatHistory(task Task, res *TaskResult) {
 	}
 	if strings.EqualFold(f.Filter, "contacts") {
 		if files, _ := wechatDBFiles(); hasWeChat4Files(files) {
-			res.Output = exportWeChatContacts4()
+			res.Output = exportWeChatContacts4From(files, nil)
 		} else {
 			res.Output = exportWeChatContacts()
 		}
@@ -78,6 +81,13 @@ func hasWeChat4Files(files []string) bool {
 // # diagnostic comments).
 func exportWeChatContacts4() string {
 	files, probed := wechatDBFiles()
+	return exportWeChatContacts4From(files, probed)
+}
+
+// exportWeChatContacts4From merges the 4.x and legacy 3.x address books into
+// one envelope: every JSON row is emitted first, then the diagnostics, with
+// "# total_contacts" recomputed over the merged rows.
+func exportWeChatContacts4From(files, probed []string) string {
 	if len(files) == 0 {
 		var sb strings.Builder
 		sb.WriteString("=== wechat contacts ===\n")
@@ -85,34 +95,53 @@ func exportWeChatContacts4() string {
 		fmt.Fprintf(&sb, "# probed: %d containers, 0 db files\n", len(probed))
 		return sb.String()
 	}
-	v4Out := exportWeChat4Contacts(files)
+	v4Lines, v4Diag := wechat4ContactLines(files)
 	_, legacy := splitWeChat4Files(files)
-	if len(legacy) == 0 {
-		return v4Out
-	}
-	// Merge: the 4.x block already starts with the envelope header; append the
-	// legacy contact rows without a second header/duplicate wxid.
-	legacyOut := exportWeChatContactsFrom(legacy, nil)
-	seen := make(map[string]bool)
-	for _, line := range strings.Split(v4Out, "\n") {
-		if strings.HasPrefix(line, "{") {
-			var c wechatContact
-			if json.Unmarshal([]byte(line), &c) == nil && c.Wxid != "" {
-				seen[strings.ToLower(c.Wxid)] = true
+	var legacyLines []string
+	var legacyDiag []string
+	if len(legacy) > 0 {
+		// The legacy collector re-enumerates nothing: it is fed exactly the
+		// non-v4 files this task already discovered.
+		legacyOut := exportWeChatContactsFrom(legacy, nil)
+		for _, line := range strings.Split(legacyOut, "\n") {
+			switch {
+			case strings.HasPrefix(line, "{"):
+				legacyLines = append(legacyLines, line)
+			case strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "# total_contacts="):
+				legacyDiag = append(legacyDiag, line)
 			}
 		}
 	}
+	seen := make(map[string]bool)
+	merged := make([]string, 0, len(v4Lines)+len(legacyLines))
+	addLines := func(lines []string) {
+		for _, line := range lines {
+			var c wechatContact
+			if json.Unmarshal([]byte(line), &c) != nil || c.Wxid == "" {
+				continue
+			}
+			key := strings.ToLower(c.Wxid)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			merged = append(merged, line)
+		}
+	}
+	addLines(v4Lines)
+	addLines(legacyLines)
 	var sb strings.Builder
-	sb.WriteString(v4Out)
-	for _, line := range strings.Split(legacyOut, "\n") {
-		if !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var c wechatContact
-		if json.Unmarshal([]byte(line), &c) != nil || c.Wxid == "" || seen[strings.ToLower(c.Wxid)] {
-			continue
-		}
-		seen[strings.ToLower(c.Wxid)] = true
+	sb.WriteString("=== wechat contacts ===\n")
+	for _, line := range merged {
+		sb.WriteString(line)
+		sb.WriteString("\n")
+	}
+	if len(merged) == 0 {
+		sb.WriteString("(no readable contacts found)\n")
+	}
+	fmt.Fprintf(&sb, "# total_contacts=%d\n", len(merged))
+	sb.WriteString(v4Diag)
+	for _, line := range legacyDiag {
 		sb.WriteString(line)
 		sb.WriteString("\n")
 	}
@@ -313,13 +342,19 @@ func wechatIsPlainSQLite(path string) bool {
 }
 
 // wechatContact is one row of a readable contact table.
-// Contact kinds, so the console can show people by default and let the operator
-// opt into groups. Official accounts are never interesting in an address-book
-// export and stay filtered out.
+// Kind values: person/group/official are inferred from the wxid convention
+// (4.x and legacy rows without relationship metadata); friend, group_member
+// and stranger come from the WeChat 3.9 Contact.Type relationship bitmask.
 const (
 	wechatKindPerson   = "person"
 	wechatKindGroup    = "group"
 	wechatKindOfficial = "official"
+	// WeChat 3.9's Contact.Type bitmask distinguishes real friends from people
+	// that are only cached because they share a room. Emitting those as
+	// "person" made a 162-friend address book look like 2500 people.
+	wechatKindFriend      = "friend"
+	wechatKindGroupMember = "group_member"
+	wechatKindStranger    = "stranger"
 )
 
 type wechatContact struct {
@@ -365,6 +400,66 @@ func wechatAliasFor(wxid, alias string) string {
 	return wxid
 }
 
+// wechatSystemOfficialIDs are WeChat's built-in service accounts. Some of them
+// carry a Contact.Type without the verify bit (weixin, filehelper, fmessage),
+// so the type bitmask alone would misreport them as friends.
+var wechatSystemOfficialIDs = map[string]bool{
+	"weixin":                    true,
+	"filehelper":                true,
+	"fmessage":                  true,
+	"floatbottle":               true,
+	"tmessage":                  true,
+	"medianote":                 true,
+	"notifymessage":             true,
+	"newsapp":                   true,
+	"officialaccounts":          true,
+	"mphelper":                  true,
+	"qmessage":                  true,
+	"qqmail":                    true,
+	"brandsessionholder":        true,
+	"brandservicesessionholder": true,
+	"jinsuiqqcard":              true,
+	"exmail_tool":               true,
+	"@opencustomerservicemsg":   true,
+	"weibo":                     true,
+	"lbs":                       true,
+}
+
+// wechatLegacyContactKind classifies one WeChat 3.9 Contact row from its actual
+// table metadata rather than guessing from the wxid. The low bits of Contact.Type
+// are the relationship flags: bit0 = in my address book (a real friend), bit1 =
+// the other side added me, bit2 = a non-friend room member cached from a group.
+// A row can carry more bits (hide-moments, only-chat, star, ...); masking the low
+// bits keeps those real friends classified as friends.
+//
+// It returns "" for rows that must never appear as contacts: the logged-in
+// account itself and tombstoned rows (DelFlag != 0).
+func wechatLegacyContactKind(wxid string, typ, verifyFlag, delFlag int, selfWxid string) string {
+	id := strings.ToLower(strings.TrimSpace(wxid))
+	if id == "" {
+		return ""
+	}
+	if strings.HasSuffix(id, "@chatroom") {
+		return wechatKindGroup
+	}
+	if selfWxid != "" && id == strings.ToLower(strings.TrimSpace(selfWxid)) {
+		return ""
+	}
+	if delFlag != 0 {
+		return ""
+	}
+	if strings.HasPrefix(id, "gh_") || verifyFlag != 0 || wechatSystemOfficialIDs[id] {
+		return wechatKindOfficial
+	}
+	if typ&1 != 0 {
+		return wechatKindFriend
+	}
+	if typ&4 != 0 {
+		return wechatKindGroupMember
+	}
+	return wechatKindStranger
+}
+
 // wechatContactTables lists the address-book table spellings this extractor
 // knows, in preference order. WeChat 3.x keeps them in `rcontact` (MicroMsg.db);
 // 4.x uses `contact` (db_storage/contact/contact.db). Reading only `contact`
@@ -372,38 +467,110 @@ func wechatAliasFor(wxid, alias string) string {
 // "some WeChat ids are missing" reports come from.
 var wechatContactTables = []string{"contact", "rcontact"}
 
+// wechatFindContactTable returns the actual spelling of the contact table, or
+// "" when this database has none.
+func wechatFindContactTable(db *sql.DB) string {
+	for _, candidate := range wechatContactTables {
+		found, err := wechatHasTable(db, candidate)
+		if err != nil {
+			return ""
+		}
+		if found {
+			return candidate
+		}
+	}
+	// Case-insensitive fallback: a schema that spells the table differently
+	// (RContact, Contact) still holds the address book.
+	for _, candidate := range wechatContactTables {
+		rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table' AND lower(name)=? LIMIT 1", candidate)
+		if err != nil {
+			return ""
+		}
+		if rows.Next() {
+			var table string
+			if rows.Scan(&table) == nil && table != "" {
+				rows.Close()
+				return table
+			}
+		}
+		rows.Close()
+	}
+	return ""
+}
+
+// queryWeChatLegacyContacts reads a WeChat 3.9 contact table with the extra
+// metadata required for relationship classification. ok=false means the table
+// has no numeric Type column (older fixtures / other WeChat schemas), so the
+// caller keeps the convention-based queryWeChatContacts path.
+func queryWeChatLegacyContacts(db *sql.DB, selfWxid string) ([]wechatContact, bool) {
+	table := wechatFindContactTable(db)
+	if table == "" {
+		return nil, false
+	}
+	cols, err := wechatTableColumns(db, table)
+	if err != nil || !cols["type"] {
+		return nil, false
+	}
+	pick := func(names ...string) string {
+		for _, n := range names {
+			if cols[n] {
+				return n
+			}
+		}
+		return ""
+	}
+	user := pick("username", "user_name", "wxid")
+	if user == "" {
+		return nil, false
+	}
+	nick := pick("nickname", "nick_name")
+	alias := pick("alias")
+	remark := pick("remark")
+	desc := pick("description", "signature")
+	expr := func(name string) string {
+		if name == "" {
+			return "''"
+		}
+		return `IFNULL("` + name + `",'')`
+	}
+	num := func(name string) string {
+		if name == "" || !cols[name] {
+			return "0"
+		}
+		return `IFNULL("` + name + `",0)`
+	}
+	selectCols := expr(user) + ", " + expr(nick) + ", " + expr(alias) + ", " + expr(remark) +
+		", " + num("type") + ", " + num("verifyflag") + ", " + num("delflag") + ", " + expr(desc)
+	rows, err := db.Query(`SELECT ` + selectCols + ` FROM "` + table + `"`) // #nosec G202 -- table and column names come from this database's own PRAGMA schema, never request input.
+	if err != nil {
+		return nil, false
+	}
+	defer rows.Close()
+	var out []wechatContact
+	for rows.Next() {
+		var c wechatContact
+		var typ, verifyFlag, delFlag int64
+		if rows.Scan(&c.Wxid, &c.Nickname, &c.Alias, &c.Remark, &typ, &verifyFlag, &delFlag, &c.Description) != nil {
+			continue
+		}
+		c.Wxid = strings.TrimSpace(c.Wxid)
+		kind := wechatLegacyContactKind(c.Wxid, int(typ), int(verifyFlag), int(delFlag), selfWxid)
+		if kind == "" {
+			continue
+		}
+		c.Kind = kind
+		c.Type = int(typ)
+		c.Alias = wechatAliasFor(c.Wxid, c.Alias)
+		out = append(out, c)
+	}
+	return out, rows.Err() == nil
+}
+
 // queryWeChatContacts reads the contact table when the db is plaintext.
 // WeChat 3.x and 4.x use different table AND column spellings; identifiers are
 // matched case-insensitively and only present columns are selected.
 func queryWeChatContacts(db *sql.DB) []wechatContact {
-	table := ""
-	for _, candidate := range wechatContactTables {
-		found, err := wechatHasTable(db, candidate)
-		if err != nil {
-			return nil
-		}
-		if found {
-			table = candidate
-			break
-		}
-	}
-	if table == "" {
-		// Case-insensitive fallback: a schema that spells the table differently
-		// (RContact, Contact) still holds the address book.
-		for _, candidate := range wechatContactTables {
-			rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table' AND lower(name)=? LIMIT 1", candidate)
-			if err != nil {
-				return nil
-			}
-			if rows.Next() {
-				_ = rows.Scan(&table)
-			}
-			rows.Close()
-			if table != "" {
-				break
-			}
-		}
-	}
+	table := wechatFindContactTable(db)
 	if table == "" {
 		return nil
 	}
@@ -561,6 +728,33 @@ func exportWeChatContacts() string {
 	return exportWeChatContactsFrom(files, probed)
 }
 
+// wechatSelfWxid extracts the logged-in account's own wxid from the original
+// (still encrypted) profile paths. The decrypted copies in the temp cache use
+// flattened names, so the account directory must be read before decryption.
+// WeChat 3.x folders are WeChat Files/<wxid>/; 4.x folders add a numeric
+// suffix (xwechat_files/<wxid>_<digits>/).
+func wechatSelfWxid(files []string) string {
+	for _, p := range files {
+		if !strings.EqualFold(filepath.Base(p), "MicroMsg.db") {
+			continue
+		}
+		acc := strings.TrimSpace(wechatAccountOf(p))
+		low := strings.ToLower(acc)
+		if !strings.HasPrefix(low, "wxid_") {
+			continue
+		}
+		// WeChat 4.x account folders are <wxid>_<4 hex chars>; legacy folders
+		// are the bare wxid (whose random tail never contains an underscore).
+		if isWeChatV4Path(p) {
+			if i := strings.LastIndex(low, "_"); i > len("wxid_") && len(low)-i-1 >= 2 {
+				acc = acc[:i]
+			}
+		}
+		return acc
+	}
+	return ""
+}
+
 // exportWeChatContactsFrom is exportWeChatContacts over an explicit database
 // list (used by the 4.x + legacy merge).
 func exportWeChatContactsFrom(files []string, probed []string) string {
@@ -574,6 +768,9 @@ func exportWeChatContactsFrom(files []string, probed []string) string {
 		}
 		return sb.String()
 	}
+	// Identify the logged-in account from the ORIGINAL paths before any
+	// decryption rewrites them into the flattened temp cache names.
+	selfWxid := wechatSelfWxid(files)
 	seen := make(map[string]bool)
 	total := 0
 	var encrypted []string
@@ -590,20 +787,24 @@ func exportWeChatContactsFrom(files []string, probed []string) string {
 	// Split the encrypted shards out first: decryption opens them once, and the
 	// reader below keeps working on plain SQLite only.
 	var readable []string
+	accounts := make(map[string]string)
 	for _, dbPath := range legacyFiles {
 		if !wechatIsPlainSQLite(dbPath) {
 			encrypted = append(encrypted, dbPath)
 			continue
 		}
 		readable = append(readable, dbPath)
+		accounts[dbPath] = wechatAccountOf(dbPath)
 	}
 	for _, src := range v4Files {
 		if wechatIsPlainSQLite(src) {
 			readable = append(readable, src)
+			accounts[src] = wechatAccountOf(src)
 			continue
 		}
 		if dst, ok := v4Decrypted.paths[src]; ok {
 			readable = append(readable, dst)
+			accounts[dst] = wechatAccountOf(src)
 		}
 	}
 	decrypted := wechatDecryptAll(encrypted)
@@ -613,6 +814,7 @@ func exportWeChatContactsFrom(files []string, probed []string) string {
 	for _, src := range encrypted {
 		if dst, ok := decrypted.paths[src]; ok {
 			readable = append(readable, dst)
+			accounts[dst] = wechatAccountOf(src)
 		}
 	}
 	encryptedTotal := len(encrypted)
@@ -622,12 +824,34 @@ func exportWeChatContactsFrom(files []string, probed []string) string {
 	// BEFORE MicroMsg.db/contact.db, and emitting its bare wxid first would win the
 	// dedupe below and hide the row that actually carries nickname/remark/微信号.
 	var derived []string
+	// Collect rows first: the relationship groups go out in order (friends,
+	// groups, official accounts, strangers, then room-only members), and the
+	// shared byte budget below keeps a huge group-member cache from crowding
+	// out the real address book.
+	var buckets [5][]wechatContact
+	bucketFor := func(kind string) int {
+		switch kind {
+		case wechatKindFriend:
+			return 0
+		case wechatKindGroup:
+			return 1
+		case wechatKindOfficial:
+			return 2
+		case wechatKindStranger:
+			return 3
+		default:
+			return 4
+		}
+	}
 	for _, dbPath := range readable {
 		db, cleanup, err := openWeChatDB(dbPath)
 		if err != nil {
 			continue
 		}
-		contacts := queryWeChatContacts(db)
+		contacts, classified := queryWeChatLegacyContacts(db, selfWxid)
+		if !classified {
+			contacts = queryWeChatContacts(db)
+		}
 		derived = append(derived, wechatDBTalkerIDs(db)...)
 		cleanup()
 		for _, c := range contacts {
@@ -637,12 +861,9 @@ func exportWeChatContactsFrom(files []string, probed []string) string {
 			}
 			seen[key] = true
 			if c.Account == "" {
-				c.Account = wechatAccountOf(dbPath)
+				c.Account = accounts[dbPath]
 			}
-			line, _ := json.Marshal(c)
-			sb.WriteString(string(line))
-			sb.WriteString("\n")
-			total++
+			buckets[bucketFor(c.Kind)] = append(buckets[bucketFor(c.Kind)], c)
 		}
 	}
 	// Top up with contacts that only the message shards know: a pruned
@@ -654,20 +875,52 @@ func exportWeChatContactsFrom(files []string, probed []string) string {
 		if seen[key] {
 			continue
 		}
+		if selfWxid != "" && key == strings.ToLower(selfWxid) {
+			continue
+		}
 		seen[key] = true
-		line, _ := json.Marshal(wechatContact{
+		kind := wechatContactKind(id)
+		if kind == wechatKindPerson && wechatSystemOfficialIDs[key] {
+			kind = wechatKindOfficial
+		}
+		c := wechatContact{
 			Wxid:  id,
 			Alias: wechatAliasFor(id, ""),
-			Kind:  wechatContactKind(id),
-		})
-		sb.WriteString(string(line))
-		sb.WriteString("\n")
-		total++
+			Kind:  kind,
+		}
+		buckets[bucketFor(c.Kind)] = append(buckets[bucketFor(c.Kind)], c)
+	}
+	// Emit against the same budget as the QQ export: the server truncates a
+	// single task result at 1 MiB, and cutting in the middle of a JSON line
+	// would corrupt the last contact. Diagnostic lines follow the rows, so a
+	// small reserve is kept for them; whole rows are dropped, never split.
+	const diagReserve = 512
+	rowBudget := wechatContactOutputBudget - diagReserve
+	emittedBytes := 0
+	omitted := 0
+	for _, bucket := range buckets {
+		for _, c := range bucket {
+			line, marshalErr := json.Marshal(c)
+			if marshalErr != nil {
+				continue
+			}
+			if emittedBytes+len(line)+1 > rowBudget {
+				omitted++
+				continue
+			}
+			sb.WriteString(string(line))
+			sb.WriteString("\n")
+			emittedBytes += len(line) + 1
+			total++
+		}
 	}
 	if total == 0 {
 		sb.WriteString("(no readable contacts found)\n")
 	}
 	fmt.Fprintf(&sb, "# total_contacts=%d\n", total)
+	if omitted > 0 {
+		fmt.Fprintf(&sb, "# truncated: %d row(s) omitted to stay under the task result size cap\n", omitted)
+	}
 	sb.WriteString(wechatDecryptReport(v4Decrypted, wechatEncryptedRemaining(v4Files, v4Decrypted), len(v4Files)))
 	sb.WriteString(wechatDecryptReport(decrypted, remaining, encryptedTotal))
 	return sb.String()

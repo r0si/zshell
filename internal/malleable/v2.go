@@ -160,6 +160,9 @@ func ValidateProfileV2(p *ProfileV2) error {
 			if (t == "xor" || t == "mask") && strings.TrimSpace(s.Value) == "" {
 				return fmt.Errorf("transform %q requires a value", t)
 			}
+			if err := validateStepValueV2(t, s.Value); err != nil {
+				return err
+			}
 		}
 	}
 	for _, pl := range p.Placements {
@@ -177,11 +180,24 @@ func ValidateProfileV2(p *ProfileV2) error {
 			if (t == "xor" || t == "mask") && strings.TrimSpace(s.Value) == "" {
 				return fmt.Errorf("placement chain: transform %q requires a value", t)
 			}
+			if err := validateStepValueV2(t, s.Value); err != nil {
+				return fmt.Errorf("placement chain: %w", err)
+			}
 		}
 	}
 	for _, s := range []string{p.Name, p.Description, p.UserAgent, p.BeaconURI, p.Method, p.Prepend, p.Append, p.RequestPrepend, p.RequestAppend, p.WorkStart, p.WorkEnd, p.WorkTZ} {
 		if !fieldSafeV2(s) {
 			return fmt.Errorf("field contains unsafe characters (quote, backtick, $ or control)")
+		}
+	}
+	// Header-bearing fields (including the UA rotation pool) go on the wire:
+	// CR/LF in any of them would split the request/response headers.
+	if !fieldSafeHeaderValueV2(p.UserAgent) {
+		return fmt.Errorf("user_agent must not contain line breaks or other control characters")
+	}
+	for _, ua := range p.UserAgents {
+		if !fieldSafeHeaderValueV2(ua) {
+			return fmt.Errorf("user_agents entry %q must not contain line breaks or other control characters", ua)
 		}
 	}
 	for _, w := range []string{p.WorkStart, p.WorkEnd} {
@@ -190,12 +206,12 @@ func ValidateProfileV2(p *ProfileV2) error {
 		}
 	}
 	for k, v := range p.Headers {
-		if !fieldSafeV2(k) || !fieldSafeV2(v) {
+		if !fieldSafeHeaderNameV2(k) || !fieldSafeHeaderValueV2(v) {
 			return fmt.Errorf("header %q contains unsafe characters", k)
 		}
 	}
 	for k, v := range p.RequestHeaders {
-		if !fieldSafeV2(k) || !fieldSafeV2(v) {
+		if !fieldSafeHeaderNameV2(k) || !fieldSafeHeaderValueV2(v) {
 			return fmt.Errorf("request header %q contains unsafe characters", k)
 		}
 	}
@@ -204,11 +220,73 @@ func ValidateProfileV2(p *ProfileV2) error {
 		if !ok {
 			return fmt.Errorf("request_header_pool entry %q must be 'Name: value'", line)
 		}
-		if !fieldSafeV2(name) || !fieldSafeV2(value) {
+		if !fieldSafeHeaderNameV2(name) || !fieldSafeHeaderValueV2(value) {
 			return fmt.Errorf("request_header_pool entry %q contains unsafe characters", line)
 		}
 	}
 	return nil
+}
+
+// validateStepValueV2 checks one structured transform step. Values travel on
+// the ';'-joined wire form, so a ';' inside a value would split one step into
+// two on the agent; strrep is "old:new" and a missing colon used to make the
+// decoder insert the old text between every rune.
+func validateStepValueV2(kind, value string) error {
+	// Transform values are body bytes / chain arguments, not header fields:
+	// the free-form field rule (tabs and newlines allowed, as in append "\n")
+	// applies. Actual header fields are checked separately with the stricter
+	// header rule above.
+	if !fieldSafeV2(value) {
+		return fmt.Errorf("transform %q value contains unsafe characters", kind)
+	}
+	// mask uses ';' as its "key;offset" separator; every other transform's
+	// value is carried verbatim in the ';'-joined wire form, so a ';' inside
+	// one would split it into two steps on the agent.
+	if kind != "mask" && strings.Contains(value, ";") {
+		return fmt.Errorf("transform %q value must not contain ';'", kind)
+	}
+	if kind == "strrep" {
+		old, rep, ok := splitStrrep(value)
+		if !ok || old == "" {
+			return fmt.Errorf("strrep value must be \"old:new\" with a non-empty old part")
+		}
+		if rep == "" {
+			return fmt.Errorf("strrep value must be \"old:new\" with a non-empty new part (an empty replacement cannot be reversed)")
+		}
+	}
+	return nil
+}
+
+// fieldSafeHeaderValueV2 is fieldSafeV2 for values placed in HTTP headers or
+// User-Agent: no CR/LF/tab or other control characters, and line endings are
+// never normalized away.
+func fieldSafeHeaderValueV2(s string) bool {
+	if !fieldSafeV2(s) {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// fieldSafeHeaderNameV2 additionally enforces RFC 7230 token characters: a
+// header name may not contain whitespace, colons or separators.
+func fieldSafeHeaderNameV2(s string) bool {
+	if s == "" || !fieldSafeHeaderValueV2(s) {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", r):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // splitPoolHeader splits a "Name: value" pool line. ok=false covers missing

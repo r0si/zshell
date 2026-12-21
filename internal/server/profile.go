@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -47,9 +48,9 @@ func (s *Server) applyMalleableProfile(c *gin.Context, body []byte, listenerProf
 		// ServerOutput chain + headers so custom chains actually encode.
 		if out, ct, headers, ok := s.applyV2FileProfile(profileName, body); ok {
 			for k, v := range headers {
-				c.Header(k, v)
+				setHeaderUnlessExplicit(c, k, v)
 			}
-			c.Header("Content-Type", ct)
+			setHeaderUnlessExplicit(c, "Content-Type", ct)
 			c.Status(http.StatusOK)
 			c.Writer.Write(out)
 			return
@@ -77,10 +78,21 @@ func (s *Server) applyMalleableProfile(c *gin.Context, body []byte, listenerProf
 	if ct == "" {
 		ct = "application/json"
 	}
-	c.Header("Content-Type", ct)
+	setHeaderUnlessExplicit(c, "Content-Type", ct)
 
 	c.Status(statusCode)
 	c.Writer.WriteString(wrapped)
+}
+
+// setHeaderUnlessExplicit writes a profile/preset/default header only when the
+// operator did not already set that header explicitly (mp.Headers is applied
+// first and always wins). Presence is checked on the header map: an explicit
+// empty value is still an explicit choice.
+func setHeaderUnlessExplicit(c *gin.Context, name, value string) {
+	if _, exists := c.Writer.Header()[http.CanonicalHeaderKey(name)]; exists {
+		return
+	}
+	c.Header(name, value)
 }
 
 // filterPoolURI keeps a rotation URI only if it stays path-only on the
@@ -262,7 +274,8 @@ var decoyCacheControls = []string{"no-store", "private, max-age=0"}
 // banner at all is itself a fingerprint.
 func (s *Server) applyDecoyHeaders(c *gin.Context, profileName string) {
 	has := func(name string) bool {
-		return c.Writer.Header().Get(name) != ""
+		_, exists := c.Writer.Header()[http.CanonicalHeaderKey(name)]
+		return exists
 	}
 	lower := strings.ToLower(profileName)
 	pool := decoyServerPools[""]
@@ -417,18 +430,7 @@ func (s *Server) profileDataDir() string {
 // agent's wrap, so the enclosed JSON envelope is recovered unchanged. When no
 // request-side transform is configured the body is returned untouched.
 func (s *Server) stripMalleableRequest(raw []byte, listenerProfile string) []byte {
-	s.configMu.RLock()
-	prepend := s.cfg.Malleable.RequestPrepend
-	appendStr := s.cfg.Malleable.RequestAppend
-	s.configMu.RUnlock()
-	// A profile file may carry its own request pair; the listener's profile
-	// wins over the server-wide pair when it defines one, mirroring how the
-	// agent was built for that listener.
-	if v2 := s.loadV2Profile(s.effectiveProfileName(listenerProfile)); v2 != nil {
-		if v2.RequestPrepend != "" || v2.RequestAppend != "" {
-			prepend, appendStr = v2.RequestPrepend, v2.RequestAppend
-		}
-	}
+	prepend, appendStr := s.effectiveRequestTokens(listenerProfile)
 
 	switch {
 	case prepend == "" && appendStr == "":
@@ -441,6 +443,93 @@ func (s *Server) stripMalleableRequest(raw []byte, listenerProfile string) []byt
 		raw = bytes.TrimPrefix(raw, []byte(prepend))
 		return bytes.TrimSuffix(raw, []byte(appendStr))
 	}
+}
+
+// effectiveRequestTokens resolves the request-side wrap pair the agent puts on
+// its outgoing beacons and the server strips on inbound. A profile file's own
+// pair wins over the server-wide one when it defines either half, mirroring
+// how the agent was built for that listener.
+func (s *Server) effectiveRequestTokens(listenerProfile string) (prepend, appendStr string) {
+	s.configMu.RLock()
+	prepend = s.cfg.Malleable.RequestPrepend
+	appendStr = s.cfg.Malleable.RequestAppend
+	s.configMu.RUnlock()
+	if v2 := s.loadV2Profile(s.effectiveProfileName(listenerProfile)); v2 != nil {
+		if v2.RequestPrepend != "" || v2.RequestAppend != "" {
+			prepend, appendStr = v2.RequestPrepend, v2.RequestAppend
+		}
+	}
+	return prepend, appendStr
+}
+
+// effectiveRequestHeaders resolves the request headers the agent puts on its
+// outgoing beacons. The global inline map wins when the operator set one;
+// otherwise the active v2 profile's request_headers apply — the same
+// precedence the build-time NormalizeImplantConfig uses, so a live snapshot
+// never clears headers that were compiled into the agent from its profile.
+func (s *Server) effectiveRequestHeaders(listenerProfile string) map[string]string {
+	s.configMu.RLock()
+	configured := s.cfg.Malleable.RequestHeaders
+	s.configMu.RUnlock()
+	if len(configured) > 0 {
+		return configured
+	}
+	if v2 := s.loadV2Profile(s.effectiveProfileName(listenerProfile)); v2 != nil && len(v2.RequestHeaders) > 0 {
+		return v2.RequestHeaders
+	}
+	return nil
+}
+
+// effectiveRespDecodeWire returns the agent-side response decode chain in
+// force for a listener, or "" when the server is not shaping replies. It is
+// deliberately gated on malleable.enabled: with shaping disabled the HTTP
+// responder sends a plain JSON body (applyMalleableProfile early-returns), so
+// shipping a preset/file ServerOutput chain would make the agent run a reverse
+// pipeline over data that was never encoded and every beacon reply would fail
+// to decode. A missing or unknown profile also yields "" (a preset with no
+// output chain is a pass-through anyway).
+func (s *Server) effectiveRespDecodeWire(listenerProfile string) string {
+	s.configMu.RLock()
+	enabled := s.cfg != nil && s.cfg.Malleable.Enabled
+	s.configMu.RUnlock()
+	if !enabled {
+		return ""
+	}
+	profileName := s.effectiveProfileName(listenerProfile)
+	if profileName == "" {
+		// With no named profile the HTTP responder only uses the generic
+		// wrap/status path, which never applies an output transform chain.
+		return ""
+	}
+	if profile, ok := malleable.PredefinedProfiles()[profileName]; ok {
+		if profile == nil {
+			return ""
+		}
+		return profile.HTTPPostOutputString()
+	}
+	// The responder takes its v2-file branch for every loadable non-default
+	// profile (regardless of content type/status): applyV2FileProfile declines
+	// only for a missing file or the "default" sentinel.
+	if sanitizeProfileName(profileName) == "default" || s.loadV2Profile(profileName) == nil {
+		return ""
+	}
+	return s.v2RespDecodeWire(profileName)
+}
+
+// effectivePlacementsJSON returns the placement list in force for a listener as
+// JSON (the same resolution order as the request path: global inline config
+// first, else the active profile file), or "" when none is configured. It
+// feeds the runtime network config so profile edits take effect on live agents.
+func (s *Server) effectivePlacementsJSON(listenerProfile string) string {
+	pls := s.activePlacementSet(listenerProfile)
+	if len(pls) == 0 {
+		return ""
+	}
+	out, err := json.Marshal(pls)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 // activePlacements returns the server-side placement list: global config
@@ -593,7 +682,7 @@ func (s *Server) applyV2FileProfile(name string, body []byte) ([]byte, string, m
 			// The agent cannot decode what was never encoded: count it and
 			// fall back to the symmetric cover pair instead of a raw body.
 			s.noteMalleableEvent("encode_fail", sanitizeProfileName(name))
-			prepend, appendStr := s.effectiveCoverTokens("")
+			prepend, appendStr := s.effectiveCoverTokens(name)
 			if prepend != "" {
 				out = append([]byte(prepend), out...)
 			}
@@ -606,7 +695,7 @@ func (s *Server) applyV2FileProfile(name string, body []byte) ([]byte, string, m
 		// exactly effectiveCoverTokens (see its doc). A v2 file whose own
 		// pair differs only takes effect when mp.* are both empty — then the
 		// helper returns the v2 pair and everything stays symmetric.
-		prepend, appendStr := s.effectiveCoverTokens("")
+		prepend, appendStr := s.effectiveCoverTokens(name)
 		if prepend != "" {
 			out = append([]byte(prepend), out...)
 		}
@@ -655,14 +744,14 @@ func (s *Server) applyProfilePreset(c *gin.Context, body []byte, profile *mallea
 	wrapped := string(body)
 
 	for k, v := range profile.HTTPPost.Headers {
-		c.Header(k, v)
+		setHeaderUnlessExplicit(c, k, v)
 	}
 
 	ct := profile.HTTPPost.Headers["Content-Type"]
 	if ct == "" {
 		ct = "text/plain"
 	}
-	c.Header("Content-Type", ct)
+	setHeaderUnlessExplicit(c, "Content-Type", ct)
 
 	c.Status(http.StatusOK)
 	c.Writer.WriteString(wrapped)

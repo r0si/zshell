@@ -6,6 +6,7 @@
 #include "ui/theme/theme_tokens.h"
 
 #include <QComboBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
@@ -159,8 +160,7 @@ void ConnectDialog::setupUi() {
     iconTile->setObjectName(QStringLiteral("connectIconTile"));
     iconTile->setFixedSize(42, 42);
     iconTile->setAlignment(Qt::AlignCenter);
-    iconTile->setStyleSheet(QStringLiteral(
-        "background-color: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 10px;"));
+    iconTile->setProperty("role", QStringLiteral("connectIconTile"));
     iconTile->setPixmap(
         zshell::theme::svgIcon(QStringLiteral("lock"), zshell::theme::Tokens::accent, 20)
             .pixmap(20, 20));
@@ -210,9 +210,13 @@ void ConnectDialog::setupUi() {
     m_dataDirEdit = new QLineEdit(initialDataDir, localTab);
     m_dataDirEdit->setPlaceholderText(zshell::net::ServerLauncher::defaultDataDir());
     m_dataDirEdit->setToolTip(
-        tr("将自动复用此目录下的 config.yaml 与 data/db/zshell.db；如受安全软件限制可切换到其他可写目录"));
+        tr("将自动复用此目录下的 config.yaml 与 data/db/zshell.db；如受安全软件限制可切换到便携目录或其他可写目录"));
+    m_portableDataDirBtn = new QPushButton(tr("便携目录"), localTab);
+    m_portableDataDirBtn->setToolTip(
+        tr("使用客户端所在目录作为数据目录，避免写入 AppData 被安全软件拦截"));
     m_browseDataDirBtn = new QPushButton(tr("浏览..."), localTab);
     dataDirRow->addWidget(m_dataDirEdit, 1);
+    dataDirRow->addWidget(m_portableDataDirBtn);
     dataDirRow->addWidget(m_browseDataDirBtn);
     localForm->addRow(tr("数据目录:"), dataDirRow);
 
@@ -364,6 +368,7 @@ void ConnectDialog::setupUi() {
     m_statusLabel->setVisible(false);
     root->addWidget(m_statusLabel);
 
+    connect(m_portableDataDirBtn, &QPushButton::clicked, this, &ConnectDialog::onUsePortableDataDir);
     connect(m_browseDataDirBtn, &QPushButton::clicked, this, &ConnectDialog::onBrowseDataDir);
     connect(m_browseExeBtn, &QPushButton::clicked, this, &ConnectDialog::onBrowseServerExe);
     connect(m_startLocalBtn, &QPushButton::clicked, this, &ConnectDialog::onStartLocalClicked);
@@ -413,6 +418,7 @@ void ConnectDialog::applyProfileToForm(const zshell::core::ConnectionProfile& pr
 
 void ConnectDialog::setBusy(bool busy, const QString& statusText, bool isError) {
     m_startLocalBtn->setEnabled(!busy);
+    m_portableDataDirBtn->setEnabled(!busy);
     m_browseDataDirBtn->setEnabled(!busy);
     m_dataDirEdit->setEnabled(!busy);
     m_browseExeBtn->setEnabled(!busy);
@@ -450,6 +456,20 @@ void ConnectDialog::onBrowseDataDir() {
         m_dataDirEdit->text().trimmed());
     if (!selected.isEmpty()) {
         m_dataDirEdit->setText(selected);
+    }
+}
+
+void ConnectDialog::onUsePortableDataDir() {
+    const QString portableDir = zshell::net::ServerLauncher::portableDataDir();
+    m_dataDirEdit->setText(portableDir);
+    QString writeErr;
+    if (zshell::net::ServerLauncher::testWritableDir(portableDir, &writeErr)) {
+        setBusy(false, tr("已切换至便携目录（可写校验通过）: %1")
+                           .arg(QDir::toNativeSeparators(portableDir)));
+    } else {
+        setBusy(false,
+                tr("%1（请点击「浏览...」选择其他可写目录）").arg(writeErr),
+                true);
     }
 }
 

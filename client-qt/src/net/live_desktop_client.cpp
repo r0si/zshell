@@ -22,6 +22,7 @@ namespace zshell::net {
 namespace {
 
 constexpr int kOpenTimeoutMs = 20000;
+constexpr int kMaxSentFrames = 4096;
 
 QString extractHttpError(const QByteArray& body, int status, const QString& err) {
     if (!err.isEmpty()) {
@@ -183,6 +184,7 @@ void LiveDesktopClient::start(const QString& presetValue,
     if (!m_api || m_beaconId.isEmpty()) {
         return;
     }
+    const quint64 generation = ++m_generation;
     if (isActive() || m_socket->state() != QAbstractSocket::UnconnectedState) {
         resetLocal();
         m_stopping = true;
@@ -220,18 +222,20 @@ void LiveDesktopClient::start(const QString& presetValue,
     QPointer<LiveDesktopClient> self(this);
     m_api->postJson(QStringLiteral("/agents/%1/webrtc/start").arg(encodedId),
                     payload,
-                    [self](const QByteArray& body, int httpStatus, const QString& err) {
+                    [self, generation](const QByteArray& body, int httpStatus, const QString& err) {
                         if (!self) {
                             return;
                         }
-                        if (self->m_stopping) {
+                        if (self->m_generation != generation) {
                             /* The operator cancelled while the start request was
                              * in flight: never open a socket nobody owns. The
                              * server's session expires by itself. */
-                            self->m_startInFlight = false;
                             return;
                         }
                         self->m_startInFlight = false;
+                        if (self->m_stopping) {
+                            return;
+                        }
                         if (!err.isEmpty() || httpStatus < 200 || httpStatus >= 300) {
                             const QString detail = extractHttpError(body, httpStatus, err);
                             self->m_error = detail;
@@ -265,6 +269,8 @@ void LiveDesktopClient::stop() {
     if (m_sessionId.isEmpty() && !m_startInFlight) {
         return;
     }
+    // Invalidate any in-flight start/stop callback from the previous session.
+    const quint64 generation = ++m_generation;
     m_stopping = true;
     const QString sid = m_sessionId;
     m_startInFlight = false;
@@ -279,8 +285,11 @@ void LiveDesktopClient::stop() {
         QPointer<LiveDesktopClient> self(this);
         m_api->postJson(QStringLiteral("/agents/%1/webrtc/stop").arg(encodedId),
                         QJsonObject{{QStringLiteral("session_id"), sid}},
-                        [self](const QByteArray&, int, const QString&) {
+                        [self, generation](const QByteArray&, int, const QString&) {
                             if (!self) {
+                                return;
+                            }
+                            if (self->m_generation != generation) {
                                 return;
                             }
                             self->m_stopping = false;
@@ -344,6 +353,9 @@ void LiveDesktopClient::openOperatorSocket() {
 
 bool LiveDesktopClient::sendRaw(const QJsonObject& obj) {
     const QString text = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    if (m_sentFrames.size() >= kMaxSentFrames) {
+        m_sentFrames.removeFirst();
+    }
     if (m_simulated) {
         m_sentFrames.append(text);
         return true;
@@ -464,16 +476,20 @@ void LiveDesktopClient::onSocketSslErrors(const QList<QSslError>& errors) {
         m_socket->ignoreSslErrors(errors);
         return;
     }
-    m_socket->abort();
     m_error = QStringLiteral("实时桌面 TLS 校验失败");
     setStatus(QStringLiteral("error"));
+    // Clear the local session before aborting: the abort synchronously emits
+    // disconnected, and notifySocketClosed must not raise a second
+    // sessionEnded after sessionFailed for the same failure.
+    resetLocal();
+    m_socketOpen = false;
+    m_socket->abort();
     if (decision == TlsTrustDecision::FingerprintMismatch) {
         m_apiClient->reportTlsMismatch(host, m_apiClient->lookupExpectedFingerprint(host), actualFp);
     } else {
         m_apiClient->reportTlsUntrusted(host, actualFp);
     }
     emit sessionFailed(m_error);
-    resetLocal();
 }
 
 void LiveDesktopClient::onSocketTextMessage(const QString& message) {

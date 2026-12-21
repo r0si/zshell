@@ -122,6 +122,38 @@ func findPIDByName(name string) (uint32, error) {
 	return 0, fmt.Errorf("process not found: %s", name)
 }
 
+// findPIDsByName returns every process whose image name matches name via the
+// Toolhelp snapshot. QQ NT runs several QQ.exe processes, so callers that
+// search for key material must not stop at the first PID.
+//
+// Note for live-process key recovery: on hosts where the caller runs at Low
+// integrity, this snapshot and OpenProcess only expose lower-privilege
+// processes. A Medium-integrity WeChat/QQ client and its main process will be
+// absent; run the agent at the client's integrity level to see them.
+func findPIDsByName(name string) ([]uint32, error) {
+	snap, _, _ := procCreateToolhelp32Snapshot.Call(th32csSnapProcess, 0)
+	if snap == 0 {
+		return nil, fmt.Errorf("CreateToolhelp32Snapshot failed")
+	}
+	defer procCloseHandle.Call(snap)
+
+	var pe processEntry32
+	pe.dwSize = uint32(unsafe.Sizeof(pe))
+	var pids []uint32
+	ret, _, _ := procProcess32First.Call(snap, uintptr(unsafe.Pointer(&pe)))
+	for ret != 0 {
+		exe := syscall.UTF16ToString(pe.szExeFile[:])
+		if strings.EqualFold(exe, name) || strings.EqualFold(filepath.Base(exe), name) {
+			pids = append(pids, pe.th32ProcessID)
+		}
+		ret, _, _ = procProcess32Next.Call(snap, uintptr(unsafe.Pointer(&pe)))
+	}
+	if len(pids) == 0 {
+		return nil, fmt.Errorf("process not found: %s", name)
+	}
+	return pids, nil
+}
+
 func suspendProcessWindows(target string) (string, error) {
 	var pid uint32
 	if p, err := strconv.ParseUint(target, 10, 32); err == nil {

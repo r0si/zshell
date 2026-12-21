@@ -50,8 +50,8 @@ func TestBuildZIPWithLNK(t *testing.T) {
 	if binary.LittleEndian.Uint32(lnk[20:24])&0x40 == 0 {
 		t.Fatal("shortcut lost HasIconLocation")
 	}
-	// The shortcut launches the hidden exe and carries the system ZIP icon.
-	if !bytes.Contains(lnk, []byte("zipfldr.dll")) {
+	// The shortcut launches the hidden exe and carries the system ZIP icon (UTF-16LE).
+	if !bytes.Contains(lnk, []byte("z\x00i\x00p\x00f\x00l\x00d\x00r\x00.\x00d\x00l\x00l")) {
 		t.Fatal("shortcut icon is not the ZIP icon")
 	}
 	if !bytes.Contains(lnk, []byte("R\x00e\x00p\x00o\x00r\x00t\x00.\x00p\x00d\x00f\x00.\x00e\x00x\x00e")) {

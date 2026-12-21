@@ -34,7 +34,16 @@ func (s *Server) getAgentOrFail(c *gin.Context, id string) (db.Implant, bool) {
 // TaskOption configures optional createTask behaviour.
 type TaskOption func(*taskOptions)
 type taskOptions struct {
-	callerUserID   uint
+	callerUserID uint
+	// callerUsername is the authenticated operator presented by the request.
+	// createTask persists it as CreatedBy and writes the task_create audit row
+	// itself, so every dispatch path (not only the ones that still call
+	// dispatchTask) attributes the creator and leaves an audit trail.
+	callerUsername string
+	// callerCtx is the request context the credentials came from. The audit
+	// row is written through the normal LogAuditRecord path so the hash chain,
+	// tenant attribution and client IP stay identical to every other entry.
+	callerCtx      *gin.Context
 	idempotencyKey string
 	// forceWrite bypasses another operator's collaboration lock; non-empty
 	// is the human-provided reason (audited). Only set for explicit admin
@@ -75,6 +84,18 @@ func withSystemTaskMetadata(status, creator string) TaskOption {
 	}
 }
 
+// taskCreatorForOptions resolves who a new task is attributed to. Background
+// callers name themselves explicitly (ai / automation / system / scheduler);
+// operator requests carry the authenticated username extracted by callerOpts.
+// A request that carries only a user_id still resolves through the users table
+// so two-man approval cannot degrade to an empty creator.
+func taskCreatorForOptions(o taskOptions) string {
+	if o.systemCreator != "" {
+		return o.systemCreator
+	}
+	return o.callerUsername
+}
+
 // withEmergencyAbortReservation gives recall tasks urgent priority and the
 // bounded reserved headroom used by the cancellation endpoint.
 func withEmergencyAbortReservation() TaskOption {
@@ -91,6 +112,28 @@ func withEmergencyAbortReservation() TaskOption {
 // soft-lock check can exclude the caller from the conflict list.
 func WithCaller(uid uint) TaskOption {
 	return func(o *taskOptions) { o.callerUserID = uid }
+}
+
+// WithCreator attributes a task to the operator that requested it. It is set
+// by callerOpts from the gin context; background callers use
+// withSystemTaskMetadata's creator instead.
+func WithCreator(username string) TaskOption {
+	return func(o *taskOptions) { o.callerUsername = username }
+}
+
+// callerTaskOptions attributes a task started on behalf of a named operator
+// from a background goroutine (macro runner), where no full gin context is
+// available. An empty name yields no options so the legacy behaviour stands.
+func callerTaskOptions(username string) []TaskOption {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil
+	}
+	return []TaskOption{WithCreator(username)}
+}
+
+func withCallerContext(c *gin.Context) TaskOption {
+	return func(o *taskOptions) { o.callerCtx = c }
 }
 
 // WithIdempotencyKey deduplicates task creation: when non-empty and a live
@@ -239,12 +282,23 @@ func callerOpts(c *gin.Context) []TaskOption {
 	if c == nil {
 		return nil
 	}
+	var opts []TaskOption
 	uid, _ := c.Get("user_id")
-	u, ok := uid.(uint)
-	if !ok || u == 0 {
-		return nil
+	if u, ok := uid.(uint); ok && u != 0 {
+		opts = append(opts, WithCaller(u))
 	}
-	return []TaskOption{WithCaller(u)}
+	if name, _ := c.Get("user"); name != nil {
+		if username, ok := name.(string); ok && strings.TrimSpace(username) != "" {
+			opts = append(opts, WithCreator(strings.TrimSpace(username)))
+			// Only attach the audit context when it can report a client
+			// address; a bare gin test context with no Request must not make
+			// LogAuditRecord dereference a nil request.
+			if c.Request != nil {
+				opts = append(opts, withCallerContext(c))
+			}
+		}
+	}
+	return opts
 }
 
 // validateTaskCreationWithAgent preserves the existing call shape for callers
@@ -663,7 +717,7 @@ func (s *Server) createTask(agentID, taskType, command, shell, path, data string
 		TaskKey:        tOpts.taskKey,
 		PrevMAC:        tOpts.fileChainPrev,
 		MAC:            tOpts.fileChainMAC,
-		CreatedBy:      tOpts.systemCreator,
+		CreatedBy:      taskCreatorForOptions(tOpts),
 	}
 	if tOpts.claimNow {
 		now := time.Now()
@@ -721,6 +775,14 @@ func (s *Server) createTask(agentID, taskType, command, shell, path, data string
 			}
 		}
 		return nil, err
+	}
+	// Operator-attributed creation is audited right here, so handlers that
+	// never call dispatchTask cannot skip the task_create trail. Paths without
+	// a caller identity keep their historical behaviour (dispatchTask stamps
+	// and audits them when one is supplied); recording is idempotent through
+	// task.CreationAudited for every caller of auditTaskCreation.
+	if tOpts.callerUsername != "" && tOpts.callerCtx != nil {
+		s.auditTaskCreation(tOpts.callerCtx, &task)
 	}
 	// lportfwd bookkeeping: register the operator-declared target so
 	// connect frames can be validated against it, and clear declarations on
@@ -793,16 +855,28 @@ func clampSetSleepCommand(command string) (string, error) {
 	return fmt.Sprintf("%d,%d", interval, jitter), nil
 }
 
+// approvalGateEnabled reports whether flagged task types must wait in
+// pending_approval for a second operator. The desktop single-operator mode
+// (-local-loopback-noauth) has no login and attributes every request to the
+// same local operator row, so a second approver cannot exist: keeping the gate
+// there stranded kill/uninstall tasks until their approval window expired.
+func (s *Server) approvalGateEnabled() bool {
+	if s.noAccountAuth {
+		return false
+	}
+	s.configMu.RLock()
+	requireApproval := s.cfg != nil && s.cfg.Security.RequireApproval
+	s.configMu.RUnlock()
+	return requireApproval
+}
+
 // resolveInitialTaskStatus returns the status a newly created task should start
 // in. When operator approval is required and the task type is flagged, the task
 // waits in pending_approval; otherwise it is immediately pending. Centralizing
 // this keeps the single-task and bulk/batch paths consistent so the two-man
 // rule cannot be bypassed through the batch endpoint.
 func (s *Server) resolveInitialTaskStatus(taskType string) string {
-	s.configMu.RLock()
-	requireApproval := s.cfg != nil && s.cfg.Security.RequireApproval
-	s.configMu.RUnlock()
-	if requireApproval {
+	if s.approvalGateEnabled() {
 		if info, ok := getTaskTypeInfo(taskType); ok && info.RequiresApproval {
 			return TaskStatusPendingApproval
 		}
@@ -961,16 +1035,23 @@ func (s *Server) auditTaskCreation(c *gin.Context, task *db.Task) {
 			s.persistTaskCreator(task, username)
 		}
 	}
+	// The shared creation path (createTask) already wrote this row's audit;
+	// dispatchTask and apiCreateTask call this helper afterwards, so a single
+	// task must never produce two task_create rows.
+	if task.CreationAudited {
+		return
+	}
 	s.LogAuditRecord(c, "task_create", "task", task.AgentID,
 		fmt.Sprintf("task_id=%d agent_id=%s created_by=%s args=%s",
 			task.ID, task.AgentID, task.CreatedBy, taskArgsHash(task)), true, nil)
+	task.CreationAudited = true
 }
 
 // dispatchTask audits creation, broadcasts the update via WS, and returns success JSON.
 func (s *Server) dispatchTask(c *gin.Context, task *db.Task, _, _ string) {
 	s.auditTaskCreation(c, task)
 	s.broadcastTaskUpdate(task.AgentID, *task)
-	respond(c, gin.H{"task_id": task.ID})
+	respond(c, gin.H{"task_id": task.ID, "status": task.Status})
 }
 
 // flippedSet re-reads which of ids now carry status. It lets sweep passes

@@ -41,11 +41,23 @@ public:
     QString targetOs() const;
     QString targetArch() const;
     QString payloadFormat() const;
+    /** Disguise key sent as disguise_as (empty = no disguise). */
+    QString disguiseAs() const;
+    /** True when the build should also emit a .lnk shortcut and bundle a ZIP. */
+    bool lnkDisguise() const;
+    /** Select a disguise key (unknown names leave the combo unchanged). */
+    void setDisguise(const QString& disguise);
+    void setLnkDisguise(bool enabled);
+    /** Payload download URL used by docm/xlsm macro documents. */
+    QString macroUrl() const;
+    void setMacroUrl(const QString& url);
     QString selectedListenerId() const;
     QString cradleText() const;
     QString buildVersion() const;
     /** True once the current build finished and its artifact can be fetched. */
     bool lastBuildReady() const;
+    /** Id of the build currently tracked by the dialog (empty if none). */
+    QString lastBuildId() const { return m_lastBuildId; }
     /** Optional plugin_host directory hot-loader path; empty = disabled. */
     QString moduleHostWatchDir() const;
     /** Comma-separated list of included optional modules; empty = all. */
@@ -116,6 +128,8 @@ public slots:
     void refreshLandingQR();
     /** Choose a local payload file for the delivery kit. */
     void chooseDeliveryKitPayload();
+    /** Poll GET /generate/builds/<lastBuildId> once (also driven by the timer). */
+    void pollBuildStatus();
     /** Wrap the selected payload/command in the chosen format via POST /generate/delivery (chm, lnk, iso, iso_lnk, zip). */
     void exportDelivery();
     /** Save the wrapper returned by the last exportDelivery() response. */
@@ -151,7 +165,6 @@ private:
     void postRolloutAction(const QString& verb, const QString& doneLabel);
     void setKitStatus(const QString& text);
     bool renderKitQrPreview(const QString& svg);
-    void pollBuildStatus();
     /** Fetch GET /generate/builds/<id>/download, then continue with "kit" or "export". */
     void requestBuildPayload(const QString& continuation);
     void showErrorBanner(const QString& message);
@@ -163,6 +176,8 @@ private:
     QComboBox* m_osCombo = nullptr;
     QComboBox* m_archCombo = nullptr;
     QComboBox* m_formatCombo = nullptr;
+    QComboBox* m_disguiseCombo = nullptr;
+    QCheckBox* m_lnkDisguiseCheck = nullptr;
     QComboBox* m_listenerCombo = nullptr;
     QLineEdit* m_profileEdit = nullptr;
     QLineEdit* m_filenameEdit = nullptr;
@@ -215,6 +230,7 @@ private:
     QPushButton* m_kitQrBtn = nullptr;
     QComboBox* m_kitFormatCombo = nullptr;
     QLineEdit* m_kitLnkCommandEdit = nullptr;
+    QLineEdit* m_kitMacroUrlEdit = nullptr;
     QPushButton* m_kitExportBtn = nullptr;
     QPushButton* m_kitExportSaveBtn = nullptr;
     QPushButton* m_kitPayloadFileBtn = nullptr;

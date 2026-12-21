@@ -228,9 +228,9 @@ type chmEntry struct {
 	size    int
 }
 
-// chmGuid encodes a GUID string {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX} in the
+// chmGUID encodes a GUID string {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX} in the
 // Windows mixed-endian byte order.
-func chmGuid(s string) []byte {
+func chmGUID(s string) []byte {
 	hexBytes := func(t string) []byte {
 		out := make([]byte, 0, len(t)/2)
 		for i := 0; i+1 < len(t); i += 2 {
@@ -289,6 +289,12 @@ func chmUTF16LE(s string) []byte {
 // BuildCHM builds a minimal valid ITSF v3 help archive containing an HTML
 // topic and the operator's payload file (section 0, uncompressed).
 func BuildCHM(topicName, title, payloadName string, payload []byte) ([]byte, error) {
+	// Check control characters before TrimSpace so trailing \r/\n are rejected.
+	for _, raw := range []string{topicName, payloadName, title} {
+		if strings.ContainsAny(raw, "\x00\r\n") {
+			return nil, fmt.Errorf("chm name or title contains control characters")
+		}
+	}
 	title = strings.TrimSpace(title)
 	if title == "" {
 		title = "Help"
@@ -402,7 +408,7 @@ func BuildCHM(topicName, title, payloadName string, payload []byte) ([]byte, err
 	for _, v := range []uint32{1, chmITSPSize, 0x0A, chmChunkSize, 2, 1, 0xffffffff, 0, uint32(len(chunks) - 1), 0xffffffff, uint32(len(chunks)), 0x409} {
 		le32(v)
 	}
-	itsp = append(itsp, chmGuid("{5D02926A-212E-11D0-9DF9-00A0C922E6EC}")...)
+	itsp = append(itsp, chmGUID("{5D02926A-212E-11D0-9DF9-00A0C922E6EC}")...)
 	le32(chmITSPSize)
 	for i := 0; i < 3; i++ {
 		le32(0xffffffff)
@@ -423,8 +429,8 @@ func BuildCHM(topicName, title, payloadName string, payload []byte) ([]byte, err
 	le(1)             // unknown, always 1
 	out = binary.BigEndian.AppendUint32(out, 0x12345678)
 	le(0x409) // en-US
-	out = append(out, chmGuid("{7C01FD10-7BAA-11D0-9E0C-00A0C922E6EC}")...)
-	out = append(out, chmGuid("{7C01FD11-7BAA-11D0-9E0C-00A0C922E6EC}")...)
+	out = append(out, chmGUID("{7C01FD10-7BAA-11D0-9E0C-00A0C922E6EC}")...)
+	out = append(out, chmGUID("{7C01FD11-7BAA-11D0-9E0C-00A0C922E6EC}")...)
 	out = binary.LittleEndian.AppendUint64(out, uint64(chmITSFV3Size))
 	out = binary.LittleEndian.AppendUint64(out, uint64(chmITSBSize))
 	out = binary.LittleEndian.AppendUint64(out, uint64(dirOff))
@@ -484,6 +490,9 @@ const zipWrapperMaxPayload = 64 << 20
 // separators, drive letters, control characters and reserved Windows
 // characters are refused instead of sanitized silently.
 func zipEntryName(name, fallback string) (string, error) {
+	if strings.ContainsAny(name, "\x00\r\n") {
+		return "", fmt.Errorf("name %q contains a control character", name)
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = fallback

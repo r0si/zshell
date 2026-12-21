@@ -84,6 +84,10 @@ public:
 
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST"), path, body, {}, QStringLiteral("application/json")});
+        if (deferredPaths.removeOne(path)) {
+            deferredPosts[path].append(cb);
+            return;
+        }
         if (queuedPosts.contains(path)) {
             const auto reply = queuedPosts[path].takeFirst();
             if (cb) cb(reply.body, reply.status, reply.error);
@@ -134,6 +138,23 @@ public:
     };
     QHash<QString, QList<Reply>> queuedPosts;
     QHash<QString, QList<Reply>> queuedGets;
+    // Deferred callbacks: hold the callback for a matching POST until the test
+    // releases it, so an in-flight request can be raced against stop()/start().
+    QHash<QString, QList<zshell::net::ApiCallback>> deferredPosts;
+    QStringList deferredPaths;
+
+    void deferNextPost(const QString& path) { deferredPaths.append(path); }
+
+    bool releaseDeferredPost(const QString& path) {
+        if (!deferredPosts.contains(path) || deferredPosts[path].isEmpty()) {
+            return false;
+        }
+        const auto cb = deferredPosts[path].takeFirst();
+        if (cb) {
+            cb(QByteArrayLiteral("{\"success\":true,\"data\":{\"session_id\":\"late-sess\",\"agent_id\":\"b1\"}}"), 200, {});
+        }
+        return true;
+    }
 
 private:
     QUrl m_baseUrl{QStringLiteral("http://127.0.0.1:8000")};
@@ -1099,6 +1120,126 @@ private slots:
         QVERIFY(!ws.isLiveModeActive());
         QVERIFY(!liveBtn->isChecked());
         QVERIFY(ws.findChild<QPushButton*>(QStringLiteral("screenStartBtn"))->isEnabled());
+    }
+
+    // An operator who cancels while the start HTTP request is still in flight
+    // must not end up with a live socket: the late start reply opens nothing,
+    // does not resurrect the session, and a stale stop reply cannot tear down
+    // a newer session.
+    void liveDesktopClientCancelDuringStartInFlight() {
+        using zshell::net::LiveDesktopClient;
+        MockRemoteDesktopTransport api;
+        const QString startPath = QStringLiteral("/agents/b1/webrtc/start");
+        api.deferNextPost(startPath);
+
+        LiveDesktopClient client(&api, QStringLiteral("b1"));
+        QSignalSpy stoppedSpy(&client, &LiveDesktopClient::stopped);
+
+        client.start(QStringLiteral("720p"), 0, false, QStringLiteral("screen"),
+                     QStringLiteral("mic"), 0, QStringLiteral("standard"), 0);
+        QVERIFY(api.deferredPosts.contains(startPath));
+        QCOMPARE(api.deferredPosts[startPath].size(), 1);
+        QCOMPARE(client.status(), QStringLiteral("connecting"));
+
+        // Cancel before the start reply arrives. With no session id yet, stop
+        // completes locally: stopped fires exactly once immediately.
+        client.stop();
+        QCOMPARE(stoppedSpy.count(), 1);
+        QCOMPARE(client.status(), QStringLiteral("idle"));
+        QVERIFY(client.sessionId().isEmpty());
+        QVERIFY(!client.isActive());
+
+        // The late start reply must be ignored (stale generation): no
+        // session id, no socket, no status change.
+        QVERIFY(api.releaseDeferredPost(startPath));
+        QVERIFY(client.sessionId().isEmpty());
+        QVERIFY(!client.isActive());
+        QVERIFY(!client.isSocketOpen());
+        QCOMPARE(client.status(), QStringLiteral("idle"));
+        QCOMPARE(stoppedSpy.count(), 1);
+
+        // Touchdown: the HTTP start never ran after the cancel, so there is
+        // nothing to stop server-side yet.
+        bool sawStopPost = false;
+        for (const auto& req : api.requests) {
+            if (req.path == QLatin1String("/agents/b1/webrtc/stop")) {
+                sawStopPost = true;
+            }
+        }
+        QVERIFY(!sawStopPost);
+    }
+
+    // Two overlapping start() calls: the first one's late reply must not
+    // overwrite the second session.
+    void liveDesktopClientStaleStartReplyDoesNotReplaceNewerSession() {
+        using zshell::net::LiveDesktopClient;
+        MockRemoteDesktopTransport api;
+        const QString startPath = QStringLiteral("/agents/b1/webrtc/start");
+        api.deferNextPost(startPath); // first start deferred
+        api.queuedPosts[startPath].append(MockRemoteDesktopTransport::Reply{
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"session_id\":\"second-sess\",\"agent_id\":\"b1\"}}"),
+            200, {}});
+
+        LiveDesktopClient client(&api, QStringLiteral("b1"));
+        client.start(QStringLiteral("720p"), 0, false, QStringLiteral("screen"),
+                     QStringLiteral("mic"), 0, QStringLiteral("standard"), 0);
+        QCOMPARE(api.deferredPosts[startPath].size(), 1);
+        client.start(QStringLiteral("720p"), 0, false, QStringLiteral("screen"),
+                     QStringLiteral("mic"), 0, QStringLiteral("standard"), 0);
+        QCOMPARE(client.sessionId(), QStringLiteral("second-sess"));
+
+        // Releasing the first (stale) start reply must not clobber it.
+        QVERIFY(api.releaseDeferredPost(startPath));
+        QCOMPARE(client.sessionId(), QStringLiteral("second-sess"));
+        QVERIFY(client.isSocketOpen());
+    }
+
+    // An agent clipboard push must not overwrite an unsent operator draft;
+    // an explicit history load still replaces it.
+    void remoteDesktopWorkspaceAgentClipboardPreservesOperatorDraft() {
+        zshell::core::AppState state;
+        MockRemoteDesktopTransport api;
+        api.queuedPosts[QStringLiteral("/agents/b1/webrtc/start")].append(MockRemoteDesktopTransport::Reply{
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"session_id\":\"sess-draft\",\"agent_id\":\"b1\"}}"),
+            200, {}});
+        zshell::ui::RemoteDesktopWorkspace ws(makeTestBeacon(), &state, &api);
+        ws.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&ws));
+        auto* liveBtn = ws.findChild<QToolButton*>(QStringLiteral("screenLiveBtn"));
+        auto* edit = ws.findChild<QPlainTextEdit*>(QStringLiteral("screenClipboardEdit"));
+        QVERIFY(liveBtn && edit && ws.liveClient());
+        liveBtn->click();
+        QVERIFY(ws.liveClient()->isSocketOpen());
+
+        // First push fills the empty editor.
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QStringLiteral("first target value")},
+            {QStringLiteral("source"), QStringLiteral("agent")},
+            {QStringLiteral("truncated"), false},
+        });
+        QCOMPARE(edit->toPlainText(), QStringLiteral("first target value"));
+
+        // The operator starts typing a draft (not yet sent).
+        edit->setPlainText(QStringLiteral("my unsent draft"));
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QStringLiteral("second target value")},
+            {QStringLiteral("source"), QStringLiteral("agent")},
+            {QStringLiteral("truncated"), false},
+        });
+        // Draft survived; the last-known remote value is still tracked.
+        QCOMPARE(edit->toPlainText(), QStringLiteral("my unsent draft"));
+        QCOMPARE(ws.lastClipboardText(), QStringLiteral("second target value"));
+
+        // Explicit history load replaces it.
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("clipboard")},
+            {QStringLiteral("text"), QStringLiteral("from history")},
+            {QStringLiteral("source"), QStringLiteral("history")},
+            {QStringLiteral("truncated"), false},
+        });
+        QCOMPARE(edit->toPlainText(), QStringLiteral("from history"));
     }
 
     void remoteDesktopWorkspaceLiveClipboardSyncEndToEnd() {

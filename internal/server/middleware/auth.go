@@ -342,11 +342,6 @@ func SetCookieWithSameSite(c *gin.Context, name, value string, maxAge int, path 
 	})
 }
 
-func isWebSocketUpgrade(c *gin.Context) bool {
-	return strings.EqualFold(c.GetHeader("Upgrade"), "websocket") ||
-		strings.Contains(strings.ToLower(c.GetHeader("Connection")), "upgrade")
-}
-
 // IsSecureConnection returns true if the request arrived over TLS, either
 // directly or via a trusted reverse proxy that sets X-Forwarded-Proto: https.
 // The X-Forwarded-Proto header is only honored when the direct peer is a

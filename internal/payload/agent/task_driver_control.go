@@ -100,6 +100,10 @@ func driverDevicePathOK(device string) bool {
 	if name == "" || len(name) > driverNameMaxLen {
 		return false
 	}
+	lowerName := strings.ToLower(name)
+	if strings.HasPrefix(lowerName, "physicaldrive") || strings.HasPrefix(lowerName, "harddiskvolume") {
+		return false
+	}
 	for _, r := range name {
 		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
 			return false
@@ -128,6 +132,9 @@ func parseDriverIoctlCode(text string) (uint32, error) {
 // parseDriverUnloadCommand validates the service name for driver_unload. It
 // accepts the same characters as the byovd_load service name check.
 func parseDriverUnloadCommand(command string) (string, error) {
+	if strings.ContainsAny(command, "\x00\r\n") {
+		return "", fmt.Errorf("driver_unload: invalid service name")
+	}
 	name := strings.TrimSpace(command)
 	if name == "" {
 		return "", fmt.Errorf("driver_unload: service name is required (e.g. sovereigndrv)")

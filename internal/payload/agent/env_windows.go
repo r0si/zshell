@@ -599,35 +599,6 @@ func (ed *EnvironmentDetector) detectEDR() []string {
 	return found
 }
 
-func (ed *EnvironmentDetector) countRecentFiles() int {
-	dirs := []string{
-		os.Getenv("USERPROFILE") + "\\Documents",
-		os.Getenv("USERPROFILE") + "\\Desktop",
-		os.Getenv("USERPROFILE") + "\\Downloads",
-	}
-	threshold := time.Now().Add(-24 * time.Hour)
-	count := 0
-	for _, dir := range dirs {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			info, err := entry.Info()
-			if err != nil {
-				continue
-			}
-			if info.ModTime().After(threshold) {
-				count++
-			}
-		}
-	}
-	return count
-}
-
 // EnvSummary generates a compact JSON-like summary for beacon info
 func (ed *EnvironmentDetector) EnvSummary() map[string]string {
 	p := ed.Analyze()

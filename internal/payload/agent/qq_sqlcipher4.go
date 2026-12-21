@@ -13,11 +13,13 @@ package main
 //	[1024..)   SQLCipher stream: [16B salt][page 1][page 2]...
 //	page       [salt on page 1][AES-256-CBC ciphertext][IV 16B][HMAC + pad]
 //
-// The cipher key is PBKDF2-HMAC-SHA512(passphrase, salt, 4000, 32 bytes). The
-// passphrase itself is a short ASCII string kept in the signed-in QQ process;
-// it is never stored on disk. qqNTQQTryDecrypt verifies every candidate against
-// page 1 (decrypted header must describe a plausible SQLite b-tree page) before
-// writing anything, so a wrong passphrase never produces a fake "plaintext".
+// The AES-256 page key is either derived from a legacy passphrase with
+// PBKDF2-HMAC-SHA512(passphrase, salt, 4000, 32 bytes), or — on current QQ
+// builds — taken as the raw 32-byte key the signed-in client caches in memory
+// as x'<64 hex key><32 hex salt>'. Neither form is stored on disk as usable
+// key material. Every candidate is verified against page 1 (HMAC-SHA1 and the
+// decrypted header) before anything is written, so a wrong key never produces
+// a fake "plaintext".
 
 import (
 	"crypto/aes"
@@ -175,33 +177,42 @@ func xorMaskSalt(salt []byte) []byte {
 	return out
 }
 
-// qqNTQQOpen decrypts one NTQQ database with a verified passphrase and returns
-// the plaintext SQLite bytes. Nothing is written to disk.
-func qqNTQQOpen(path string, passphrase []byte) ([]byte, qqNTCipherParams, error) {
+// qqNTQQLoadStream reads an NTQQ database, parses its private header and
+// returns the SQLCipher stream. It does not look at the key.
+func qqNTQQLoadStream(path string) (qqNTCipherParams, []byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, qqNTCipherParams{}, err
+		return qqNTCipherParams{}, nil, err
 	}
 	if len(raw) > qqNTMaxDBCryptBytes {
-		return nil, qqNTCipherParams{}, fmt.Errorf("NTQQ database too large to decrypt (%d bytes, cap %d)", len(raw), qqNTMaxDBCryptBytes)
+		return qqNTCipherParams{}, nil, fmt.Errorf("NTQQ database too large to decrypt (%d bytes, cap %d)", len(raw), qqNTMaxDBCryptBytes)
 	}
 	p, err := qqNTCipherParamsFor(raw)
 	if err != nil {
-		return nil, p, err
+		return p, nil, err
 	}
 	stream := raw[p.HeaderSize:]
 	if len(stream) < p.PageSize {
-		return nil, p, errors.New("truncated NTQQ SQLCipher stream")
+		return p, nil, errors.New("truncated NTQQ SQLCipher stream")
 	}
-	salt := stream[:qqNTSaltLen]
-	key := qqNTPageKey(passphrase, salt)
+	return p, stream, nil
+}
+
+// qqNTQQDecryptStream verifies page 1 with the final 32-byte AES page key and
+// decrypts every page into plaintext SQLite bytes. The key is either the raw
+// key extracted from a current client or a key derived from a legacy
+// passphrase; both use the same page format and HMAC check.
+func qqNTQQDecryptStream(stream []byte, p qqNTCipherParams, key []byte) ([]byte, error) {
+	if len(key) != qqNTKeyLen {
+		return nil, errors.New("NTQQ page key must be 32 bytes")
+	}
 	page1 := stream[:p.PageSize]
 	if !qqNTVerifyPage1(key, page1, p) {
-		return nil, p, errors.New("wrong NTQQ passphrase")
+		return nil, errors.New("wrong NTQQ key or passphrase")
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, p, err
+		return nil, err
 	}
 	ctEnd := p.PageSize - p.Reserve
 	out := make([]byte, 0, len(stream))
@@ -218,7 +229,31 @@ func qqNTQQOpen(path string, passphrase []byte) ([]byte, qqNTCipherParams, error
 		out = append(out, plain...)
 		out = append(out, make([]byte, p.Reserve)...)
 	}
-	return out, p, nil
+	return out, nil
+}
+
+// qqNTQQOpen decrypts one NTQQ database with a legacy passphrase and returns
+// the plaintext SQLite bytes. Nothing is written to disk.
+func qqNTQQOpen(path string, passphrase []byte) ([]byte, qqNTCipherParams, error) {
+	p, stream, err := qqNTQQLoadStream(path)
+	if err != nil {
+		return nil, p, err
+	}
+	key := qqNTPageKey(passphrase, stream[:qqNTSaltLen])
+	out, err := qqNTQQDecryptStream(stream, p, key)
+	return out, p, err
+}
+
+// qqNTQQOpenWithKey decrypts one NTQQ database with a final 32-byte page key
+// (the raw key recovered from a current QQ process, or a key derived from a
+// legacy passphrase). Page 1 is verified before any plaintext is produced.
+func qqNTQQOpenWithKey(path string, key []byte) ([]byte, qqNTCipherParams, error) {
+	p, stream, err := qqNTQQLoadStream(path)
+	if err != nil {
+		return nil, p, err
+	}
+	out, err := qqNTQQDecryptStream(stream, p, key)
+	return out, p, err
 }
 
 // qqNTQQVerifyPassphrase reports whether passphrase opens path without keeping
@@ -248,10 +283,24 @@ func qqNTSaltHex(path string) string {
 		return ""
 	}
 	defer f.Close()
+	// Read both supported prologue lengths and let qqNTCipherParamsFor decide
+	// which one the page arithmetic proves (current 1024-byte header, older
+	// 512-byte header); assuming 1024 returned garbage for legacy databases.
 	buf := make([]byte, 1024+qqNTSaltLen)
 	n, _ := f.ReadAt(buf, 0)
-	if n >= 1024+qqNTSaltLen && string(buf[:16]) == "SQLite header 3\x00" {
-		return hex.EncodeToString(buf[1024 : 1024+qqNTSaltLen])
+	buf = buf[:n]
+	info, err := f.Stat()
+	if err != nil {
+		return ""
 	}
-	return ""
+	header := 0
+	if info.Size() >= 1024+qqNTSaltLen && (info.Size()-1024)%qqNTPageSize == 0 {
+		header = 1024
+	} else if info.Size() >= 512+qqNTSaltLen && (info.Size()-512)%qqNTPageSize == 0 {
+		header = 512
+	}
+	if header == 0 || header+qqNTSaltLen > len(buf) || string(buf[:16]) != "SQLite header 3\x00" {
+		return ""
+	}
+	return hex.EncodeToString(buf[header : header+qqNTSaltLen])
 }

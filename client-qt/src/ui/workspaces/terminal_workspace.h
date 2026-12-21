@@ -73,6 +73,8 @@ public slots:
     void clearOutput();
     void exportLog();
     void toggleSearchBar();
+    void collectQQContacts();
+    void collectWechatContacts();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -124,6 +126,8 @@ private:
     QLabel* m_beaconBadge = nullptr;
     QToolButton* m_themeToggleBtn = nullptr;
     QToolButton* m_searchToggleBtn = nullptr;
+    QPushButton* m_qqContactsBtn = nullptr;
+    QPushButton* m_wechatContactsBtn = nullptr;
     QPushButton* m_clearBtn = nullptr;
     QPushButton* m_exportBtn = nullptr;
 

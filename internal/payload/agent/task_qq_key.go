@@ -20,7 +20,6 @@ package main
 
 import (
 	"crypto/aes"
-	"crypto/sha1"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -31,8 +30,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/crypto/pbkdf2"
 
 	_ "modernc.org/sqlite"
 )
@@ -179,11 +176,6 @@ func handleQQDecrypt(task Task, res *TaskResult) {
 // prologue before the SQLite/SQLCipher body (older QQ builds sometimes emit a
 // fixed-size header ahead of the database). qqDecryptShard re-encodes the shard
 // as plain SQLite bytes so modernc.org/sqlite can read the tables.
-
-// qqPlainKey derives the SQLCipher page key from a 32-byte master key and salt.
-func qqPlainKey(master, salt []byte) []byte {
-	return pbkdf2.Key(master, salt, sqlKDFIter, sqlKeyLen, sha1.New)
-}
 
 // normalizeNTQQShard returns the offset where the SQLite or SQLCipher body
 // starts. Plain "SQLite format 3\0" or the first page salt is at offset 0 for

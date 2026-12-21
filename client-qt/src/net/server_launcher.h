@@ -22,6 +22,8 @@ public:
     ~ServerLauncher() override;
 
     static QString defaultDataDir();
+    static QString portableDataDir();
+    static bool testWritableDir(const QString& dataDir, QString* errorOut = nullptr);
     static QString defaultServerExePath();
     static QUrl parseConsoleListenLine(const QString& line);
 

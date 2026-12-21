@@ -1,6 +1,8 @@
 #include "ui/theme/svg_icon_provider.h"
 
 #include <QByteArray>
+#include <QCache>
+#include <QCoreApplication>
 #include <QFile>
 #include <QPainter>
 #include <QPixmap>
@@ -11,17 +13,55 @@ static void ensureIconResources() {
 }
 
 namespace zshell::theme {
+namespace {
 
+constexpr int kMaxCachedIcons = 512;
+
+QCache<QString, QIcon>* svgIconCache = nullptr;
+
+void releaseSvgIconCache() {
+    delete svgIconCache;
+    svgIconCache = nullptr;
+}
+
+QString cacheKeyFor(const QString& canonicalName, const QColor& color, int sizePx) {
+    const QString tint = color.isValid() ? color.name(QColor::HexArgb) : QStringLiteral("untinted");
+    return QStringLiteral("%1|%2|%3").arg(canonicalName, tint).arg(sizePx);
+}
+
+}  // namespace
+
+// svgIcon is called from item-model data() paths (for example the file tree
+// decoration role), so a repaint must not re-read the .qrc file and re-parse
+// the SVG every time. Rendered icons are immutable and implicitly shared, so
+// caching QIcon values keyed by canonical name, ARGB tint and pixel size is
+// safe and makes repeated lookups constant-time. Must be used from the GUI
+// thread, like every other QIcon/QPixmap producer.
 QIcon svgIcon(const QString& name, const QColor& color, int sizePx) {
-    ensureIconResources();
-
     if (name.isEmpty() || sizePx <= 0) {
         return {};
     }
 
-    const QString resourcePath = name.endsWith(QStringLiteral(".svg"))
-        ? QStringLiteral(":/icons/%1").arg(name)
-        : QStringLiteral(":/icons/%1.svg").arg(name);
+    QString canonicalName = name.trimmed();
+    if (!canonicalName.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive)) {
+        canonicalName += QStringLiteral(".svg");
+    }
+
+    if (!svgIconCache) {
+        svgIconCache = new QCache<QString, QIcon>(kMaxCachedIcons);
+        // QIcon owns pixmaps, which must not outlive QGuiApplication. Release
+        // the cache when the application posts its cleanup routines instead of
+        // relying on a static destructor that runs after main() returns.
+        qAddPostRoutine(&releaseSvgIconCache);
+    }
+    const QString cacheKey = cacheKeyFor(canonicalName, color, sizePx);
+    if (const QIcon* cached = svgIconCache->object(cacheKey)) {
+        return *cached;
+    }
+
+    ensureIconResources();
+
+    const QString resourcePath = QStringLiteral(":/icons/%1").arg(canonicalName);
 
     QFile file(resourcePath);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -61,6 +101,7 @@ QIcon svgIcon(const QString& name, const QColor& color, int sizePx) {
         icon.addPixmap(pm);
     }
 
+    svgIconCache->insert(cacheKey, new QIcon(icon));
     return icon;
 }
 

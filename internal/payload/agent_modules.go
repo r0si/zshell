@@ -242,6 +242,7 @@ var agentModuleCatalog = []AgentModule{
 			"edr_blind", "edr_kill", "byovd_load", "ppl_check",
 			"ghost_mode_status", "ghost_mode_exit", "sandbox_detect", "sandbox_detect_advanced", "sandbox_noise",
 			"defender_exclude_list", "defender_exclude_add", "defender_exclude_remove",
+			"driver_ioctl", "driver_unload",
 		},
 		RegistryFiles: []string{"task_registry_evasion.go"},
 		ExclusiveFiles: []string{

@@ -44,6 +44,7 @@ struct Task {
     QString output;
     QString createdAt;
     QString updatedAt;
+    QString createdBy;   // operator username that queued the task (approval audit)
 
     static Task fromJson(const QJsonObject& obj);
     QJsonObject toJson() const;

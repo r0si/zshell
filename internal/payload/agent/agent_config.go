@@ -554,6 +554,13 @@ func applyServerNetworkConfig(b64 string) {
 		b.Jitter = strconv.Itoa(nc.Jitter)
 	}
 	b.apply()
+	if nc.MalleableSnapshot {
+		// Network config is a snapshot, not a patch: whatever the server left
+		// empty was switched off (profile cleared/disabled) and must clear the
+		// runtime value too, instead of keeping the compile-time or previous
+		// session's malleable shaping.
+		applyMalleableNetworkSnapshot(nc)
+	}
 	if len(mergedURLs) > 0 {
 		C2URL = strings.Join(mergedURLs, ",")
 	}
@@ -567,6 +574,25 @@ func applyServerNetworkConfig(b64 string) {
 	} else {
 		logDebug("[config] applied network config over wire")
 	}
+}
+
+// applyMalleableNetworkSnapshot applies the malleable half of a server network
+// config as a complete snapshot (empty = clear). Kept separate from
+// agentConfigBlob.apply, where an empty string means "field not present in the
+// build blob, keep the compiled default".
+func applyMalleableNetworkSnapshot(nc *protocol.NetworkConfig) {
+	MalleablePrepend = nc.MalleablePrepend
+	MalleableAppend = nc.MalleableAppend
+	MalleableRespDecode = nc.MalleableRespDecode
+	reparseMalleableTransforms()
+	MalleableRequestPrepend = nc.RequestPrepend
+	MalleableRequestAppend = nc.RequestAppend
+	MalleableRequestHeaders = nc.RequestHeaders
+	RequestHeaderPoolStr = nc.RequestHeaderPool
+	BeaconURIsStr = nc.BeaconURIs
+	MalleablePlacementStr = nc.MalleablePlacement
+	UserAgentsStr = nc.UserAgents
+	ParameterNamesStr = nc.ParameterNames
 }
 
 // loadPersistedNetworkConfig re-applies a previously delivered network config

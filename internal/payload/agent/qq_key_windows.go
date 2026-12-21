@@ -31,7 +31,7 @@ var (
 
 const (
 	qkProcessQueryInformation = 0x0400
-	qkProcessVmRead           = 0x0010
+	qkProcessVMRead           = 0x0010
 	qkMemCommit               = 0x1000
 	qkPageNoAccess            = 0x01
 	qkPageGuard               = 0x100
@@ -93,7 +93,7 @@ func qqKeyExtractPlatform(pid int, name string) (qqKeyReport, error) {
 		}
 	}
 
-	h, _, openErr := qkOpenProcess.Call(qkProcessVmRead|qkProcessQueryInformation, 0, uintptr(pid))
+	h, _, openErr := qkOpenProcess.Call(qkProcessVMRead|qkProcessQueryInformation, 0, uintptr(pid))
 	if h == 0 {
 		return rep, fmt.Errorf("qq_key_extract: OpenProcess(%d) failed: %v (need the same or higher integrity level)", pid, openErr)
 	}

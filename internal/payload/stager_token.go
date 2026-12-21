@@ -280,7 +280,6 @@ func main() {
 		os.Exit(1)
 	}
 	cmd := exec.Command(tmpPath)
-	winproc.HideConsole(cmd)
 	if err := cmd.Start(); err != nil {
 		os.Remove(tmpPath)
 		os.Exit(1)

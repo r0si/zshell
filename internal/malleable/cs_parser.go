@@ -377,8 +377,11 @@ type csBuilder struct {
 	extParameterNames []string
 	extPlacements     []PlacementV2
 	extContentJitter  int
+	extContentSet     bool
 	extJitterURI      bool
+	extJitterURISet   bool
 	extJitterParam    bool
+	extJitterParamSet bool
 	extParameter      string
 	extWorkStart      string
 	extWorkEnd        string
@@ -698,11 +701,18 @@ func (b *csBuilder) sovereignBlock(st *csStatement) {
 				b.warnStmt(child, "cs.bad_extension", "content_length_jitter must be an integer")
 				break
 			}
+			if n < 0 {
+				b.warnStmt(child, "cs.bad_extension", "content_length_jitter must not be negative")
+				break
+			}
 			b.extContentJitter = n
+			b.extContentSet = true
 		case "jitter_uri":
 			b.extJitterURI = parseCSBool(first)
+			b.extJitterURISet = true
 		case "jitter_parameter":
 			b.extJitterParam = parseCSBool(first)
+			b.extJitterParamSet = true
 		case "parameter":
 			b.extParameter = first
 		case "work_start":
@@ -917,14 +927,14 @@ func (b *csBuilder) finish() {
 	if len(b.extPlacements) > 0 {
 		b.v2.Placements = b.extPlacements
 	}
-	if b.extContentJitter != 0 {
+	if b.extContentSet {
 		b.v2.ContentLengthJitter = b.extContentJitter
 	}
-	if b.extJitterURI {
-		b.v2.JitterURI = true
+	if b.extJitterURISet {
+		b.v2.JitterURI = b.extJitterURI
 	}
-	if b.extJitterParam {
-		b.v2.JitterParameter = true
+	if b.extJitterParamSet {
+		b.v2.JitterParameter = b.extJitterParam
 	}
 	if b.extParameter != "" {
 		b.v2.Parameter = b.extParameter

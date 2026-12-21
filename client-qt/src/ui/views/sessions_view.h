@@ -52,6 +52,8 @@ public:
 
 public slots:
     void refreshBeacons();
+    void collectQQContacts();
+    void collectWechatContacts();
     void showActionNotice(const QString& message);
     void showActionError(const QString& message);
     void clearActionNotice();
@@ -71,6 +73,9 @@ private:
     void showNoteDialog(const QList<core::Beacon>& targets);
     void showBatchTaskDialog(const QList<core::Beacon>& targets);
     void showTerminateDialog(const QList<core::Beacon>& targets);
+    void showDeleteAgentDialog(const QList<core::Beacon>& targets);
+    void refreshAgentTasks();
+    void rebuildPendingTasksPanel();
     const core::Beacon* beaconForProxyIndex(const QModelIndex& proxyIndex) const;
     void updateSummaryCount();
     void showErrorBanner(const QString& message);
@@ -88,6 +93,8 @@ private:
     QLineEdit* m_searchEdit = nullptr;
     QButtonGroup* m_statusChipGroup = nullptr;
     QPushButton* m_refreshBtn = nullptr;
+    QPushButton* m_qqContactsBtn = nullptr;
+    QPushButton* m_wechatContactsBtn = nullptr;
     QLabel* m_countLabel = nullptr;
 
     QFrame* m_errorBanner = nullptr;
@@ -97,6 +104,16 @@ private:
     QLabel* m_actionNoticeLabel = nullptr;
     QTimer* m_actionNoticeTimer = nullptr;
     InteractionMenuActions m_interactionActions;
+
+    // Tasks awaiting a second operator's approval (pending_approval) are never
+    // claimed by the beacon. The headless server creates them for dangerous
+    // task types (kill, uninstall, ...); the console surfaces them here with
+    // explicit approve / reject controls so they cannot sit until expiry.
+    QFrame* m_pendingTasksPanel = nullptr;
+    QLabel* m_pendingTasksLabel = nullptr;
+    QWidget* m_pendingTasksHost = nullptr;
+    QList<core::Task> m_pendingTasks;
+    bool m_tasksRefreshInFlight = false;
 
     QStackedWidget* m_stack = nullptr;
     QTableView* m_tableView = nullptr;

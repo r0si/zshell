@@ -175,12 +175,7 @@ func (s *Server) evaluatePreflight(agent db.Implant, taskType, command, shell, p
 
 	// 8. Approval requirements (informational: not a block, but it changes the
 	// task's initial status and may require a second operator).
-	requireApproval := false
-	if s.cfg != nil {
-		s.configMu.RLock()
-		requireApproval = s.cfg.Security.RequireApproval
-		s.configMu.RUnlock()
-	}
+	requireApproval := s.approvalGateEnabled()
 	needsApproval := requireApproval && hasInfo && info.RequiresApproval
 	if needsApproval {
 		res.RequiresApproval = true
@@ -188,7 +183,9 @@ func (s *Server) evaluatePreflight(agent db.Implant, taskType, command, shell, p
 			Rule: "two_man_rule", Message: "task would wait in pending_approval for a second operator"})
 	} else {
 		msg := "no second operator required"
-		if hasInfo && info.RequiresApproval && !requireApproval {
+		if s.noAccountAuth {
+			msg = "local single-operator mode: no second operator is available, so the approval gate is off"
+		} else if hasInfo && info.RequiresApproval && !requireApproval {
 			msg = "this task type normally requires two-man approval, but security.require_approval is disabled"
 		}
 		add(preflightCheck{Name: "approval", OK: true, Outcome: "pass", Message: msg})

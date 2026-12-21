@@ -23,7 +23,6 @@ package main
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,7 +93,7 @@ func hostModuleIDOK(id string) bool {
 }
 
 func isHostModuleIDChar(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_'
 }
 
 func validHostModuleID(id string) bool {
@@ -471,15 +470,4 @@ func handleModuleUnload(task Task, res *TaskResult) {
 		return
 	}
 	res.Output = out
-}
-
-// encodeHexPreview returns a bounded hex preview of binary call-output bytes.
-func encodeHexPreview(b []byte) string {
-	if len(b) == 0 {
-		return ""
-	}
-	if len(b) > 32 {
-		b = b[:32]
-	}
-	return hex.EncodeToString(b)
 }

@@ -479,30 +479,6 @@ func (s *Server) deliverLocalFanout(message []byte, reliable bool, allow func(ws
 	}
 }
 
-// deliverLocalTenantWhere is the local half of a relayed tenant frame: it
-// applies the same tenant resolution and per-subscriber filter as
-// broadcastToTenantWhere without publishing the frame back to the relay.
-func (s *Server) deliverLocalTenantWhere(message []byte, agentID string, reliable bool, allow func(wsSubscriber) bool) {
-	var agent db.Implant
-	if err := s.db.Select("tenant_id").Where("id = ?", agentID).First(&agent).Error; err != nil {
-		s.deliverLocalFanout(message, reliable, func(sub wsSubscriber) bool {
-			return sub.TenantID == 0 && (allow == nil || allow(sub))
-		})
-		return
-	}
-	if agent.TenantID == 0 {
-		s.deliverLocalFanout(message, reliable, allow)
-		return
-	}
-	tid := agent.TenantID
-	s.deliverLocalFanout(message, reliable, func(sub wsSubscriber) bool {
-		if sub.TenantID != 0 && sub.TenantID != tid {
-			return false
-		}
-		return allow == nil || allow(sub)
-	})
-}
-
 // deliverToLegacyClient non-blockingly queues one frame for a /ws client.
 func (s *Server) deliverToLegacyClient(client *wsClientConn, message []byte, reliable bool) {
 	defer func() {

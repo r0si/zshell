@@ -198,17 +198,3 @@ func buildEngagementFailures(tasks []db.Task, hostnames map[string]string) engag
 			"agents_affected counts distinct hosts",
 	}
 }
-
-// hostnamesForTasks builds the id->hostname map the failure shapes need.
-//
-// Taken from the preloaded Agent relation rather than a second query: the bundle already loads it for tasks.csv, and a second
-// lookup could see a different fleet than the rows being described.
-func hostnamesForTasks(tasks []db.Task) map[string]string {
-	hostnames := make(map[string]string, len(tasks))
-	for _, task := range tasks {
-		if task.Agent.Hostname != "" { // db.Task.Agent is a value, not a pointer: an unloaded one is simply empty
-			hostnames[task.AgentID] = task.Agent.Hostname
-		}
-	}
-	return hostnames
-}

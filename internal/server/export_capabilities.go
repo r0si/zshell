@@ -146,23 +146,6 @@ func (s *Server) handleExportCapabilities(c *gin.Context) {
 				"notes":        []string{"a shell where go works proves nothing about the service account, which is why this runs in-process"},
 			},
 			{
-				"path":         "/api/playbooks/runs",
-				"method":       "GET",
-				"answers":      "where each structured playbook stopped, and - with attention=1 - which are waiting for a person",
-				"side_effects": false,
-				"notes": []string{
-					"blocked_steps distinguishes an approval (a person must act) from a dependency (the run unblocks itself)",
-					"nothing here dispatches a task; a transition only records that a step changed",
-				},
-			},
-			{
-				"path":         "/api/playbooks/runs/:id/history",
-				"method":       "GET",
-				"answers":      "who advanced one run, and when",
-				"side_effects": false,
-				"notes":        []string{"read from the audit log, with entry_hash so the rows match /audit/export"},
-			},
-			{
 				"path":         "/api/stats/builds/failures",
 				"method":       "GET",
 				"answers":      "why builds failed, grouped by cause - an environment problem or a code problem",

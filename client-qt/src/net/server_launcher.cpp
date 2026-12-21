@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QNetworkAccessManager>
@@ -68,6 +69,42 @@ QString ServerLauncher::defaultDataDir() {
     return QDir::cleanPath(QDir::home().filePath(QStringLiteral(".zshell/Zshell")));
 }
 
+QString ServerLauncher::portableDataDir() {
+    return QDir::cleanPath(QCoreApplication::applicationDirPath());
+}
+
+bool ServerLauncher::testWritableDir(const QString& dataDir, QString* errorOut) {
+    const QString effectiveDir =
+        dataDir.trimmed().isEmpty() ? defaultDataDir() : QDir::cleanPath(dataDir.trimmed());
+    const QString logsDir = QDir(effectiveDir).filePath(QStringLiteral("data/logs"));
+    if (!QDir(logsDir).exists() && !QDir().mkpath(logsDir)) {
+        if (errorOut) {
+            *errorOut = tr("无法创建目录: %1").arg(QDir::toNativeSeparators(logsDir));
+        }
+        return false;
+    }
+
+    const QString probePath = QDir(logsDir).filePath(QStringLiteral(".write_test"));
+    QFile probe(probePath);
+    if (!probe.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (errorOut) {
+            *errorOut = tr("目录不可写: %1 (%2)")
+                            .arg(QDir::toNativeSeparators(logsDir), probe.errorString());
+        }
+        return false;
+    }
+    const qint64 written = probe.write("ok");
+    probe.close();
+    QFile::remove(probePath);
+    if (written != 2) {
+        if (errorOut) {
+            *errorOut = tr("写入测试失败: %1").arg(QDir::toNativeSeparators(logsDir));
+        }
+        return false;
+    }
+    return true;
+}
+
 QString ServerLauncher::defaultServerExePath() {
 #ifdef Q_OS_WIN
     const QString exeName = QStringLiteral("zshell-server.exe");
@@ -129,9 +166,10 @@ void ServerLauncher::startLocalServer(const QString& serverExePath, const QStrin
     const QString effectiveDataDir =
         dataDir.trimmed().isEmpty() ? defaultDataDir() : QDir::cleanPath(dataDir.trimmed());
     const QString innerDataDir = QDir(effectiveDataDir).filePath(QStringLiteral("data"));
-    if (!QDir(innerDataDir).exists() && !QDir().mkpath(innerDataDir)) {
-        emit failed(tr("无法创建数据目录: %1（请检查权限或安全软件拦截，也可更换数据目录）")
-                        .arg(innerDataDir));
+    QString writeErr;
+    if (!testWritableDir(effectiveDataDir, &writeErr)) {
+        emit failed(tr("%1（可能被权限或安全软件拦截，建议点击「便携目录」或「浏览...」更换目录）")
+                        .arg(writeErr));
         return;
     }
 

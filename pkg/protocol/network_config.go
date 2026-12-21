@@ -66,6 +66,13 @@ type NetworkConfig struct {
 	RequestHeaderPool string `json:"request_header_pool,omitempty"`
 	// v2 placements JSON [{target,chain}] cover copies; empty = body only.
 	MalleablePlacement string `json:"malleable_placement"`
+	// MalleableSnapshot marks the malleable fields above as a complete
+	// server-side snapshot: empty values mean "cleared/disabled" (the operator
+	// switched the profile off), not "unset, keep the compiled default". The
+	// build-time blob omits it, and older servers never set it, so an agent
+	// reading an older message keeps the conservative non-empty merge. Adding
+	// the field is wire-compatible: older agents ignore unknown fields.
+	MalleableSnapshot bool `json:"malleable_snapshot,omitempty"`
 }
 
 // DeriveNetworkConfigKey derives the AES-256-GCM key used to encrypt/decrypt

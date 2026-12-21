@@ -69,9 +69,7 @@ void ListenerDialog::setupUi() {
 
     m_errorLabel = new QLabel(this);
     m_errorLabel->setObjectName(QStringLiteral("listenerErrorLabel"));
-    m_errorLabel->setStyleSheet(QStringLiteral(
-        "background-color: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; "
-        "border-radius: 8px; padding: 8px 10px;"));
+    m_errorLabel->setProperty("role", QStringLiteral("alertBanner"));
     m_errorLabel->setWordWrap(true);
     m_errorLabel->hide();
     root->addWidget(m_errorLabel);

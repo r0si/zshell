@@ -20,8 +20,10 @@
 #include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
@@ -32,6 +34,7 @@
 #include <QTableView>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace zshell::ui {
@@ -69,6 +72,9 @@ SessionsView::SessionsView(core::AppState* state,
         m_model->setBeacons(m_state->beacons());
     }
     updateSummaryCount();
+    // Surface tasks that were already waiting for approval when the page
+    // opens, instead of waiting for the first manual refresh.
+    QTimer::singleShot(0, this, &SessionsView::refreshAgentTasks);
 }
 
 void SessionsView::setupUi() {
@@ -184,6 +190,24 @@ void SessionsView::setupUi() {
     connect(m_refreshBtn, &QPushButton::clicked, this, &SessionsView::refreshBeacons);
     toolbarLayout->addWidget(m_refreshBtn);
 
+    m_qqContactsBtn = new QPushButton(tr("获取 QQ 联系人"), toolbarFrame);
+    m_qqContactsBtn->setObjectName(QStringLiteral("sessionsQQContactsBtn"));
+    m_qqContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
+    m_qqContactsBtn->setIconSize(QSize(14, 14));
+    m_qqContactsBtn->setFixedHeight(28);
+    m_qqContactsBtn->setToolTip(tr("对选中的会话下发 qq_contacts 任务，读取目标本机已登录 QQ 的好友与群列表"));
+    connect(m_qqContactsBtn, &QPushButton::clicked, this, &SessionsView::collectQQContacts);
+    toolbarLayout->addWidget(m_qqContactsBtn);
+
+    m_wechatContactsBtn = new QPushButton(tr("获取微信联系人"), toolbarFrame);
+    m_wechatContactsBtn->setObjectName(QStringLiteral("sessionsWechatContactsBtn"));
+    m_wechatContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
+    m_wechatContactsBtn->setIconSize(QSize(14, 14));
+    m_wechatContactsBtn->setFixedHeight(28);
+    m_wechatContactsBtn->setToolTip(tr("对选中的会话下发 wechat_history 任务（filter=contacts），读取目标本机微信联系人"));
+    connect(m_wechatContactsBtn, &QPushButton::clicked, this, &SessionsView::collectWechatContacts);
+    toolbarLayout->addWidget(m_wechatContactsBtn);
+
     rootLayout->addWidget(toolbarFrame);
 
     // Inline error banner (hidden unless a request fails)
@@ -223,6 +247,25 @@ void SessionsView::setupUi() {
     connect(m_actionNoticeTimer, &QTimer::timeout, this, &SessionsView::clearActionNotice);
     m_actionNoticeBanner->hide();
     rootLayout->addWidget(m_actionNoticeBanner);
+
+    // Pending-approval tasks panel (hidden while nothing awaits approval).
+    m_pendingTasksPanel = new QFrame(this);
+    m_pendingTasksPanel->setObjectName(QStringLiteral("sessionsPendingTasksPanel"));
+    m_pendingTasksPanel->setProperty("panel", QStringLiteral("surface"));
+    auto* pendingLayout = new QVBoxLayout(m_pendingTasksPanel);
+    pendingLayout->setContentsMargins(12, 8, 12, 8);
+    pendingLayout->setSpacing(6);
+    m_pendingTasksLabel = new QLabel(tr("待审批任务"), m_pendingTasksPanel);
+    m_pendingTasksLabel->setObjectName(QStringLiteral("sessionsPendingTasksLabel"));
+    pendingLayout->addWidget(m_pendingTasksLabel);
+    m_pendingTasksHost = new QWidget(m_pendingTasksPanel);
+    m_pendingTasksHost->setObjectName(QStringLiteral("sessionsPendingTasksHost"));
+    auto* pendingHostLayout = new QVBoxLayout(m_pendingTasksHost);
+    pendingHostLayout->setContentsMargins(0, 0, 0, 0);
+    pendingHostLayout->setSpacing(4);
+    pendingLayout->addWidget(m_pendingTasksHost);
+    m_pendingTasksPanel->hide();
+    rootLayout->addWidget(m_pendingTasksPanel);
 
     // Stacked main area (0: Table, 1: Topology)
     m_stack = new QStackedWidget(this);
@@ -292,6 +335,11 @@ void SessionsView::setupUi() {
             this, &SessionsView::onSelectionChanged);
     connect(m_tableView, &QTableView::customContextMenuRequested,
             this, &SessionsView::onTableContextMenuRequested);
+    if (m_state) {
+        connect(m_state, &core::AppState::taskUpdated, this, [this](const core::Task&) {
+            refreshAgentTasks();
+        });
+    }
 }
 
 void SessionsView::wireState() {
@@ -384,7 +432,208 @@ void SessionsView::refreshBeacons() {
         if (guard->m_state) {
             guard->m_state->setBeacons(core::parseBeaconsResponse(body));
         }
+        guard->refreshAgentTasks();
     });
+}
+
+void SessionsView::collectQQContacts() {
+    if (!m_api) {
+        return;
+    }
+    const QList<core::Beacon> targets = selectedBeacons();
+    if (targets.isEmpty()) {
+        showErrorBanner(tr("请先选择至少一台会话，再获取 QQ 联系人。"));
+        return;
+    }
+    clearErrorBanner();
+    QPointer<SessionsView> guard(this);
+    for (const core::Beacon& b : targets) {
+        const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
+        m_api->postJson(
+            QStringLiteral("/agents/%1/qq_contacts").arg(encodedId),
+            QJsonObject{{QStringLiteral("filter"), QStringLiteral("contacts")}},
+            [guard, host](const QByteArray& body, int status, const QString& err) {
+                if (!guard) {
+                    return;
+                }
+                if (!err.isEmpty() || status < 200 || status >= 300) {
+                    const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
+                    guard->showErrorBanner(tr("获取 %1 的 QQ 联系人失败: %2").arg(host, reason));
+                    return;
+                }
+                QJsonObject root = QJsonDocument::fromJson(body).object();
+                QJsonObject data = root.value(QStringLiteral("data")).toObject();
+                if (data.isEmpty()) {
+                    data = root;
+                }
+                const QString taskId = data.value(QStringLiteral("task_id")).toVariant().toString();
+                const QString taskStatus = data.value(QStringLiteral("status")).toString();
+                if (taskStatus == QLatin1String("pending_approval")) {
+                    guard->showActionNotice(
+                        tr("获取 %1 的 QQ 联系人已提交审批（任务 #%2）。").arg(host, taskId));
+                } else {
+                    guard->showActionNotice(
+                        tr("已下发获取 %1 的 QQ 联系人（任务 #%2），结果可在交互终端查看。")
+                            .arg(host, taskId));
+                }
+                guard->refreshAgentTasks();
+            });
+    }
+}
+
+void SessionsView::collectWechatContacts() {
+    if (!m_api) {
+        return;
+    }
+    const QList<core::Beacon> targets = selectedBeacons();
+    if (targets.isEmpty()) {
+        showErrorBanner(tr("请先选择至少一台会话，再获取微信联系人。"));
+        return;
+    }
+    clearErrorBanner();
+    QPointer<SessionsView> guard(this);
+    for (const core::Beacon& b : targets) {
+        const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
+        m_api->postJson(
+            QStringLiteral("/agents/%1/wechat_history").arg(encodedId),
+            QJsonObject{{QStringLiteral("filter"), QStringLiteral("contacts")}},
+            [guard, host](const QByteArray& body, int status, const QString& err) {
+                if (!guard) {
+                    return;
+                }
+                if (!err.isEmpty() || status < 200 || status >= 300) {
+                    const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
+                    guard->showErrorBanner(tr("获取 %1 的微信联系人失败: %2").arg(host, reason));
+                    return;
+                }
+                QJsonObject root = QJsonDocument::fromJson(body).object();
+                QJsonObject data = root.value(QStringLiteral("data")).toObject();
+                if (data.isEmpty()) {
+                    data = root;
+                }
+                const QString taskId = data.value(QStringLiteral("task_id")).toVariant().toString();
+                const QString taskStatus = data.value(QStringLiteral("status")).toString();
+                if (taskStatus == QLatin1String("pending_approval")) {
+                    guard->showActionNotice(
+                        tr("获取 %1 的微信联系人已提交审批（任务 #%2）。").arg(host, taskId));
+                } else {
+                    guard->showActionNotice(
+                        tr("已下发获取 %1 的微信联系人（任务 #%2），结果可在交互终端查看。")
+                            .arg(host, taskId));
+                }
+                guard->refreshAgentTasks();
+            });
+    }
+}
+
+// refreshAgentTasks polls the task list for tasks waiting in pending_approval.
+// Read-only; failures are silent because the panel is an aid, not a hard
+// dependency of the sessions page.
+void SessionsView::refreshAgentTasks() {
+    if (!m_api || m_tasksRefreshInFlight) {
+        return;
+    }
+    m_tasksRefreshInFlight = true;
+    QPointer<SessionsView> guard(this);
+    m_api->get(QStringLiteral("/tasks?status=pending_approval&page_size=50"),
+               [guard](const QByteArray& body, int status, const QString&) {
+                   if (!guard) {
+                       return;
+                   }
+                   guard->m_tasksRefreshInFlight = false;
+                   if (status < 200 || status >= 300) {
+                       return;
+                   }
+                   QList<core::Task> pending;
+                   const QJsonObject root = QJsonDocument::fromJson(body).object();
+                   const QJsonArray rows = root.value(QStringLiteral("tasks")).toArray();
+                   for (const QJsonValue& v : rows) {
+                       const QJsonObject obj = v.toObject();
+                       if (obj.value(QStringLiteral("status")).toString() != QStringLiteral("pending_approval")) {
+                           continue;
+                       }
+                       pending.append(core::Task::fromJson(obj));
+                   }
+                   guard->m_pendingTasks = pending;
+                   guard->rebuildPendingTasksPanel();
+               });
+}
+
+void SessionsView::rebuildPendingTasksPanel() {
+    if (!m_pendingTasksPanel || !m_pendingTasksHost) {
+        return;
+    }
+    QLayout* pendingHostLayout = m_pendingTasksHost->layout();
+    while (QLayoutItem* item = pendingHostLayout->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->deleteLater();
+        }
+        delete item;
+    }
+    if (m_pendingTasks.isEmpty()) {
+        m_pendingTasksPanel->hide();
+        return;
+    }
+    m_pendingTasksLabel->setText(tr("待审批任务（%1）— 需另一名操作员批准").arg(m_pendingTasks.size()));
+    for (const core::Task& task : m_pendingTasks) {
+        auto* row = new QWidget(m_pendingTasksHost);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(8);
+        auto* desc = new QLabel(
+            tr("#%1 · %2 · %3 · 创建人: %4")
+                .arg(task.id,
+                     task.type.isEmpty() ? QStringLiteral("-") : task.type,
+                     task.command.isEmpty() ? QStringLiteral("-") : task.command,
+                     task.createdBy.isEmpty() ? QStringLiteral("-") : task.createdBy),
+            row);
+        desc->setProperty("role", QStringLiteral("muted"));
+        desc->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        desc->setToolTip(task.command);
+        rowLayout->addWidget(desc, 1);
+        auto* approveBtn = new QPushButton(tr("批准"), row);
+        approveBtn->setObjectName(QStringLiteral("pendingApprove_%1").arg(task.id));
+        connect(approveBtn, &QPushButton::clicked, this, [this, task]() {
+            clearErrorBanner();
+            const QString tid = task.id;
+            QPointer<SessionsView> guard(this);
+            m_api->postJson(QStringLiteral("/tasks/%1/approve").arg(tid), QJsonObject{},
+                            [guard, tid](const QByteArray&, int status, const QString& err) {
+                                if (!guard) {
+                                    return;
+                                }
+                                if (!err.isEmpty() || status < 200 || status >= 300) {
+                                    const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
+                                    guard->showErrorBanner(tr("批准任务 #%1 失败: %2").arg(tid, reason));
+                                }
+                                guard->refreshAgentTasks();
+                            });
+        });
+        rowLayout->addWidget(approveBtn);
+        auto* rejectBtn = new QPushButton(tr("拒绝"), row);
+        rejectBtn->setObjectName(QStringLiteral("pendingReject_%1").arg(task.id));
+        connect(rejectBtn, &QPushButton::clicked, this, [this, task]() {
+            clearErrorBanner();
+            const QString tid = task.id;
+            QPointer<SessionsView> guard(this);
+            m_api->postJson(QStringLiteral("/tasks/%1/reject").arg(tid), QJsonObject{},
+                            [guard, tid](const QByteArray&, int status, const QString& err) {
+                                if (!guard) {
+                                    return;
+                                }
+                                if (!err.isEmpty() || status < 200 || status >= 300) {
+                                    const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
+                                    guard->showErrorBanner(tr("拒绝任务 #%1 失败: %2").arg(tid, reason));
+                                }
+                                guard->refreshAgentTasks();
+                            });
+        });
+        rowLayout->addWidget(rejectBtn);
+        pendingHostLayout->addWidget(row);
+    }
+    m_pendingTasksPanel->show();
 }
 
 void SessionsView::onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected) {
@@ -448,6 +697,7 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
 
     menu.addSeparator();
     QAction* terminateAct = menu.addAction(tr("卸载 / 终止"));
+    QAction* deleteAct = menu.addAction(tr("从控制台移除（删除记录）"));
 
     QAction* chosen = menu.exec(m_tableView->viewport()->mapToGlobal(pos));
     if (!chosen) {
@@ -479,6 +729,8 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
         showBatchTaskDialog(targets);
     } else if (chosen == terminateAct) {
         showTerminateDialog(targets);
+    } else if (chosen == deleteAct) {
+        showDeleteAgentDialog(targets);
     }
 }
 
@@ -684,15 +936,78 @@ void SessionsView::showTerminateDialog(const QList<core::Beacon>& targets) {
         m_api->postJson(
             QStringLiteral("/agents/%1/%2").arg(b.id, actionEndpoint),
             QJsonObject{},
-            [guard, host, actionLabel](const QByteArray&, int status, const QString& err) {
+            [guard, host, actionLabel](const QByteArray& body, int status, const QString& err) {
                 if (!guard) {
                     return;
                 }
                 if (!err.isEmpty() || status < 200 || status >= 300) {
                     const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
                     guard->showErrorBanner(tr("%1 %2 失败: %3").arg(actionLabel, host, reason));
+                } else {
+                    // A dangerous task in headless two-man mode is created as
+                    // pending_approval: it has NOT been sent to the agent yet.
+                    // Report that honestly instead of claiming success.
+                    const QJsonObject data = QJsonDocument::fromJson(body)
+                                                 .object()
+                                                 .value(QStringLiteral("data"))
+                                                 .toObject();
+                    const QString taskStatus = data.value(QStringLiteral("status")).toString();
+                    if (taskStatus == QLatin1String("pending_approval")) {
+                        guard->showActionNotice(
+                            tr("%1 %2 已提交审批（任务 #%3）：需另一名操作员在上方「待审批任务」中批准后才会下发到目标。")
+                                .arg(actionLabel, host, data.value(QStringLiteral("task_id")).toVariant().toString()));
+                    } else {
+                        guard->clearActionNotice();
+                        guard->showActionNotice(tr("%1 指令已下发给 %2（任务 #%3）。")
+                                                    .arg(actionLabel, host,
+                                                         data.value(QStringLiteral("task_id")).toVariant().toString()));
+                    }
                 }
+                guard->refreshAgentTasks();
             });
+    }
+}
+
+void SessionsView::showDeleteAgentDialog(const QList<core::Beacon>& targets) {
+    if (!m_api || targets.isEmpty()) {
+        return;
+    }
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(tr("从控制台移除会话记录"));
+    box.setText(tr("将从控制台的会话列表、任务历史和连接信息中删除选中的 %1 条记录。").arg(targets.size()));
+    box.setInformativeText(tr("这只删除控制台里的记录，不会停止或卸载仍在目标上运行的植入程序。\n"
+                              "若要让植入退出，请先使用「卸载 / 终止」；否则在线植入重新上线时会再次出现在列表中。"));
+    QPushButton* deleteBtn = box.addButton(tr("删除记录 (Delete)"), QMessageBox::DestructiveRole);
+    box.addButton(tr("取消"), QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() != deleteBtn) {
+        return;
+    }
+
+    clearErrorBanner();
+    QPointer<SessionsView> guard(this);
+    for (const core::Beacon& b : targets) {
+        const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        m_api->deleteReq(QStringLiteral("/agents/%1").arg(b.id),
+                         [guard, host, id = b.id](const QByteArray&, int status, const QString& err) {
+                             if (!guard) {
+                                 return;
+                             }
+                             if (!err.isEmpty() || status < 200 || status >= 300) {
+                                 const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
+                                 guard->showErrorBanner(tr("删除 %1 的会话记录失败: %2").arg(host, reason));
+                                 return;
+                             }
+                             if (guard->m_state) {
+                                 // Same frame the server fans out; removing it locally
+                                 // also covers connections without a live WebSocket.
+                                 guard->m_state->handleWsFrame(QStringLiteral("agent_removed"),
+                                                               QJsonObject{{QStringLiteral("id"), id}});
+                             }
+                             guard->clearActionNotice();
+                             guard->showActionNotice(tr("已从控制台移除 %1 的会话记录。").arg(host));
+                         });
     }
 }
 

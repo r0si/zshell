@@ -16,7 +16,6 @@ package server
 import (
 	"fmt"
 	"log/slog"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +39,6 @@ type MQTTBeaconListener struct {
 	handler  func(agentID string, reqJSON []byte) []byte
 	client   mqtt.Client
 	broker   *mochi.Server
-	brokerLn net.Listener
 	running  bool
 	mu       sync.Mutex
 }

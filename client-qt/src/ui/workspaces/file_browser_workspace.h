@@ -4,7 +4,9 @@
 
 #include <QList>
 #include <QPointer>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 #include <memory>
 
@@ -62,6 +64,7 @@ public:
                             qint64 knownSize = 0);
 
     static QList<core::FileEntry> parseLsText(const QString& text, const QString& baseDir, bool isUnix);
+    static QStringList parseDrivesText(const QString& text);
     static QString joinRemotePath(const QString& base, const QString& name, bool isUnix);
     static QString parentRemotePath(const QString& path, bool isUnix);
 
@@ -80,6 +83,18 @@ private:
         None = 0,
         Push,
         Pull,
+    };
+    enum class PendingTaskKind {
+        Ls,
+        Drives,
+        Read,
+        Op,
+    };
+    struct PendingTask {
+        PendingTaskKind kind = PendingTaskKind::Ls;
+        qint64 id = 0;
+        QString path;
+        int transientFailures = 0;
     };
 
     struct ActiveTransfer {
@@ -114,6 +129,11 @@ private:
     void handleLsResponse(const QByteArray& body, int httpStatus, const QString& err, const QString& requestedPath);
     void handleDrivesResponse(const QByteArray& body, int httpStatus, const QString& err);
     void applyDrivesText(const QString& text);
+    void trackPendingTask(PendingTaskKind kind, qint64 id, const QString& path = {});
+    void fetchPendingTaskResult(qint64 id);
+    void onPendingTaskPollTimeout();
+    void finishPendingTask(const PendingTask& pending, const QJsonObject& data);
+    void failPendingTask(const PendingTask& pending, const QString& detail);
     void showFilePreviewDialog(const QString& filePath, const QString& content);
 
     void readRemoteFile(const core::FileEntry& entry);
@@ -147,12 +167,13 @@ private:
     QTreeView* m_treeView = nullptr;
     models::FileTreeModel* m_model = nullptr;
 
-    qint64 m_pendingLsTaskId = 0;
-    QString m_pendingLsPath;
-    qint64 m_pendingDrivesTaskId = 0;
-    qint64 m_pendingReadTaskId = 0;
-    QString m_pendingReadPath;
-    qint64 m_pendingOpTaskId = 0;
+    // Directory/file tasks are rendered from the authoritative REST task
+    // detail (GET /agents/:id/tasks/:taskId). The WebSocket task_update only
+    // carries a short preview, and `ls` is a silent task type that is not
+    // broadcast at all, so depending on it left the browser permanently empty.
+    QList<PendingTask> m_pendingTasks;
+    QSet<qint64> m_taskFetchInFlight;
+    QTimer* m_taskPollTimer = nullptr;
 
     ActiveTransfer m_transfer;
     std::unique_ptr<QFile> m_uploadFile;

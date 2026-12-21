@@ -977,6 +977,149 @@ QLabel[role="workspacePill"][tone="neutral"] {
     border: 1px solid #E2E8F0;
 }
 
+/* ---- Inline semantic components ------------------------------------------ */
+
+/* Compact radius-4 risk/severity tags and the warm AI tool-approval card.
+ * Views set the "role"/"tone" properties instead of applying one-off style
+ * sheets so the palette stays in one place. */
+QFrame[role="approvalCard"] {
+    background-color: #FFFBEB;
+    border: 1px solid #F59E0B;
+    border-radius: 8px;
+}
+
+QFrame[role="approvalCard"] QLabel[role="sectionTitle"] {
+    color: #92400E;
+}
+
+QLabel[role="workspaceBadge"] {
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+    border: 1px solid #BFDBFE;
+    border-radius: 12px;
+    padding: 3px 10px;
+    font-weight: 600;
+}
+
+QLabel[role="connectIconTile"] {
+    background-color: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    border-radius: 10px;
+}
+
+QLabel[role="thumbSurface"] {
+    background-color: #F9FAFB;
+    border: 1px solid #E5E7EB;
+    border-radius: 4px;
+}
+
+QLabel[role="statusDot"] {
+    border-radius: 4px;
+    background-color: #94A3B8;
+}
+
+QLabel[role="statusDot"][tone="online"] {
+    background-color: #047857;
+}
+
+QLabel[role="statusDot"][tone="sleep"] {
+    background-color: #B45309;
+}
+
+QLabel[role="statusDot"][tone="offline"] {
+    background-color: #B91C1C;
+}
+
+QLabel[role="statusDot"][tone="neutral"] {
+    background-color: #6B7280;
+}
+
+QFrame[role="statusSeparator"] {
+    background-color: #D1D5DB;
+    border: none;
+}
+
+QLabel[role="riskPill"] {
+    border-radius: 4px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    background-color: #FEF3C7;
+    color: #92400E;
+    border: 1px solid #FCD34D;
+}
+
+QLabel[role="riskPill"][tone="low"] {
+    background-color: #ECFDF5;
+    color: #047857;
+    border-color: #A7F3D0;
+}
+
+QLabel[role="riskPill"][tone="medium"],
+QLabel[role="riskPill"][tone="write"] {
+    background-color: #FEF3C7;
+    color: #92400E;
+    border-color: #FCD34D;
+}
+
+QLabel[role="riskPill"][tone="high"],
+QLabel[role="riskPill"][tone="destructive"],
+QLabel[role="riskPill"][tone="sensitive"] {
+    background-color: #FEF2F2;
+    color: #B91C1C;
+    border-color: #FECACA;
+}
+
+QPlainTextEdit[role="terminalOutput"][tone="paper"] {
+    background-color: #FAFAFA;
+    color: #111827;
+    border: 1px solid #E5E7EB;
+    border-radius: 10px;
+    padding: 10px 12px;
+    selection-background-color: #DBEAFE;
+    selection-color: #111827;
+}
+
+QPlainTextEdit[role="terminalOutput"][tone="slate"] {
+    background-color: #1E2430;
+    color: #E5E7EB;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 10px 12px;
+    selection-background-color: #334155;
+    selection-color: #E5E7EB;
+}
+
+QPlainTextEdit[role="terminalOutput"][tone="paper"]:focus,
+QPlainTextEdit[role="terminalOutput"][tone="slate"]:focus {
+    padding: 10px 12px;
+}
+
+QLabel[role="alertBanner"] {
+    background-color: #FEF2F2;
+    color: #B91C1C;
+    border: 1px solid #FECACA;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-weight: 600;
+}
+
+QFrame[role="approvalCard"] QPlainTextEdit {
+    background-color: #FFFFFF;
+    color: #1F2937;
+    border: 1px solid #E5E7EB;
+    border-radius: 6px;
+    padding: 6px;
+}
+
+QWidget#navItemsHost {
+    background: transparent;
+}
+
+QWidget#connectDialog QListWidget {
+    background-color: #FFFFFF;
+}
+
 /* ---- Dock widgets (legacy compatibility) --------------------------------- */
 
 QDockWidget {

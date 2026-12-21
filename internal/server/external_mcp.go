@@ -437,12 +437,6 @@ func (l *mcpLimiter) allow(key string, perMin int, window time.Duration) bool {
 	return true
 }
 
-func (l *mcpLimiter) reset() {
-	l.mu.Lock()
-	l.hits = map[string][]time.Time{}
-	l.mu.Unlock()
-}
-
 // handleRPC dispatches initialize / tools/list / tools/call / ping.
 func (m *mcpServer) handleRPC(w http.ResponseWriter, req *mcpRequest) {
 	switch req.Method {

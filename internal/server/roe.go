@@ -343,7 +343,7 @@ func (s *Server) queueAutoRecon(agent db.Implant) {
 		if tt == "" {
 			continue
 		}
-		if _, err := s.createTask(agent.ID, tt, "", "", "", "", 0, 0); err != nil {
+		if _, err := s.createTask(agent.ID, tt, "", "", "", "", 0, 0, withSystemTaskMetadata("pending", "system")); err != nil {
 			slog.Warn("auto-recon task skipped", "agent_id", agent.ID, "type", tt, "err", err)
 		}
 	}

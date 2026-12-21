@@ -347,10 +347,10 @@ func browserTargetURL(devToolsURL string) (string, error) {
 		return "", fmt.Errorf("DevTools URL is not a ws:// loopback URL")
 	}
 	slash := strings.IndexByte(rest, '/')
-	hostPort := rest
-	if slash >= 0 {
-		hostPort = rest[:slash]
+	if slash < 0 || slash == len(rest)-1 {
+		return "", fmt.Errorf("DevTools URL must include a /devtools/ path")
 	}
+	hostPort := rest[:slash]
 	if !loopbackHostRe.MatchString(hostPort) {
 		return "", fmt.Errorf("DevTools URL host %q is not loopback", hostPort)
 	}

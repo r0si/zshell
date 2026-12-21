@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -38,7 +37,6 @@ type payloadHost struct {
 
 	srv *http.Server
 	ln  net.Listener
-	mu  sync.Mutex
 }
 
 // StartPayloadHost binds the dedicated payload-hosting listener when
@@ -117,21 +115,6 @@ func (s *Server) StopPayloadHost() {
 		if ph.ln != nil {
 			_ = ph.ln.Close()
 		}
-	}
-}
-
-// payloadHostStatus reports the live listener for readiness/health views.
-func (s *Server) payloadHostStatus() map[string]interface{} {
-	s.payloadHostMu.Lock()
-	defer s.payloadHostMu.Unlock()
-	if s.payloadHostSrv == nil || s.payloadHostSrv.ln == nil {
-		return map[string]interface{}{"running": false}
-	}
-	return map[string]interface{}{
-		"running":     true,
-		"addr":        s.payloadHostSrv.ln.Addr().String(),
-		"public_host": s.payloadHostSrv.publicHost,
-		"prefix":      s.payloadHostSrv.prefix,
 	}
 }
 

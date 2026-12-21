@@ -95,9 +95,12 @@ func (s *Server) activePlacementSet(listenerProfile string) []malleable.Placemen
 	// The listener's own profile participates in both the resolved name and
 	// the cache key, so two listeners with different profiles never share an
 	// entry. The server-wide attempts (inline placements) are still the base.
+	// Resolve the profile name BEFORE taking configMu: effectiveProfileName
+	// takes the same RLock when listenerProfile is empty, and a nested RLock
+	// deadlocks while a writer (config reload) is waiting.
+	name := s.effectiveProfileName(listenerProfile)
 	s.configMu.RLock()
 	raw := s.cfg.Malleable.Placements
-	name := s.effectiveProfileName(listenerProfile)
 	s.configMu.RUnlock()
 
 	key := placementsCacheKey{raw: raw, name: name}

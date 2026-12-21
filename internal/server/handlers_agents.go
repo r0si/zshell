@@ -305,11 +305,21 @@ func (s *Server) handleKillAgent(c *gin.Context) {
 	if task == nil {
 		return
 	}
+	// Stamp the creator on the kill task like every other operator dispatch:
+	// without it the two-man approval check saw CreatedBy=="" and let the
+	// creator approve their own kill task in a headless multi-operator server.
+	if username := s.currentUsername(c); username != "" && task.CreatedBy == "" {
+		s.persistTaskCreator(task, username)
+	}
 
 	slog.Info("Kill task created", "agent_id", id)
 	s.LogAuditRecord(c, "kill_agent", "agent", id, "kill command", true, nil)
 	s.broadcastTaskUpdate(id, *task)
-	respond(c, gin.H{"task_id": task.ID, "message": "Kill command sent. Agent will exit on next beacon."})
+	message := "Kill command sent. Agent will exit on next beacon."
+	if task.Status == TaskStatusPendingApproval {
+		message = "Kill command is waiting for a second operator's approval."
+	}
+	respond(c, gin.H{"task_id": task.ID, "status": task.Status, "message": message})
 }
 
 func (s *Server) handleUpdateNote(c *gin.Context) {
@@ -457,6 +467,11 @@ func (s *Server) deleteAgentRecordTx(tx *gorm.DB, id string) error {
 }
 
 func (s *Server) deleteAgentRecord(id string) bool {
+	// Captured before the transaction removes the implant row: the post-commit
+	// "agent_removed" frame needs it to scope the fan-out. Lookup failure leaves
+	// tenantID at 0 (legacy broadcast, availability over silence).
+	var tenantID uint
+	_ = s.db.Model(&db.Implant{}).Select("tenant_id").Where("id = ?", id).Scan(&tenantID).Error
 	tx := s.db.Begin()
 	if err := s.deleteAgentRecordTx(tx, id); err != nil {
 		tx.Rollback()
@@ -490,6 +505,22 @@ func (s *Server) deleteAgentRecord(id string) bool {
 		}
 	} else {
 		slog.Warn("Invalid agent ID for screenshot cleanup", "agent_id", id)
+	}
+	// Tell connected consoles to drop the row. Without this the deleted agent
+	// stayed visible until a manual refresh (or forever on a quiet server).
+	if s.wsClients != nil {
+		msg, err := json.Marshal(map[string]interface{}{"type": "agent_removed", "id": id, "agent_id": id, "tenant_id": tenantID})
+		if err != nil {
+			slog.Warn("Failed to marshal agent_removed", "agent_id", id, "err", err)
+		} else {
+			s.deliverLocalFanout(msg, true, func(sub wsSubscriber) bool {
+				if !sub.CanViewAgents {
+					return false
+				}
+				// tenant 0 = legacy unscoped operator (sees every tenant).
+				return tenantID == 0 || sub.TenantID == 0 || sub.TenantID == tenantID
+			})
+		}
 	}
 	return true
 }

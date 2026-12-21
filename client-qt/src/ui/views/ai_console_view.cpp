@@ -3,6 +3,7 @@
 #include "core/app_state.h"
 #include "net/transport_iface.h"
 #include "ui/theme/page_header.h"
+#include "ui/theme/style_property.h"
 #include "ui/theme/svg_icon_provider.h"
 #include "ui/theme/theme_tokens.h"
 
@@ -27,6 +28,20 @@
 
 namespace zshell::ui {
 namespace {
+
+// Maps the Go AI tool policy risk vocabulary (read, low_risk_write, write,
+// destructive, sensitive) and the advisory low/medium/high scale onto the
+// four tones the theme's riskPill selector styles.
+QString normalizedRiskTone(const QString& risk) {
+    const QString r = risk.trimmed().toLower();
+    if (r == QLatin1String("read") || r == QLatin1String("low") || r == QLatin1String("low_risk_write")) {
+        return QStringLiteral("low");
+    }
+    if (r == QLatin1String("high") || r == QLatin1String("destructive") || r == QLatin1String("sensitive")) {
+        return QStringLiteral("high");
+    }
+    return QStringLiteral("write");
+}
 
 QJsonObject unwrapDataObject(const QByteArray& body, bool* ok = nullptr) {
     QJsonParseError pe{};
@@ -187,8 +202,7 @@ void AiConsoleView::setupUi() {
     // Inline Tool Call Approval Card
     m_approvalCard = new QFrame(conversationCard);
     m_approvalCard->setObjectName(QStringLiteral("aiToolApprovalCard"));
-    m_approvalCard->setStyleSheet(QStringLiteral(
-        "#aiToolApprovalCard { background-color: #FFFBEB; border: 1px solid #F59E0B; border-radius: 8px; }"));
+    m_approvalCard->setProperty("role", QStringLiteral("approvalCard"));
     auto* approvalLayout = new QVBoxLayout(m_approvalCard);
     approvalLayout->setContentsMargins(12, 10, 12, 10);
     approvalLayout->setSpacing(8);
@@ -196,23 +210,23 @@ void AiConsoleView::setupUi() {
     auto* approvalHeaderRow = new QHBoxLayout();
     approvalHeaderRow->setSpacing(8);
     auto* approvalTitle = new QLabel(tr("待审批工具调用"), m_approvalCard);
+    approvalTitle->setObjectName(QStringLiteral("aiApprovalTitle"));
     QFont approvalTitleFont = theme::Tokens::uiFont(10.0);
     approvalTitleFont.setWeight(QFont::DemiBold);
     approvalTitle->setFont(approvalTitleFont);
-    approvalTitle->setStyleSheet(QStringLiteral("color: #92400E;"));
+    approvalTitle->setProperty("role", QStringLiteral("sectionTitle"));
     approvalHeaderRow->addWidget(approvalTitle);
 
     m_approvalRiskLabel = new QLabel(m_approvalCard);
     m_approvalRiskLabel->setObjectName(QStringLiteral("aiApprovalRiskLabel"));
-    m_approvalRiskLabel->setStyleSheet(QStringLiteral(
-        "background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D; "
-        "border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600;"));
+    m_approvalRiskLabel->setProperty("role", QStringLiteral("riskPill"));
     approvalHeaderRow->addWidget(m_approvalRiskLabel);
 
     m_approvalToolLabel = new QLabel(m_approvalCard);
     m_approvalToolLabel->setObjectName(QStringLiteral("aiApprovalToolLabel"));
-    m_approvalToolLabel->setFont(theme::Tokens::monoFont(10.0));
-    m_approvalToolLabel->setStyleSheet(QStringLiteral("color: #111827; font-weight: 600;"));
+    QFont approvalToolFont = theme::Tokens::monoFont(10.0);
+    approvalToolFont.setWeight(QFont::DemiBold);
+    m_approvalToolLabel->setFont(approvalToolFont);
     approvalHeaderRow->addWidget(m_approvalToolLabel);
     approvalHeaderRow->addStretch(1);
     approvalLayout->addLayout(approvalHeaderRow);
@@ -228,8 +242,6 @@ void AiConsoleView::setupUi() {
     m_approvalArgsView->setReadOnly(true);
     m_approvalArgsView->setFont(theme::Tokens::monoFont(9.5));
     m_approvalArgsView->setMaximumHeight(110);
-    m_approvalArgsView->setStyleSheet(QStringLiteral(
-        "QPlainTextEdit { background: #FFFFFF; color: #1F2937; border: 1px solid #E5E7EB; border-radius: 6px; padding: 6px; }"));
     approvalLayout->addWidget(m_approvalArgsView);
 
     auto* approvalBtnRow = new QHBoxLayout();
@@ -1045,6 +1057,7 @@ void AiConsoleView::presentToolApproval(const PendingApproval& pending) {
     m_hasCurrentApproval = true;
 
     m_approvalRiskLabel->setText(pending.risk.isEmpty() ? QStringLiteral("write") : pending.risk);
+    theme::setStyleProperty(m_approvalRiskLabel, "tone", normalizedRiskTone(pending.risk));
     m_approvalToolLabel->setText(pending.approval.toolName);
     if (!pending.requiredPermission.isEmpty()) {
         m_approvalPermLabel->setText(tr("所需权限: %1").arg(pending.requiredPermission));

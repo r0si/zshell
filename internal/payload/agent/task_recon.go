@@ -513,11 +513,35 @@ func handleUninstall(task Task, res *TaskResult) {
 	} else {
 		res.Output = out
 	}
+	// Report the outcome before the process (and on Windows the image) goes
+	// away. sendTaskResult persists the result to the spool when the quick
+	// send cannot complete, so a dropped reply is delivered on the next run.
+	sendTaskResult(*res)
+	flushPendingResultsSpool()
+	time.Sleep(300 * time.Millisecond)
+	os.Exit(0)
 }
 
 func handleKill(task Task, res *TaskResult) {
+	var notes []string
+	// A kill must be as durable as an uninstall: stop a self-heal watcher and
+	// strip the startup artifacts so the session does not come back by itself.
+	if msg := terminateWatchdogForExit(); msg != "" {
+		notes = append(notes, "watchdog: "+msg)
+	}
+	if msg := cleanupPersistenceOnUninstall(); msg != "" {
+		// On Windows this is only the generic "attempted" note unless a
+		// per-OS remover explicitly reports an incomplete cleanup.
+		if runtime.GOOS != "windows" || strings.Contains(msg, "incomplete") {
+			notes = append(notes, msg)
+		}
+	}
 	res.Output = "Agent terminating..."
+	if len(notes) > 0 {
+		res.Output += " (" + strings.Join(notes, "; ") + ")"
+	}
 	sendTaskResult(*res)
+	flushPendingResultsSpool()
 	time.Sleep(300 * time.Millisecond)
 	os.Exit(0)
 }

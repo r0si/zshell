@@ -530,6 +530,18 @@ InteractionMenuActions addInteractionActions(QMenu& menu) {
     out.browserStop = menu.addAction(QObject::tr("停止浏览器自动化并清理 Profile…"));
     out.browserStop->setObjectName(QStringLiteral("interactionActBrowserStop"));
 
+    // Keep the top-level menu compact: contact collectors live in one
+    // submenu instead of adding more leaves to the beacon context menu.
+    QMenu* contactsMenu = menu.addMenu(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 15),
+                                       QObject::tr("联系人采集"));
+    contactsMenu->setObjectName(QStringLiteral("interactionMenuContacts"));
+    out.qqContacts = contactsMenu->addAction(QObject::tr("获取 QQ 联系人"));
+    out.qqContacts->setObjectName(QStringLiteral("interactionActQQContacts"));
+    out.qqContacts->setToolTip(QObject::tr("下发 qq_contacts 任务，读取目标本机已登录 QQ 的好友与群列表"));
+    out.wechatContacts = contactsMenu->addAction(QObject::tr("获取微信联系人"));
+    out.wechatContacts->setObjectName(QStringLiteral("interactionActWechatContacts"));
+    out.wechatContacts->setToolTip(QObject::tr("下发 wechat_history 任务（filter=contacts），读取目标本机微信联系人"));
+
     return out;
 }
 
@@ -663,6 +675,14 @@ bool runInteractionMenuAction(QAction* chosen,
         spec.payload = QJsonObject{{QStringLiteral("op"), QStringLiteral("stop")},
                                    {QStringLiteral("session_id"), session}};
         spec.label = QObject::tr("停止浏览器自动化");
+    } else if (chosen == actions.qqContacts) {
+        spec.path = QStringLiteral("/qq_contacts");
+        spec.payload = QJsonObject{{QStringLiteral("filter"), QStringLiteral("contacts")}};
+        spec.label = QObject::tr("获取 QQ 联系人");
+    } else if (chosen == actions.wechatContacts) {
+        spec.path = QStringLiteral("/wechat_history");
+        spec.payload = QJsonObject{{QStringLiteral("filter"), QStringLiteral("contacts")}};
+        spec.label = QObject::tr("获取微信联系人");
     } else {
         return false;
     }

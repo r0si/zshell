@@ -72,7 +72,7 @@ func TestTelegramPackStreamUploadChunks(t *testing.T) {
 
 	var archive bytes.Buffer // filled below with deterministic bytes
 	archive.WriteString("MZ-telegram-pack-archive-")
-	for i := 0; i < telegramPackUploadChunk+1234; i++ {
+	for i := 0; i < telegramPackUploadChunk*2+1234; i++ {
 		archive.WriteByte(byte(i % 251))
 	}
 	dir := t.TempDir()

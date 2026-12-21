@@ -13,6 +13,7 @@
 
 #include "ui/theme/light_palette.h"
 #include "ui/theme/pill_delegate.h"
+#include "ui/theme/style_property.h"
 #include "ui/theme/svg_icon_provider.h"
 #include "ui/theme/theme_tokens.h"
 
@@ -64,6 +65,75 @@ private slots:
 
         const QIcon missing = zshell::theme::svgIcon(QStringLiteral("does-not-exist"), tint, 18);
         QVERIFY(missing.isNull());
+    }
+
+    void svgIconCacheHitsAreStableAndKeyedByAppearance() {
+        const QColor tint(QStringLiteral("#2563EB"));
+        const QIcon first = zshell::theme::svgIcon(QStringLiteral("folder"), tint, 18);
+        QVERIFY(!first.isNull());
+
+        // A repeat lookup must hit the cache instead of re-parsing and
+        // re-rendering the SVG. QIcon is implicitly shared, so the cache key
+        // identifies the same rendered pixmaps.
+        const QIcon second = zshell::theme::svgIcon(QStringLiteral("folder.svg"), tint, 18);
+        QVERIFY(!second.isNull());
+        QCOMPARE(second.cacheKey(), first.cacheKey());
+
+        // Different tint, size or name must never alias a cached entry.
+        const QIcon otherTint = zshell::theme::svgIcon(QStringLiteral("folder"), QColor(QStringLiteral("#B91C1C")), 18);
+        const QIcon otherSize = zshell::theme::svgIcon(QStringLiteral("folder"), tint, 20);
+        const QIcon otherName = zshell::theme::svgIcon(QStringLiteral("terminal"), tint, 18);
+        QVERIFY(otherTint.cacheKey() != first.cacheKey());
+        QVERIFY(otherSize.cacheKey() != first.cacheKey());
+        QVERIFY(otherName.cacheKey() != first.cacheKey());
+        QVERIFY(!otherTint.isNull());
+        QVERIFY(!otherSize.isNull());
+        QVERIFY(!otherName.isNull());
+
+        // Invalid requests stay empty and never enter the cache.
+        QVERIFY(zshell::theme::svgIcon(QString(), tint, 18).isNull());
+        QVERIFY(zshell::theme::svgIcon(QStringLiteral("folder"), tint, 0).isNull());
+    }
+
+    void appliedQssDefinesSemanticComponentRoles() {
+        auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
+        QVERIFY(app != nullptr);
+        zshell::theme::applyLightTheme(*app);
+        const QString qss = app->styleSheet();
+        QVERIFY(!qss.isEmpty());
+        const QStringList requiredSelectors = {
+            QStringLiteral("QLabel[role=\"riskPill\"][tone=\"low\"]"),
+            QStringLiteral("QLabel[role=\"riskPill\"][tone=\"high\"]"),
+            QStringLiteral("QFrame[role=\"approvalCard\"]"),
+            QStringLiteral("QLabel[role=\"workspaceBadge\"]"),
+            QStringLiteral("QLabel[role=\"connectIconTile\"]"),
+            QStringLiteral("QLabel[role=\"thumbSurface\"]"),
+            QStringLiteral("QLabel[role=\"statusDot\"][tone=\"online\"]"),
+            QStringLiteral("QLabel[role=\"statusDot\"][tone=\"offline\"]"),
+            QStringLiteral("QFrame[role=\"statusSeparator\"]"),
+            QStringLiteral("QLabel[role=\"alertBanner\"]"),
+            QStringLiteral("QPlainTextEdit[role=\"terminalOutput\"][tone=\"paper\"]"),
+            QStringLiteral("QPlainTextEdit[role=\"terminalOutput\"][tone=\"slate\"]"),
+        };
+        for (const QString& selector : requiredSelectors) {
+            QVERIFY2(qss.contains(selector), qPrintable(QStringLiteral("Missing QSS selector: ") + selector));
+        }
+    }
+
+    void setStylePropertyRepolishesAndPreservesOtherProperties() {
+        QLabel label(QStringLiteral("risk"));
+        label.setProperty("role", QStringLiteral("riskPill"));
+        label.setProperty("tone", QStringLiteral("low"));
+        QVERIFY(label.property("role").toString() == QStringLiteral("riskPill"));
+
+        // Setting the same value is a no-op; changing it updates the property
+        // and leaves sibling dynamic properties intact.
+        zshell::theme::setStyleProperty(&label, "tone", QStringLiteral("low"));
+        QCOMPARE(label.property("tone").toString(), QStringLiteral("low"));
+        zshell::theme::setStyleProperty(&label, "tone", QStringLiteral("high"));
+        QCOMPARE(label.property("tone").toString(), QStringLiteral("high"));
+        QCOMPARE(label.property("role").toString(), QStringLiteral("riskPill"));
+        zshell::theme::setStyleProperty(nullptr, "tone", QStringLiteral("x"));
     }
 
     void pillStylesMatchSpec() {

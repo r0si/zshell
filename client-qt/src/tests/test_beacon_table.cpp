@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
@@ -57,7 +58,8 @@ public:
     void get(const QString& path, zshell::net::ApiCallback cb) override {
         getPaths.append(path);
         if (cb) {
-            cb(nextGetBody, nextGetStatus, nextGetError);
+            const auto it = routeBodies.constFind(path);
+            cb(it != routeBodies.constEnd() ? it.value() : nextGetBody, nextGetStatus, nextGetError);
         }
     }
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
@@ -67,7 +69,8 @@ public:
             return;
         }
         if (cb) {
-            cb(QByteArrayLiteral("{}"), nextPostStatus, nextPostError);
+            const auto it = routePostBodies.constFind(path);
+            cb(it != routePostBodies.constEnd() ? it.value() : nextPostBody, nextPostStatus, nextPostError);
         }
     }
     void flushDeferredPosts(int status = 200, const QString& err = {}) {
@@ -80,7 +83,13 @@ public:
         }
     }
     void putJson(const QString&, const QJsonValue&, zshell::net::ApiCallback) override {}
-    void deleteReq(const QString&, zshell::net::ApiCallback) override {}
+    void deleteReq(const QString& path, zshell::net::ApiCallback cb) override {
+        deletePaths.append(path);
+        posts.append({QStringLiteral("DELETE ") + path, QJsonValue()});
+        if (cb) {
+            cb(nextDeleteBody, nextDeleteStatus, nextDeleteError);
+        }
+    }
     void postRaw(const QString&, const QByteArray&, const QString&, zshell::net::ApiCallback) override {}
 
     QStringList getPaths;
@@ -90,6 +99,13 @@ public:
     bool deferPosts = false;
     int nextPostStatus = 200;
     QString nextPostError;
+    QByteArray nextPostBody = QByteArrayLiteral("{}");
+    QHash<QString, QByteArray> routePostBodies;
+    QHash<QString, QByteArray> routeBodies;
+    QStringList deletePaths;
+    QByteArray nextDeleteBody = QByteArrayLiteral("{}");
+    int nextDeleteStatus = 200;
+    QString nextDeleteError;
     QList<zshell::net::ApiCallback> pendingPostCallbacks;
     QList<RecordedPost> posts;
 
@@ -521,19 +537,21 @@ private slots:
         QVERIFY(errorBanner->isHidden());
     }
 
-    void interactionActionsAreDirectLeavesOnTheBeaconContextMenu() {
+    void interactionActionsKeepContactsInSubmenu() {
         QMenu menu;
         const auto acts = zshell::ui::addInteractionActions(menu);
         QVERIFY(acts.chatOpen && acts.chatSend && acts.chatClose);
         QVERIFY(acts.recordStart && acts.recordStop);
         QVERIFY(acts.hiddenDesktopStart && acts.hiddenDesktopStop);
         QVERIFY(acts.browserStart && acts.browserCmd && acts.browserStop);
+        QVERIFY(acts.qqContacts && acts.wechatContacts);
 
-        // A section header is present, and all ten actions are leaf entries
-        // directly on the beacon right-click menu (no nested submenus, no
-        // workspace window, no tab switch).
+        // The ten interaction/media actions stay direct leaves; the two
+        // contact collectors are grouped under one submenu so the top-level
+        // beacon context menu does not grow another pair of leaves.
         QStringList texts;
         bool sawSection = false;
+        QMenu* contactsMenu = nullptr;
         for (QAction* act : menu.actions()) {
             if (act->isSeparator() && act->text() == QStringLiteral("互动与媒体")) {
                 sawSection = true;
@@ -542,10 +560,16 @@ private slots:
             if (act->isSeparator()) {
                 continue;
             }
-            QVERIFY2(act->menu() == nullptr, qPrintable(act->text()));
+            if (act->menu()) {
+                if (act->text() == QStringLiteral("联系人采集")) {
+                    contactsMenu = act->menu();
+                }
+                continue;
+            }
             texts.append(act->text());
         }
         QVERIFY(sawSection);
+        QVERIFY(contactsMenu != nullptr);
         QCOMPARE(texts.size(), 10);
         for (const QString& expected : {
                  QStringLiteral("打开远程交谈窗口…"),
@@ -561,9 +585,20 @@ private slots:
              }) {
             QVERIFY2(texts.contains(expected), qPrintable(expected));
         }
+        QStringList contactTexts;
+        for (QAction* act : contactsMenu->actions()) {
+            if (!act->isSeparator()) {
+                contactTexts.append(act->text());
+            }
+        }
+        QCOMPARE(contactTexts.size(), 2);
+        QVERIFY(contactTexts.contains(QStringLiteral("获取 QQ 联系人")));
+        QVERIFY(contactTexts.contains(QStringLiteral("获取微信联系人")));
+        QVERIFY(contactsMenu->actions().contains(acts.qqContacts));
+        QVERIFY(contactsMenu->actions().contains(acts.wechatContacts));
     }
 
-    void interactionActionsPostAllTenOpsDirectly() {
+    void interactionActionsPostAllOpsDirectly() {
         zshell::core::AppState state;
         RecordingTransport api;
         const auto beacon = makeBeacon(QStringLiteral("b-int"), QStringLiteral("INT-HOST"), QStringLiteral("10.9.8.7"),
@@ -679,10 +714,22 @@ private slots:
         QCOMPARE(postFor(QStringLiteral("/browser_automation")).value(QStringLiteral("op")).toString(), QStringLiteral("stop"));
         QCOMPARE(postFor(QStringLiteral("/browser_automation")).value(QStringLiteral("session_id")).toString(), QStringLiteral("br-0123456789abcdef"));
 
-        QCOMPARE(api.posts.size(), 10);
+        answered = false;
+        QVERIFY(run(acts.qqContacts, &answered, [](QDialog*) {}));
+        QVERIFY(!answered);
+        QCOMPARE(postFor(QStringLiteral("/qq_contacts")).value(QStringLiteral("filter")).toString(),
+                 QStringLiteral("contacts"));
+
+        answered = false;
+        QVERIFY(run(acts.wechatContacts, &answered, [](QDialog*) {}));
+        QVERIFY(!answered);
+        QCOMPARE(postFor(QStringLiteral("/wechat_history")).value(QStringLiteral("filter")).toString(),
+                 QStringLiteral("contacts"));
+
+        QCOMPARE(api.posts.size(), 12);
         QVERIFY(errors.isEmpty());
-        QCOMPARE(notices.size(), 10);
-        QVERIFY(api.posts.last().body.toObject().contains(QStringLiteral("op")));
+        QCOMPARE(notices.size(), 12);
+        QVERIFY(api.posts.last().body.toObject().contains(QStringLiteral("filter")));
         Q_UNUSED(api.getPaths);
 
         // Client-side validation: invalid chat session id never reaches the API.
@@ -694,6 +741,102 @@ private slots:
         }));
         QCOMPARE(api.posts.size(), beforeInvalid);
         QCOMPARE(errors.size(), 1);
+    }
+
+    void sessionsToolbarQQContactsButtonDispatchesSelectedBeacon() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({
+            makeBeacon(QStringLiteral("b-qq"), QStringLiteral("QQ-HOST"), QStringLiteral("10.0.0.9"),
+                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                       QStringLiteral("online")),
+        });
+        zshell::ui::SessionsView view(&state, &api);
+        auto* table = view.tableView();
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->model()->rowCount(), 1);
+        table->selectRow(0);
+
+        auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsQQContactsBtn"));
+        QVERIFY(btn != nullptr);
+        api.nextPostBody = QByteArrayLiteral(
+            "{\"success\":true,\"data\":{\"task_id\":77,\"status\":\"queued\"}}");
+        btn->click();
+
+        QCOMPARE(api.posts.size(), 1);
+        QCOMPARE(api.posts.last().path, QStringLiteral("/agents/b-qq/qq_contacts"));
+        QCOMPARE(api.posts.last().body.toObject().value(QStringLiteral("filter")).toString(),
+                 QStringLiteral("contacts"));
+        auto* notice = view.findChild<QLabel*>(QStringLiteral("sessionsActionNoticeLabel"));
+        QVERIFY(notice != nullptr);
+        QVERIFY2(notice->text().contains(QStringLiteral("已下发")), qPrintable(notice->text()));
+        QVERIFY2(notice->text().contains(QStringLiteral("#77")), qPrintable(notice->text()));
+    }
+
+    void sessionsQQContactsButtonRequiresSelection() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({
+            makeBeacon(QStringLiteral("b-qq2"), QStringLiteral("QQ-HOST-2"), QStringLiteral("10.0.0.10"),
+                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                       QStringLiteral("online")),
+        });
+        zshell::ui::SessionsView view(&state, &api);
+        auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsQQContactsBtn"));
+        QVERIFY(btn != nullptr);
+        btn->click();
+        QVERIFY(api.posts.isEmpty());
+        auto* errorLabel = view.findChild<QLabel*>(QStringLiteral("sessionsErrorLabel"));
+        QVERIFY(errorLabel != nullptr);
+        QVERIFY2(errorLabel->text().contains(QStringLiteral("请先选择")), qPrintable(errorLabel->text()));
+    }
+
+    void sessionsToolbarWechatContactsButtonDispatchesSelectedBeacon() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({
+            makeBeacon(QStringLiteral("b-wx"), QStringLiteral("WX-HOST"), QStringLiteral("10.0.0.11"),
+                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                       QStringLiteral("online")),
+        });
+        zshell::ui::SessionsView view(&state, &api);
+        auto* table = view.tableView();
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->model()->rowCount(), 1);
+        table->selectRow(0);
+
+        auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsWechatContactsBtn"));
+        QVERIFY(btn != nullptr);
+        api.nextPostBody = QByteArrayLiteral(
+            "{\"success\":true,\"data\":{\"task_id\":88,\"status\":\"queued\"}}");
+        btn->click();
+
+        QCOMPARE(api.posts.size(), 1);
+        QCOMPARE(api.posts.last().path, QStringLiteral("/agents/b-wx/wechat_history"));
+        QCOMPARE(api.posts.last().body.toObject().value(QStringLiteral("filter")).toString(),
+                 QStringLiteral("contacts"));
+        auto* notice = view.findChild<QLabel*>(QStringLiteral("sessionsActionNoticeLabel"));
+        QVERIFY(notice != nullptr);
+        QVERIFY2(notice->text().contains(QStringLiteral("已下发")), qPrintable(notice->text()));
+        QVERIFY2(notice->text().contains(QStringLiteral("#88")), qPrintable(notice->text()));
+    }
+
+    void sessionsWechatContactsButtonRequiresSelection() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({
+            makeBeacon(QStringLiteral("b-wx2"), QStringLiteral("WX-HOST-2"), QStringLiteral("10.0.0.12"),
+                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                       QStringLiteral("online")),
+        });
+        zshell::ui::SessionsView view(&state, &api);
+        auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsWechatContactsBtn"));
+        QVERIFY(btn != nullptr);
+        btn->click();
+        QVERIFY(api.posts.isEmpty());
+        auto* errorLabel = view.findChild<QLabel*>(QStringLiteral("sessionsErrorLabel"));
+        QVERIFY(errorLabel != nullptr);
+        QVERIFY2(errorLabel->text().contains(QStringLiteral("请先选择")), qPrintable(errorLabel->text()));
     }
 
     void sessionsRightClickMenuRunsInteractionActionWithoutWorkspace() {
@@ -750,6 +893,89 @@ private slots:
         auto* notice = win.sessionsView()->findChild<QLabel*>(QStringLiteral("sessionsActionNoticeLabel"));
         QVERIFY(notice != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(notice->text().contains(QStringLiteral("已下发")), 1000);
+    }
+
+    // Regression: with security.require_approval on, Kill/Uninstall create a
+    // task in pending_approval. The session context menu used to report
+    // nothing and leave the operator believing the agent had been terminated.
+    // Now the response status is surfaced and the task is listed for approval.
+    void pendingApprovalTerminateIsReportedAndAwaitingOperator() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({makeBeacon(QStringLiteral("b-pend"), QStringLiteral("PEND-HOST"),
+                                     QStringLiteral("10.5.5.5"), QString(), QStringLiteral("ops"),
+                                     QStringLiteral("high"), QStringLiteral("online"))});
+        api.nextPostBody = QByteArrayLiteral(
+            "{\"success\":true,\"data\":{\"task_id\":45,\"status\":\"pending_approval\","
+            "\"message\":\"Kill command is waiting for a second operator's approval.\"}}");
+        zshell::ui::MainWindow win(&state, &api);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        win.switchDomain(zshell::ui::WorkDomain::Sessions);
+        auto* view = win.sessionsView();
+        auto* table = view->tableView();
+        QVERIFY(table != nullptr && table->model()->rowCount() == 1);
+        const QPoint rowCenter = table->visualRect(table->model()->index(0, 0)).center();
+
+        bool sawTerminate = false;
+        QTimer::singleShot(250, [&]() {
+            QMenu* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) {
+                for (QWidget* w : QApplication::topLevelWidgets()) {
+                    if (auto* m = qobject_cast<QMenu*>(w); m && m->isVisible()) {
+                        menu = m;
+                        break;
+                    }
+                }
+            }
+            if (!menu) {
+                return;
+            }
+            for (QAction* act : menu->actions()) {
+                if (act->text() == QStringLiteral("卸载 / 终止")) {
+                    sawTerminate = true;
+                    menu->setActiveAction(act);
+                    QTest::keyClick(menu, Qt::Key_Return);
+                    break;
+                }
+            }
+        });
+        QTimer::singleShot(500, []() {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!box) {
+                return;
+            }
+            for (QAbstractButton* b : box->buttons()) {
+                if (b->text().contains(QStringLiteral("终止会话"))) {
+                    b->click();
+                    return;
+                }
+            }
+        });
+        QMetaObject::invokeMethod(table, "customContextMenuRequested", Qt::QueuedConnection,
+                                  Q_ARG(QPoint, rowCenter));
+        QTRY_VERIFY_WITH_TIMEOUT(sawTerminate, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(api.posts.size() == 1, 2000);
+        QCOMPARE(api.posts.first().path, QStringLiteral("/agents/b-pend/kill"));
+
+        auto* notice = view->findChild<QLabel*>(QStringLiteral("sessionsActionNoticeLabel"));
+        QVERIFY(notice != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(notice->text().contains(QStringLiteral("已提交审批")), 1500);
+        QVERIFY2(notice->text().contains(QStringLiteral("#45")), qPrintable(notice->text()));
+
+        // After the kill attempt the panel polls /tasks and lists the task.
+        api.routeBodies.insert(
+            QStringLiteral("/tasks?status=pending_approval&page_size=50"),
+            QByteArrayLiteral("{\"tasks\":[{\"id\":45,\"type\":\"kill\",\"command\":\"exit\","
+                              "\"status\":\"pending_approval\",\"created_by\":\"admin\","
+                              "\"created_at\":\"2026-12-20T12:24:28+08:00\"}]}"));
+        auto* refresh = view->findChild<QPushButton*>(QStringLiteral("sessionsRefreshBtn"));
+        QVERIFY(refresh != nullptr);
+        api.nextGetBody = QByteArrayLiteral("{\"agents\":[]}");
+        refresh->click();
+        QTRY_VERIFY_WITH_TIMEOUT(view->findChild<QPushButton*>(QStringLiteral("pendingApprove_45")) != nullptr, 1500);
+        auto* panel = view->findChild<QFrame*>(QStringLiteral("sessionsPendingTasksPanel"));
+        QVERIFY(panel != nullptr && panel->isVisibleTo(view));
     }
 };
 

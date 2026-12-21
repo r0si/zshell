@@ -599,11 +599,3 @@ func (s *Server) handleRuntimeModuleDispatch(c *gin.Context) {
 }
 
 // --- small helpers used by MQTT channel and module listing -----------------
-
-// runtimeModuleCount is a convenience used by health/diagnostic surfaces.
-func (s *Server) runtimeModuleCount() int {
-	if s == nil {
-		return 0
-	}
-	return len(s.runtimeModuleRegistry().list(time.Now()))
-}

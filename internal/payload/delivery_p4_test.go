@@ -66,6 +66,7 @@ func buildTestPE(t *testing.T, machine uint16, isDLL bool, importLibs []string) 
 	binary.LittleEndian.PutUint32(img[opt+56:], 0x2000)      // SizeOfImage
 	binary.LittleEndian.PutUint32(img[opt+60:], 0x200)       // SizeOfHeaders
 	binary.LittleEndian.PutUint16(img[opt+68:], 3)           // Subsystem CUI
+	binary.LittleEndian.PutUint32(img[opt+108:], 16)         // NumberOfRvaAndSizes
 	// data directory 1 = imports at opt+112+8
 	binary.LittleEndian.PutUint32(img[opt+112+8:], sectRVA)
 	binary.LittleEndian.PutUint32(img[opt+112+12:], uint32(20*(len(importLibs)+1)))
@@ -164,7 +165,7 @@ func TestBuildCHMStructure(t *testing.T) {
 		t.Fatalf("missing ITSF header")
 	}
 	version := binary.LittleEndian.Uint32(out[4:8])
-	hdrLen := binary.LittleEndian.Uint64(out[8:16])
+	hdrLen := binary.LittleEndian.Uint32(out[8:12])
 	dirOff := binary.LittleEndian.Uint64(out[0x48:0x50])
 	dirLen := binary.LittleEndian.Uint64(out[0x50:0x58])
 	contentOff := binary.LittleEndian.Uint64(out[0x58:0x60])
@@ -226,7 +227,7 @@ func TestBuildCHMStructure(t *testing.T) {
 	// The payload entry contents must be the exact bytes in content section.
 	e := found["report.pdf.exe"]
 	sec0 := out[contentOff:]
-	if e[0] != 0 || int(e[1]+e[2]) > len(sec0) {
+	if e[0] != 0 || e[1]+e[2] > len(sec0) {
 		t.Fatalf("payload entry %v out of content bounds (%d bytes)", e, len(sec0))
 	}
 	if !bytes.Equal(sec0[e[1]:e[1]+e[2]], payloadBytes) {

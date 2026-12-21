@@ -153,3 +153,67 @@ func TestApplyServerNetworkConfigEmpty(t *testing.T) {
 	// Must not panic with an empty blob.
 	applyServerNetworkConfig("")
 }
+
+// A server snapshot with empty malleable fields must CLEAR the runtime
+// malleable shaping configured at build time (profile switched off), while an
+// older message without MalleableSnapshot keeps the conservative merge.
+func TestApplyServerNetworkConfigClearsMalleableOnSnapshot(t *testing.T) {
+	secret := make([]byte, 32)
+	for i := range secret {
+		secret[i] = byte(0x30 + i)
+	}
+	prevReg := RegSecretStr
+	RegSecretStr = base64.StdEncoding.EncodeToString(secret)
+	defer func() { RegSecretStr = prevReg }()
+
+	prevPre, prevApp, prevDecode := MalleablePrepend, MalleableAppend, MalleableRespDecode
+	prevPlace, prevReqPre, prevReqHeaders := MalleablePlacementStr, MalleableRequestPrepend, MalleableRequestHeaders
+	prevPool, prevUA := RequestHeaderPoolStr, UserAgentsStr
+	defer func() {
+		MalleablePrepend, MalleableAppend, MalleableRespDecode = prevPre, prevApp, prevDecode
+		MalleablePlacementStr, MalleableRequestPrepend, MalleableRequestHeaders = prevPlace, prevReqPre, prevReqHeaders
+		RequestHeaderPoolStr, UserAgentsStr = prevPool, prevUA
+		reparseMalleableTransforms()
+	}()
+
+	MalleablePrepend, MalleableAppend = "<html>", "</html>"
+	MalleableRespDecode = "base64;xor:k"
+	reparseMalleableTransforms()
+	MalleablePlacementStr = `[{"target":"query:id","chain":"base64"}]`
+	MalleableRequestPrepend = "REQ>"
+	MalleableRequestHeaders = map[string]string{"X-Old": "1"}
+	RequestHeaderPoolStr = "X-Old: 1"
+	UserAgentsStr = "OldUA/1.0"
+
+	nc := &protocol.NetworkConfig{MalleableSnapshot: true}
+	b64, err := protocol.EncryptNetworkConfig(secret, nc)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	applyServerNetworkConfig(b64)
+	if MalleablePrepend != "" || MalleableAppend != "" || MalleableRespDecode != "" {
+		t.Fatalf("cover/decode not cleared: %q %q %q", MalleablePrepend, MalleableAppend, MalleableRespDecode)
+	}
+	if len(malleableRespDecodeSteps) != 0 {
+		t.Fatalf("cached decode steps survived clear: %+v", malleableRespDecodeSteps)
+	}
+	if MalleablePlacementStr != "" || MalleableRequestPrepend != "" || len(MalleableRequestHeaders) != 0 {
+		t.Fatalf("request/placement not cleared: %q %q %v", MalleablePlacementStr, MalleableRequestPrepend, MalleableRequestHeaders)
+	}
+	if RequestHeaderPoolStr != "" || UserAgentsStr != "" {
+		t.Fatalf("pools not cleared: %q %q", RequestHeaderPoolStr, UserAgentsStr)
+	}
+
+	// Older server (no snapshot flag): non-empty fields still apply, empty
+	// fields leave the current values alone.
+	MalleablePrepend = "<html>"
+	old := &protocol.NetworkConfig{MalleablePrepend: "<new>", MalleableAppend: ""}
+	b64, err = protocol.EncryptNetworkConfig(secret, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyServerNetworkConfig(b64)
+	if MalleablePrepend != "<new>" {
+		t.Fatalf("non-snapshot prepend = %q, want <new>", MalleablePrepend)
+	}
+}

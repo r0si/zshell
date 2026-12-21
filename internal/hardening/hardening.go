@@ -146,15 +146,15 @@ type EvasionSelfCheck struct {
 	UPX bool `json:"upx"`
 	// PE timestamp / section / import randomization choices, echoed as applied
 	// or as "keep"/"default" so an operator can see what was NOT done.
-	PETimestampMode string `json:"pe_timestamp_mode,omitempty"`
-	PESectionMode   string `json:"pe_section_mode,omitempty"`
-	PEImportMode    string `json:"pe_imports_mode,omitempty"`
-	PEArtifactsStrip bool `json:"pe_artifacts_strip"`
+	PETimestampMode  string `json:"pe_timestamp_mode,omitempty"`
+	PESectionMode    string `json:"pe_section_mode,omitempty"`
+	PEImportMode     string `json:"pe_imports_mode,omitempty"`
+	PEArtifactsStrip bool   `json:"pe_artifacts_strip"`
 	// Icon / version resource was requested or injected.
 	PEVersionResource bool `json:"pe_version_resource,omitempty"`
 	// Authenticode signing outcome.
-	Signed           bool   `json:"signed"`
-	SignatureStatus  string `json:"signature_status,omitempty"`
+	Signed          bool   `json:"signed"`
+	SignatureStatus string `json:"signature_status,omitempty"`
 	// Agent module profile: slim (slim transport stack) and the module list.
 	Slim bool `json:"slim"`
 	// Modules lists the agent modules compiled in ("all" when none excluded).
@@ -170,24 +170,24 @@ type EvasionSelfCheck struct {
 // SelfCheckConfig carries the inputs the report needs. Pointer booleans keep
 // "not requested" distinct from "requested and false".
 type SelfCheckConfig struct {
-	Profile          string
-	Format           string
-	Platform         string
-	Slim             bool
-	Modules          []string
-	GarbleRequested  bool
-	UPXRequested     bool
-	PETimestampMode  string
-	PESectionMode    string
-	PEImportMode     string
-	PEImportApplied  bool
-	PEArtifactsStrip bool
+	Profile            string
+	Format             string
+	Platform           string
+	Slim               bool
+	Modules            []string
+	GarbleRequested    bool
+	UPXRequested       bool
+	PETimestampMode    string
+	PESectionMode      string
+	PEImportMode       string
+	PEImportApplied    bool
+	PEArtifactsStrip   bool
 	PETimestampApplied bool
-	PESectionApplied bool
-	PEVersionApplied bool
-	Signed           bool
-	SignatureStatus  string
-	Hardened         Report
+	PESectionApplied   bool
+	PEVersionApplied   bool
+	Signed             bool
+	SignatureStatus    string
+	Hardened           Report
 }
 
 // BuildEvasionSelfCheck assembles the report from measured values. garble and
@@ -195,24 +195,24 @@ type SelfCheckConfig struct {
 // when those tools succeeded), PE flags from what ran in finalizePE.
 func BuildEvasionSelfCheck(c SelfCheckConfig) EvasionSelfCheck {
 	out := EvasionSelfCheck{
-		Profile:           c.Profile,
-		GoFingerprintScrub: c.Hardened.GoBuildInfoMagicZeroed > 0 || c.Hardened.GoBuildIDZeroed > 0 || c.Hardened.GoVersionStringsZeroed > 0,
+		Profile:                c.Profile,
+		GoFingerprintScrub:     c.Hardened.GoBuildInfoMagicZeroed > 0 || c.Hardened.GoBuildIDZeroed > 0 || c.Hardened.GoVersionStringsZeroed > 0,
 		GoBuildInfoMagicZeroed: c.Hardened.GoBuildInfoMagicZeroed,
 		GoBuildIDZeroed:        c.Hardened.GoBuildIDZeroed,
 		GoVersionStringsZeroed: c.Hardened.GoVersionStringsZeroed,
-		Garble:            c.GarbleRequested,
-		UPX:               c.UPXRequested,
-		PETimestampMode:   c.PETimestampMode,
-		PESectionMode:     c.PESectionMode,
-		PEImportMode:      c.PEImportMode,
-		PEArtifactsStrip:  c.PEArtifactsStrip,
-		PEVersionResource: c.PEVersionApplied,
-		Signed:            c.Signed,
-		SignatureStatus:   c.SignatureStatus,
-		Slim:              c.Slim,
-		Modules:           c.Modules,
-		Format:            c.Format,
-		Platform:          c.Platform,
+		Garble:                 c.GarbleRequested,
+		UPX:                    c.UPXRequested,
+		PETimestampMode:        c.PETimestampMode,
+		PESectionMode:          c.PESectionMode,
+		PEImportMode:           c.PEImportMode,
+		PEArtifactsStrip:       c.PEArtifactsStrip,
+		PEVersionResource:      c.PEVersionApplied,
+		Signed:                 c.Signed,
+		SignatureStatus:        c.SignatureStatus,
+		Slim:                   c.Slim,
+		Modules:                c.Modules,
+		Format:                 c.Format,
+		Platform:               c.Platform,
 	}
 	if c.PETimestampApplied && c.PETimestampMode != "" {
 		out.PETimestampMode += " (applied)"
@@ -259,12 +259,12 @@ func ScrubSummary(r Report) string {
 // BuildInfoMagicZeroed reports whether a binary still carries the magic. Used
 // by tests and operators to verify the scrub.
 func BuildInfoMagicZeroed(data []byte) bool {
-	return bytes.Index(data, GoFingerprintMagic) < 0
+	return !bytes.Contains(data, GoFingerprintMagic)
 }
 
 // BuildIDAbsent reports whether no "Go build ID: " record remains.
 func BuildIDAbsent(data []byte) bool {
-	return bytes.Index(data, buildIDPrefix) < 0
+	return !bytes.Contains(data, buildIDPrefix)
 }
 
 // goVersionCount returns how many goX.Y strings remain (for tests).

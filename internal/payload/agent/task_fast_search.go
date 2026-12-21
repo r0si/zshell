@@ -186,7 +186,7 @@ func resolveUSNParentPaths(root string, table map[uint64]usnRecord, candidates [
 			return ""
 		}
 		var p string
-		if r.ParentFileReferenceNumber == 0 || r.FileReferenceNumber == r.ParentFileReferenceNumber {
+		if r.Name == "." || r.ParentFileReferenceNumber == 0 || r.FileReferenceNumber == r.ParentFileReferenceNumber {
 			p = root
 		} else {
 			parent := resolve(r.ParentFileReferenceNumber, depth+1)

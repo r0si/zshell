@@ -74,7 +74,7 @@ func readUSNRecords(opts fastSearchOpts) ([]usnRecord, int, bool, string, error)
 		// here; the caller falls back to the directory walk.
 		return nil, 0, false, "", fmt.Errorf("open %s: %v", device, err)
 	}
-	defer syscall.CloseHandle(handle)
+	defer func() { _ = syscall.CloseHandle(handle) }()
 
 	inBuf := make([]byte, 24)
 	outBuf := make([]byte, fastSearchUSNBufferSize)

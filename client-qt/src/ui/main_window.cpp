@@ -4,6 +4,7 @@
 #include "core/version.h"
 #include "net/server_launcher.h"
 #include "net/transport_iface.h"
+#include "ui/theme/style_property.h"
 #include "ui/theme/svg_icon_provider.h"
 #include "ui/theme/theme_tokens.h"
 #include "ui/views/ai_console_view.h"
@@ -132,9 +133,8 @@ int pageIndexFor(WorkDomain domain) {
 
 QFrame* makeStatusSeparator(QWidget* parent) {
     auto* sep = new QFrame(parent);
-    sep->setFrameShape(QFrame::VLine);
-    sep->setFixedHeight(14);
-    sep->setStyleSheet(QStringLiteral("color: #D1D5DB;"));
+    sep->setProperty("role", QStringLiteral("statusSeparator"));
+    sep->setFixedSize(1, 14);
     return sep;
 }
 
@@ -304,7 +304,6 @@ void MainWindow::setupNavRail(QWidget* parent) {
     navScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     navScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     navScroll->viewport()->setAutoFillBackground(false);
-    navScroll->setStyleSheet(QStringLiteral("QScrollArea#navScroll, QScrollArea#navScroll > QWidget > QWidget { background: transparent; }"));
     navScroll->setMinimumHeight(0);
 
     auto* navItemsHost = new QWidget(navScroll);
@@ -412,7 +411,10 @@ void MainWindow::setupStatusBar() {
     layout->addWidget(makeStatusSeparator(container));
 
     m_wsDotLabel = new QLabel(container);
+    m_wsDotLabel->setObjectName(QStringLiteral("wsStatusDot"));
     m_wsDotLabel->setFixedSize(8, 8);
+    m_wsDotLabel->setProperty("role", QStringLiteral("statusDot"));
+    m_wsDotLabel->setProperty("tone", QStringLiteral("neutral"));
     layout->addWidget(m_wsDotLabel);
 
     m_wsStatusLabel = new QLabel(tr("WS 离线"), container);
@@ -833,8 +835,8 @@ void MainWindow::refreshStatusBar() {
 
     m_serverUrlLabel->setText(urlText.isEmpty() ? tr("未连接") : urlText);
 
-    const QColor dotColor = wsConnected ? theme::Tokens::pillOnlineFg : theme::Tokens::pillOfflineFg;
-    m_wsDotLabel->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 4px;").arg(dotColor.name()));
+    theme::setStyleProperty(m_wsDotLabel, "tone",
+                            wsConnected ? QStringLiteral("online") : QStringLiteral("offline"));
 
     if (wsConnected) {
         m_wsStatusLabel->setText(latencyMs >= 0

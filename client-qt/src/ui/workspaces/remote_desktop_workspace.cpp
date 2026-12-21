@@ -170,6 +170,13 @@ RemoteDesktopWorkspace::~RemoteDesktopWorkspace() {
     if (m_pollTimer) {
         m_pollTimer->stop();
     }
+    if (m_liveClient && (m_liveActive || m_pendingLiveStart || m_liveClient->isActive())) {
+        // Tell the server (and agent) to release the live session instead of
+        // waiting for its idle timeout. Detach this workspace first: the
+        // destructor is already running and must not receive status signals.
+        QObject::disconnect(m_liveClient, nullptr, this, nullptr);
+        m_liveClient->stop();
+    }
 }
 
 void RemoteDesktopWorkspace::setupUi() {
@@ -1824,10 +1831,19 @@ void RemoteDesktopWorkspace::onClipboardHistoryReceived(const QJsonArray& items,
 void RemoteDesktopWorkspace::onClipboardReceived(const QString& text,
                                                  const QString& source,
                                                  bool truncated) {
+    const QString previous = m_lastClipboardText;
     m_lastClipboardText = text;
     m_lastClipboardSource = source;
-    if (m_clipboardEdit && m_clipboardEdit->toPlainText() != text) {
-        m_clipboardEdit->setPlainText(text);
+    if (m_clipboardEdit) {
+        const QString current = m_clipboardEdit->toPlainText();
+        // Automatic agent updates must not clobber a draft the operator is
+        // editing and has not sent yet. Explicit loads (history entry chosen
+        // by the operator, confirmation of their own send) still replace it.
+        const bool explicitLoad = source == QLatin1String("operator") || source == QLatin1String("history");
+        const bool untouched = current.isEmpty() || current == previous;
+        if (current != text && (explicitLoad || untouched)) {
+            m_clipboardEdit->setPlainText(text);
+        }
     }
     const int bytes = text.toUtf8().size();
     if (source == QLatin1String("operator")) {

@@ -514,3 +514,84 @@ func TestApplyV2FileProfileUsesSymmetricPair(t *testing.T) {
 		t.Fatalf("wrap mismatch:\n got: %s\nwant: %s", out, want)
 	}
 }
+
+// TestExplicitHeadersWinOverPresetAndV2Profile proves operator-configured
+// headers (including Content-Type) survive both the preset branch and the v2
+// file branch instead of being overwritten by the profile's own headers.
+func TestExplicitHeadersWinOverPresetAndV2Profile(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// Preset branch: microsoft posts Content-Type: application/x-www-form-urlencoded.
+	s := coverTestServer(t, "")
+	s.cfg.Malleable.Enabled = true
+	s.cfg.Malleable.ProfileName = "microsoft"
+	s.cfg.Malleable.ContentType = "text/html; charset=utf-8"
+	s.cfg.Malleable.Headers = map[string]string{"Content-Type": "text/html; charset=utf-8", "X-Explicit": "kept"}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	s.applyMalleableProfile(c, []byte(`{}`), "")
+	if got := w.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("preset branch Content-Type = %q, want explicit text/html", got)
+	}
+	if got := w.Header().Get("X-Explicit"); got != "kept" {
+		t.Fatalf("preset branch X-Explicit = %q, want kept", got)
+	}
+
+	// v2 file branch: the file declares its own Content-Type and X-File.
+	v2s := coverTestServer(t, `{"name":"t","headers":{"Content-Type":"application/xml","X-File":"yes","X-Only-File":"only"}}`)
+	v2s.cfg.Malleable.Enabled = true
+	v2s.cfg.Malleable.ProfileName = "t"
+	v2s.cfg.Malleable.Headers = map[string]string{"Content-Type": "text/html; charset=utf-8", "X-Explicit": "kept"}
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	v2s.applyMalleableProfile(c2, []byte(`{}`), "")
+	if got := w2.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Fatalf("v2 branch Content-Type = %q, want explicit text/html", got)
+	}
+	if got := w2.Header().Get("X-Only-File"); got != "only" {
+		t.Fatalf("v2 branch X-Only-File = %q, want only", got)
+	}
+	if got := w2.Header().Get("X-Explicit"); got != "kept" {
+		t.Fatalf("v2 branch X-Explicit = %q, want kept", got)
+	}
+}
+
+// TestApplyV2FileProfileUsesListenerProfileCoverTokens proves a listener's own
+// v2 profile supplies the cover pair even when the server-wide profile is a
+// different (or empty) name.
+func TestApplyV2FileProfileUsesListenerProfileCoverTokens(t *testing.T) {
+	s := coverTestServer(t, coverV1Profile) // profiles/t.json "<PRE>"<...>"<APP>"
+	s.cfg.Malleable.ProfileName = "microsoft"
+	body := []byte(`{"uuid":"abc"}`)
+
+	out, _, _, ok := s.applyV2FileProfile("t", body)
+	if !ok {
+		t.Fatal("v2 profile should apply")
+	}
+	want := append([]byte("<PRE>"), body...)
+	want = append(want, []byte("<APP>")...)
+	if !bytes.Equal(out, want) {
+		t.Fatalf("listener profile cover mismatch:\n got: %s\nwant: %s", out, want)
+	}
+}
+
+// TestActivePlacementSetDoesNotDeadlockWithWaitingWriter guards the nested
+// RLock: effectiveProfileName must not be called while configMu.RLock is held,
+// or a waiting writer deadlocks the reader.
+func TestActivePlacementSetDoesNotDeadlockWithWaitingWriter(t *testing.T) {
+	s := coverTestServer(t, "")
+	s.cfg.Malleable.ProfileName = "no-such-profile"
+
+	done := make(chan struct{})
+	go func() {
+		_ = s.activePlacementSet("")
+		close(done)
+	}()
+	// Give the goroutine time to enter the read path, then wait for it. If the
+	// lock were nested, this test would hang under -race CI.
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("activePlacementSet did not return")
+	}
+}

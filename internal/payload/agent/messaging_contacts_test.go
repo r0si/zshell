@@ -139,6 +139,17 @@ func buildNTQQFixture(t *testing.T, pass []byte, plain []byte, pages int) []byte
 	if _, err := rand.Read(salt); err != nil {
 		t.Fatal(err)
 	}
+	key := pbkdf2.Key(pass, salt, qqNTKDFIter, qqNTKeyLen, sha512.New)
+	return buildNTQQFixtureWithKey(t, salt, key, plain, pages)
+}
+
+// buildNTQQFixtureWithKey builds the same container for a caller-supplied raw
+// 32-byte page key (current NTQQ builds) and database salt.
+func buildNTQQFixtureWithKey(t *testing.T, salt, key, plain []byte, pages int) []byte {
+	t.Helper()
+	if len(salt) != qqNTSaltLen || len(key) != qqNTKeyLen {
+		t.Fatalf("salt/key lengths = %d/%d, want %d/%d", len(salt), len(key), qqNTSaltLen, qqNTKeyLen)
+	}
 	header := make([]byte, 1024)
 	copy(header, "SQLite header 3\x00")
 	header[16], header[17] = 0x10, 0x00
@@ -146,7 +157,6 @@ func buildNTQQFixture(t *testing.T, pass []byte, plain []byte, pages int) []byte
 	copy(header[32:], "QQ_NT DB")
 	copy(header[0xb1:], "1.1.0.1")
 	copy(header[0xba:], "HMAC_SHA1")
-	key := pbkdf2.Key(pass, salt, qqNTKDFIter, qqNTKeyLen, sha512.New)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		t.Fatal(err)
@@ -256,12 +266,22 @@ func TestNTQQNumericTableContactsMergesProfileInfo(t *testing.T) {
 	defer db.Close()
 	stmts := []string{
 		`CREATE TABLE buddy_list ("1000" TEXT, "1001" TEXT, "1002" INTEGER, "25007" INTEGER)`,
-		`INSERT INTO buddy_list VALUES ('u_a', 'qid_old', 10001, NULL)`,
+		`INSERT INTO buddy_list VALUES ('u_a', '', 10001, NULL)`,
 		`CREATE TABLE profile_info_v6 ("1001" TEXT, "1002" INTEGER, "20002" TEXT, "20009" TEXT, "20011" TEXT)`,
 		`INSERT INTO profile_info_v6 ("1001", "1002", "20002", "20009", "20011") VALUES ('qid_10001', 10001, 'Alice昵称', '老同学', '签名')`,
 		`INSERT INTO profile_info_v6 ("1001", "1002", "20002", "20009", "20011") VALUES (NULL, 10002, 'Bob', '', '')`,
+		`INSERT INTO profile_info_v6 ("1001", "1002", "20002", "20009", "20011") VALUES ('stranger', 10003, '路人', '', '')`,
+		`INSERT INTO buddy_list VALUES ('u_b', '', 10004, NULL)`,
 		`CREATE TABLE group_detail_info_ver1 ("60001" INTEGER, "60007" TEXT, "60026" TEXT)`,
 		`INSERT INTO group_detail_info_ver1 ("60001", "60007", "60026") VALUES (20001, '项目群', '客户群备注')`,
+		`INSERT INTO group_detail_info_ver1 ("60001", "60007", "60026") VALUES (20002, '不是我的群', '')`,
+		`CREATE TABLE group_list ("60001" INTEGER, "60007" TEXT, "60026" TEXT)`,
+		`INSERT INTO group_list VALUES (20001, '', '')`,
+		`CREATE TABLE group_member3 ("60001" INTEGER, "1002" INTEGER, "20002" TEXT, "64003" TEXT, "64010" INTEGER, "64016" INTEGER)`,
+		`INSERT INTO group_member3 VALUES (20001, 10001, '群内甲', '群名片', 1, 0)`,
+		`INSERT INTO group_member3 VALUES (20001, 10003, '群内乙', '', 0, 0)`,
+		`INSERT INTO group_member3 VALUES (20001, 10002, '已退群', '', 0, 1)`,
+		`INSERT INTO group_member3 VALUES (20001, NULL, NULL, NULL, 0, 0)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -270,8 +290,8 @@ func TestNTQQNumericTableContactsMergesProfileInfo(t *testing.T) {
 	}
 	_ = db.Close()
 	contacts := qqNTQQReadDBContacts(plainPath, "profile_info.db")
-	if len(contacts) != 3 {
-		t.Fatalf("contacts = %+v, want 2 friends + 1 group", contacts)
+	if len(contacts) != 5 {
+		t.Fatalf("contacts = %+v, want 2 friends + 1 group + 2 active members", contacts)
 	}
 	by := map[string]qqContact{}
 	for _, c := range contacts {
@@ -280,11 +300,96 @@ func TestNTQQNumericTableContactsMergesProfileInfo(t *testing.T) {
 	if c := by["friend:10001"]; c.Nickname != "Alice昵称" || c.Remark != "老同学" || c.Alias != "qid_10001" {
 		t.Fatalf("friend 10001 = %+v", c)
 	}
-	if c := by["friend:10002"]; c.Nickname != "Bob" || c.Remark != "" {
-		t.Fatalf("friend 10002 = %+v", c)
+	if c, ok := by["friend:10002"]; ok {
+		t.Fatalf("a profile cache entry that is not in buddy_list became a friend: %+v", c)
+	}
+	if c, ok := by["friend:10003"]; ok {
+		t.Fatalf("a stranger from profile_info_v6 became a friend: %+v", c)
+	}
+	if c := by["friend:10004"]; c.UIN != "10004" || c.Nickname != "" {
+		t.Fatalf("buddy without profile row = %+v", c)
 	}
 	if c := by["group:20001"]; c.Nickname != "项目群" || c.Remark != "客户群备注" {
 		t.Fatalf("group 20001 = %+v", c)
+	}
+	if c, ok := by["group:20002"]; ok {
+		t.Fatalf("a cached group_detail_info row that is not in group_list became a joined group: %+v", c)
+	}
+	if c, ok := by["group_member:10002"]; ok {
+		t.Fatalf("a quit member was exported: %+v", c)
+	}
+	var members []qqContact
+	for _, c := range contacts {
+		if c.Kind == "group_member" && c.Group == "20001" {
+			members = append(members, c)
+		}
+	}
+	if len(members) != 2 {
+		t.Fatalf("active members = %+v, want 2", members)
+	}
+	seenMember := false
+	for _, c := range members {
+		if c.UIN == "10001" {
+			seenMember = true
+			if c.Nickname != "群内甲" || c.Remark != "群名片" || c.Admin != "1" {
+				t.Fatalf("member 10001 = %+v", c)
+			}
+		}
+	}
+	if !seenMember {
+		t.Fatalf("an account that is both a friend and a group member was dropped from members: %+v", members)
+	}
+}
+
+func TestNTQQOpenWithRawKey(t *testing.T) {
+	salt := make([]byte, qqNTSaltLen)
+	key := make([]byte, qqNTKeyLen)
+	for i := range salt {
+		salt[i] = byte(i*7 + 1)
+	}
+	for i := range key {
+		key[i] = byte(i*13 + 5)
+	}
+	plain := make([]byte, 2*qqNTPageSize)
+	plain[0] = 0x0d
+	binary.BigEndian.PutUint16(plain[16:18], uint16(qqNTPageSize))
+	for i := 100; i < len(plain); i++ {
+		plain[i] = byte(i % 239)
+	}
+	enc := buildNTQQFixtureWithKey(t, salt, key, plain, 2)
+	path := filepath.Join(t.TempDir(), "profile_info.db")
+	if err := os.WriteFile(path, enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := qqNTSaltHex(path); got != hex.EncodeToString(salt) {
+		t.Fatalf("salt hex = %q, want %x", got, salt)
+	}
+	out, _, err := qqNTQQOpenWithKey(path, key)
+	if err != nil {
+		t.Fatalf("raw key open: %v", err)
+	}
+	if string(out[:16]) != "SQLite format 3\x00" || len(out) != len(plain) {
+		t.Fatalf("plaintext header/size wrong: %q len=%d", out[:16], len(out))
+	}
+	for pg := 0; pg < 2; pg++ {
+		a := plain[pg*qqNTPageSize : (pg+1)*qqNTPageSize]
+		b := out[pg*qqNTPageSize : (pg+1)*qqNTPageSize]
+		start := 0
+		if pg == 0 {
+			start = qqNTSaltLen
+		}
+		if string(a[start:4048]) != string(b[start:4048]) {
+			t.Fatalf("page %d usable region mismatch", pg+1)
+		}
+	}
+	wrong := append([]byte(nil), key...)
+	wrong[0] ^= 0xff
+	if _, _, err := qqNTQQOpenWithKey(path, wrong); err == nil {
+		t.Fatal("wrong raw key opened the database")
+	}
+	// A legacy passphrase must not be mistaken for a raw key.
+	if _, _, err := qqNTQQOpenWithKey(path, []byte("Ab3xYz91QwEr7kLm")); err == nil {
+		t.Fatal("short passphrase opened a raw-key database")
 	}
 }
 
@@ -497,8 +602,8 @@ func TestNTQQExportReportsMissingPassphrase(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := qqNTKeyExtractor
-	qqNTKeyExtractor = func(containers []string) ([][]byte, error) {
-		return nil, errTestNoClient
+	qqNTKeyExtractor = func(containers []string) (qqNTKeys, error) {
+		return qqNTKeys{}, errTestNoClient
 	}
 	defer func() { qqNTKeyExtractor = orig }()
 	out := exportQQContactsDecrypted([]string{root})
@@ -507,5 +612,192 @@ func TestNTQQExportReportsMissingPassphrase(t *testing.T) {
 	}
 	if !strings.Contains(out, "# total_contacts=0") {
 		t.Fatalf("missing total line:\n%s", out)
+	}
+}
+
+// The decrypted export must open each database with the raw key recovered for
+// its salt, emit JSON Lines before the diagnostic comments, and keep the
+// envelope inside the server's result budget.
+func TestNTQQExportDecryptsWithRawKeys(t *testing.T) {
+	root := t.TempDir()
+	ntDB := filepath.Join(root, "10001", "nt_qq", "nt_db")
+	if err := os.MkdirAll(ntDB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plainPath := filepath.Join(t.TempDir(), "profile_info.db")
+	db, err := sql.Open("sqlite", plainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE buddy_list ("1000" TEXT, "1001" TEXT, "1002" INTEGER, "25007" INTEGER)`,
+		`INSERT INTO buddy_list VALUES ('u_a', '', 10001, NULL)`,
+		`CREATE TABLE profile_info_v6 ("1001" TEXT, "1002" INTEGER, "20002" TEXT, "20009" TEXT, "20011" TEXT)`,
+		`INSERT INTO profile_info_v6 ("1001", "1002", "20002", "20009", "20011") VALUES ('qid_10001', 10001, 'Alice昵称', '老同学', '签名')`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("exec %q: %v", s, err)
+		}
+	}
+	_ = db.Close()
+	plain, err := os.ReadFile(plainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt := make([]byte, qqNTSaltLen)
+	key := make([]byte, qqNTKeyLen)
+	for i := range salt {
+		salt[i] = byte(i*11 + 3)
+	}
+	for i := range key {
+		key[i] = byte(i*17 + 7)
+	}
+	pages := (len(plain) + qqNTPageSize - 1) / qqNTPageSize
+	enc := buildNTQQFixtureWithKey(t, salt, key, plain, pages)
+	if err := os.WriteFile(filepath.Join(ntDB, "profile_info.db"), enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orig := qqNTKeyExtractor
+	qqNTKeyExtractor = func(containers []string) (qqNTKeys, error) {
+		return qqNTKeys{RawKeys: map[string][]byte{hex.EncodeToString(salt): key}}, nil
+	}
+	defer func() { qqNTKeyExtractor = orig }()
+
+	out := exportQQContactsDecrypted([]string{root})
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) == 0 || lines[0] != "=== qq contacts ===" {
+		t.Fatalf("missing envelope header:\n%s", out)
+	}
+	var rows []qqContact
+	var diag []string
+	for _, line := range lines[1:] {
+		switch {
+		case strings.HasPrefix(line, "{"):
+			if len(diag) > 0 {
+				t.Fatalf("JSON row emitted after diagnostic lines: %q\n%s", line, out)
+			}
+			var c qqContact
+			if err := json.Unmarshal([]byte(line), &c); err != nil {
+				t.Fatalf("bad JSON row %q: %v", line, err)
+			}
+			rows = append(rows, c)
+		case strings.HasPrefix(line, "#"):
+			diag = append(diag, line)
+		}
+	}
+	if len(rows) != 1 || rows[0].UIN != "10001" || rows[0].Nickname != "Alice昵称" || rows[0].Remark != "老同学" || rows[0].Kind != "friend" {
+		t.Fatalf("rows = %+v, want the one friend enriched from profile_info_v6\n%s", rows, out)
+	}
+	joined := strings.Join(diag, "\n")
+	for _, want := range []string{"# total_contacts=1", "# ntqq_keys: 1 raw page key(s)", "# ntqq_decrypt: 1 ok, 0 failed"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("diagnostics missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(joined, "decrypt_error") {
+		t.Fatalf("successful raw-key export reported a decrypt error:\n%s", out)
+	}
+}
+
+// A host that has both WeChat 4.x and legacy 3.x data must get one envelope:
+// all JSON rows first (deduped by wxid), then the diagnostic comments, with
+// "# total_contacts" equal to the rows actually emitted.
+func TestExportWeChatContacts4MergesLegacyRowsBeforeDiagnostics(t *testing.T) {
+	root := t.TempDir()
+	accDir := filepath.Join(root, "xwechat_files", "wxid_self_1a2b", "db_storage", "contact")
+	if err := os.MkdirAll(accDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 4.x encrypted database: one contact wxid_c1.
+	plain4 := buildWx4PlaintextContactDB(t)
+	pages := len(plain4) / sqlV4PageSize
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i + 0x51)
+	}
+	enc := buildWx4Fixture(t, key, plain4, pages)
+	saltHex := hex.EncodeToString(enc[:16])
+	v4DB := filepath.Join(accDir, "contact.db")
+	if err := os.WriteFile(v4DB, enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orig := wechat4KeyExtractor
+	wechat4KeyExtractor = func(roots []string) (map[string][]byte, error) {
+		return map[string][]byte{saltHex: key}, nil
+	}
+	defer func() { wechat4KeyExtractor = orig }()
+
+	// Legacy 3.x plaintext database: one duplicate (wxid_c1, must be dropped in
+	// favour of the 4.x row) and one unique wxid_l1.
+	legacyDir := filepath.Join(t.TempDir(), "WeChat Files", "wxid_old", "Msg")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyDB := filepath.Join(legacyDir, "MicroMsg.db")
+	db, err := sql.Open("sqlite", legacyDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE rcontact (username TEXT, alias TEXT, nick_name TEXT, remark TEXT, type INTEGER)`,
+		`CREATE TABLE MSG (StrTalker TEXT)`,
+		`INSERT INTO rcontact VALUES ('wxid_c1','dup','dup','',0)`,
+		`INSERT INTO rcontact VALUES ('wxid_l1','legacy_wx','老李','李师傅',0)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+	db.Close()
+
+	out := exportWeChatContacts4From([]string{legacyDB, v4DB}, []string{root})
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) == 0 || lines[0] != "=== wechat contacts ===" {
+		t.Fatalf("missing envelope header:\n%s", out)
+	}
+	var rows []wechatContact
+	var diag []string
+	for _, line := range lines[1:] {
+		switch {
+		case strings.HasPrefix(line, "{"):
+			if len(diag) > 0 {
+				t.Fatalf("JSON row %q emitted after diagnostic lines %v\n%s", line, diag, out)
+			}
+			var c wechatContact
+			if err := json.Unmarshal([]byte(line), &c); err != nil {
+				t.Fatalf("bad JSON row %q: %v", line, err)
+			}
+			rows = append(rows, c)
+		case strings.HasPrefix(line, "#"):
+			diag = append(diag, line)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2 (wxid_c1 deduped + wxid_l1): %+v\n%s", len(rows), rows, out)
+	}
+	sawLegacy, sawTotal := false, false
+	for _, d := range diag {
+		if d == "# total_contacts=2" {
+			sawTotal = true
+		}
+		if strings.Contains(d, "decrypted_dbs=") || strings.Contains(d, "decrypt_error") {
+			sawLegacy = true
+		}
+	}
+	if !sawTotal {
+		t.Fatalf("missing/recomputed total_contacts:\n%s", out)
+	}
+	if !sawLegacy {
+		t.Fatalf("missing v4 decrypt diagnostics:\n%s", out)
+	}
+	for _, r := range rows {
+		if r.Wxid == "wxid_c1" && r.Remark != "备注C" {
+			t.Fatalf("4.x row should win the dedupe, got %+v", r)
+		}
+		if r.Wxid == "wxid_l1" && r.Nickname != "老李" {
+			t.Fatalf("legacy row lost fields: %+v", r)
+		}
 	}
 }

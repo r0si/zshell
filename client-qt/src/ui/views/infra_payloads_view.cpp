@@ -60,14 +60,20 @@ theme::PillKind listenerStatusPill(const QString& status) {
     if (s == QLatin1String("stopped") || s == QLatin1String("offline") || s == QLatin1String("error")) {
         return theme::PillKind::Offline;
     }
+    if (s == QLatin1String("starting") || s == QLatin1String("stopping")) {
+        return theme::PillKind::Sleep;
+    }
     return theme::PillKind::Online;
 }
 
 theme::PillKind buildStatusPill(const QString& status) {
     const QString s = status.trimmed().toLower();
-    if (s == QLatin1String("success") || s == QLatin1String("completed")) return theme::PillKind::Online;
-    if (s == QLatin1String("building") || s == QLatin1String("pending")) return theme::PillKind::Sleep;
-    if (s == QLatin1String("failed") || s == QLatin1String("error")) return theme::PillKind::Offline;
+    if (s == QLatin1String("success") || s == QLatin1String("completed") ||
+        s == QLatin1String("succeeded")) return theme::PillKind::Online;
+    if (s == QLatin1String("building") || s == QLatin1String("pending") ||
+        s == QLatin1String("queued") || s == QLatin1String("running")) return theme::PillKind::Sleep;
+    if (s == QLatin1String("failed") || s == QLatin1String("error") ||
+        s == QLatin1String("cancelled") || s == QLatin1String("canceled")) return theme::PillKind::Offline;
     return theme::PillKind::Neutral;
 }
 
@@ -276,6 +282,21 @@ QWidget* InfraPayloadsView::createPayloadsPage() {
     });
     m_quickFormatCombo->setToolTip(tr("输出格式：exe/dll/shellcode/ps1 → POST /generate/<格式>；linux → POST /generate/linux"));
     quickBar->addWidget(m_quickFormatCombo);
+
+    m_quickDisguiseCombo = new QComboBox(page);
+    m_quickDisguiseCombo->setObjectName(QStringLiteral("infraQuickDisguiseCombo"));
+    m_quickDisguiseCombo->addItem(tr("无伪装"), QString());
+    m_quickDisguiseCombo->addItem(tr("ZIP (.zip.exe)"), QStringLiteral("zip"));
+    m_quickDisguiseCombo->addItem(tr("PDF (.pdf.exe)"), QStringLiteral("pdf"));
+    m_quickDisguiseCombo->addItem(tr("Word (.docx.exe)"), QStringLiteral("doc"));
+    m_quickDisguiseCombo->addItem(tr("Excel (.xlsx.exe)"), QStringLiteral("xls"));
+    m_quickDisguiseCombo->addItem(tr("JPG (.jpg.exe)"), QStringLiteral("jpg"));
+    m_quickDisguiseCombo->addItem(tr("PNG (.png.exe)"), QStringLiteral("png"));
+    m_quickDisguiseCombo->addItem(tr("TXT (.txt.exe)"), QStringLiteral("txt"));
+    m_quickDisguiseCombo->addItem(tr("文件夹图标"), QStringLiteral("folder"));
+    m_quickDisguiseCombo->addItem(tr("Chrome 安装包"), QStringLiteral("chrome"));
+    m_quickDisguiseCombo->setToolTip(tr("仅 Windows EXE 生效：伪装文件名/图标/版本信息（如 invoice.zip.exe）"));
+    quickBar->addWidget(m_quickDisguiseCombo);
 
     m_quickArchCombo = new QComboBox(page);
     m_quickArchCombo->setObjectName(QStringLiteral("infraQuickArchCombo"));
@@ -614,6 +635,10 @@ void InfraPayloadsView::quickBuild() {
     }
     if (!filename.isEmpty()) form.addQueryItem(QStringLiteral("filename"), filename);
     if (!version.isEmpty()) form.addQueryItem(QStringLiteral("build_version"), version);
+    if (fmt == QLatin1String("exe") && m_quickDisguiseCombo) {
+        const QString disguise = m_quickDisguiseCombo->currentData().toString();
+        if (!disguise.isEmpty()) form.addQueryItem(QStringLiteral("disguise_as"), disguise);
+    }
 
     clearErrorBanner();
     m_quickBuildBtn->setEnabled(false);
@@ -678,6 +703,11 @@ void InfraPayloadsView::pollQuickBuild() {
     m_api->get(QStringLiteral("/generate/builds/%1").arg(bid),
                [self, bid](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
+                   // Ignore a late poll response for a build that has since
+                   // been replaced by a newer quick build.
+                   if (self->m_quickBuildId != bid) {
+                       return;
+                   }
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        self->m_quickPollTimer->stop();
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;

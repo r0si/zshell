@@ -268,10 +268,7 @@ func TestDiagnosticsListTheReadOnlyQuestions(t *testing.T) {
 	// enough for a client to call them all.
 	for _, path := range []string{
 		"/api/generate/toolchain",
-		"/api/playbooks/runs",
-		"/api/playbooks/runs/:id/history",
 		"/api/stats/builds/failures",
-		"/api/playbooks/runs",
 	} {
 		entry, listed := byPath[path]
 		if !listed {

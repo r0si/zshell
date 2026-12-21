@@ -85,12 +85,21 @@ func applySingle(data []byte, t Transform, encode bool) ([]byte, error) {
 
 	case "strrep":
 		// value is "old:new"; encode replaces old->new, decode reverses.
-		old, rep := splitStrrep(t.Value)
-		if old == "" {
+		old, rep, ok := splitStrrep(t.Value)
+		if !ok {
+			// A strrep without the "old:new" separator is not a valid
+			// instruction: passing rep="" into ReplaceAll would insert old
+			// between every rune on decode and corrupt the payload.
 			return data, nil
 		}
 		if encode {
 			return []byte(strings.ReplaceAll(string(data), old, rep)), nil
+		}
+		// Nothing can be restored when the encoder deleted old (empty
+		// replacement): an empty search string would insert old between every
+		// rune, so decoding is a no-op instead.
+		if rep == "" {
+			return data, nil
 		}
 		return []byte(strings.ReplaceAll(string(data), rep, old)), nil
 
@@ -259,11 +268,16 @@ func netbiosUDecode(data []byte) []byte {
 	return out
 }
 
-func splitStrrep(v string) (string, string) {
-	if i := strings.Index(v, ":"); i >= 0 {
-		return v[:i], v[i+1:]
+// splitStrrep splits a strrep value into its old and replacement halves. ok is
+// false when the value has no ':' separator or the old half is empty: neither
+// is a usable instruction, and the empty-replacement decode must never reach
+// strings.ReplaceAll (an empty old would insert text between every rune).
+func splitStrrep(v string) (old, rep string, ok bool) {
+	i := strings.Index(v, ":")
+	if i <= 0 {
+		return "", "", false
 	}
-	return v, ""
+	return v[:i], v[i+1:], true
 }
 
 // printableEncode encodes binary data as printable hex-like string.

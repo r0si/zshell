@@ -35,6 +35,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
 
@@ -142,6 +143,13 @@ FileBrowserWorkspace::FileBrowserWorkspace(const core::Beacon& beacon,
     m_transferPollTimer->setInterval(1200);
     connect(m_transferPollTimer, &QTimer::timeout, this, &FileBrowserWorkspace::onTransferPollTimeout);
 
+    // Directory / file operations are settled from the durable task detail,
+    // not from the WebSocket notification (which carries at most a 200-char
+    // preview and skips `ls` entirely).
+    m_taskPollTimer = new QTimer(this);
+    m_taskPollTimer->setInterval(400);
+    connect(m_taskPollTimer, &QTimer::timeout, this, &FileBrowserWorkspace::onPendingTaskPollTimeout);
+
     setupUi();
 
     if (m_state) {
@@ -169,6 +177,9 @@ FileBrowserWorkspace::~FileBrowserWorkspace() {
         if (!partialPath.isEmpty()) {
             QFile::remove(partialPath);
         }
+    }
+    if (m_taskPollTimer) {
+        m_taskPollTimer->stop();
     }
 }
 
@@ -564,8 +575,7 @@ void FileBrowserWorkspace::handleLsResponse(const QByteArray& body,
         const bool queued = data.value(QStringLiteral("queued")).toBool() ||
                             data.value(QStringLiteral("kind")).toString() == QLatin1String("ls_task");
         if (taskId > 0 && queued) {
-            m_pendingLsTaskId = taskId;
-            m_pendingLsPath = requestedPath;
+            trackPendingTask(PendingTaskKind::Ls, taskId, requestedPath);
             return;
         }
         for (const char* key : {"files", "entries", "Files", "Entries"}) {
@@ -577,8 +587,7 @@ void FileBrowserWorkspace::handleLsResponse(const QByteArray& body,
             }
         }
         if (taskId > 0 && data.value(QStringLiteral("result")).toString().isEmpty()) {
-            m_pendingLsTaskId = taskId;
-            m_pendingLsPath = requestedPath;
+            trackPendingTask(PendingTaskKind::Ls, taskId, requestedPath);
             return;
         }
     }
@@ -595,7 +604,7 @@ void FileBrowserWorkspace::handleDrivesResponse(const QByteArray& body, int http
     const QJsonObject data = unwrapEnvelopeObject(body);
     const qint64 taskId = readJsonInt64(data, "task_id");
     if (taskId > 0) {
-        m_pendingDrivesTaskId = taskId;
+        trackPendingTask(PendingTaskKind::Drives, taskId);
         return;
     }
 
@@ -623,18 +632,7 @@ void FileBrowserWorkspace::applyDrivesText(const QString& text) {
     if (!m_driveCombo) {
         return;
     }
-    QStringList drives;
-    const QStringList lines = text.split(QRegularExpression(QStringLiteral("\\r?\\n")), Qt::SkipEmptyParts);
-    for (const QString& line : lines) {
-        const QString trimmed = line.trimmed();
-        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('{'))) {
-            continue;
-        }
-        const QString token = trimmed.split(QRegularExpression(QStringLiteral("[\\s\\t]+"))).first();
-        if (!token.isEmpty() && !drives.contains(token)) {
-            drives.append(token);
-        }
-    }
+    const QStringList drives = parseDrivesText(text);
     if (drives.isEmpty()) {
         return;
     }
@@ -647,6 +645,55 @@ void FileBrowserWorkspace::applyDrivesText(const QString& text) {
     if (idx >= 0) {
         m_driveCombo->setCurrentIndex(idx);
     }
+}
+
+// parseDrivesText normalizes the two shapes the agent returns:
+//   Windows: PowerShell Format-Table rows  "C:  3  568.8  951.76"
+//   Unix:    df -h rows (mount point in the last column) or the fallback
+//            "Drive\tType\tFree\tTotal" table of top-level directory names.
+// Only real volumes / mount points are returned; table headers, ruler lines
+// and numeric columns used to be inserted into the drive selector verbatim.
+QStringList FileBrowserWorkspace::parseDrivesText(const QString& text) {
+    QStringList drives;
+    static const QRegularExpression driveLetter(QStringLiteral("^[A-Za-z]:[\\\\/]?$"));
+    static const QRegularExpression separator(QStringLiteral("[\\s\\t]+"));
+    const QStringList lines = text.split(QRegularExpression(QStringLiteral("\\r?\\n")), Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('{')) ||
+            trimmed.startsWith(QLatin1String("Drive\t")) ||
+            trimmed.startsWith(QLatin1String("DeviceID")) ||
+            trimmed.startsWith(QLatin1String("Filesystem")) ||
+            trimmed.startsWith(QLatin1String("----"))) {
+            continue;
+        }
+        const QStringList tokens = trimmed.split(separator, Qt::SkipEmptyParts);
+        if (tokens.isEmpty()) {
+            continue;
+        }
+        QString candidate;
+        if (driveLetter.match(tokens.first()).hasMatch()) {
+            candidate = tokens.first().left(2).toUpper() + QStringLiteral("\\");
+        } else if (tokens.size() >= 6) {
+            // df -h: Filesystem  Size  Used  Avail  Use%  Mounted on
+            const QString mount = tokens.last();
+            if (mount.startsWith(QLatin1Char('/'))) {
+                candidate = mount;
+            }
+        } else {
+            const QString first = tokens.first();
+            if (first.startsWith(QLatin1Char('/'))) {
+                candidate = first;
+            } else if (tokens.size() >= 2 && tokens.at(1) == QLatin1String("DIR")) {
+                // Fallback listing from the agent: bare directory names under /.
+                candidate = QStringLiteral("/") + first;
+            }
+        }
+        if (!candidate.isEmpty() && !drives.contains(candidate)) {
+            drives.append(candidate);
+        }
+    }
+    return drives;
 }
 
 void FileBrowserWorkspace::onEntryDoubleClicked(const QModelIndex& index) {
@@ -738,8 +785,7 @@ void FileBrowserWorkspace::readRemoteFile(const core::FileEntry& entry) {
             const QJsonObject data = unwrapEnvelopeObject(body);
             const qint64 taskId = readJsonInt64(data, "task_id");
             if (taskId > 0) {
-                guard->m_pendingReadTaskId = taskId;
-                guard->m_pendingReadPath = target;
+                guard->trackPendingTask(PendingTaskKind::Read, taskId, target);
                 return;
             }
             const QString content = data.contains(QStringLiteral("content"))
@@ -827,7 +873,7 @@ void FileBrowserWorkspace::promptAndMkdir() {
             }
             const qint64 taskId = readJsonInt64(unwrapEnvelopeObject(body), "task_id");
             if (taskId > 0) {
-                guard->m_pendingOpTaskId = taskId;
+                guard->trackPendingTask(PendingTaskKind::Op, taskId);
             } else {
                 guard->refreshDirectory();
             }
@@ -872,7 +918,7 @@ void FileBrowserWorkspace::promptAndRenameEntry(const core::FileEntry& entry) {
             }
             const qint64 taskId = readJsonInt64(unwrapEnvelopeObject(body), "task_id");
             if (taskId > 0) {
-                guard->m_pendingOpTaskId = taskId;
+                guard->trackPendingTask(PendingTaskKind::Op, taskId);
             } else {
                 guard->refreshDirectory();
             }
@@ -909,7 +955,7 @@ void FileBrowserWorkspace::confirmAndDeleteEntry(const core::FileEntry& entry) {
             }
             const qint64 taskId = readJsonInt64(unwrapEnvelopeObject(body), "task_id");
             if (taskId > 0) {
-                guard->m_pendingOpTaskId = taskId;
+                guard->trackPendingTask(PendingTaskKind::Op, taskId);
             } else {
                 guard->refreshDirectory();
             }
@@ -1500,6 +1546,171 @@ void FileBrowserWorkspace::failActiveTransfer(const QString& errorMessage) {
     showErrorBanner(errorMessage);
 }
 
+void FileBrowserWorkspace::trackPendingTask(PendingTaskKind kind, qint64 id, const QString& path) {
+    if (id <= 0) {
+        return;
+    }
+    // Only the latest listing may fill the tree: an older, slower `ls` result
+    // must not overwrite the directory the operator has already moved to.
+    if (kind == PendingTaskKind::Ls) {
+        m_pendingTasks.removeIf([id](const PendingTask& t) {
+            return t.kind == PendingTaskKind::Ls && t.id != id;
+        });
+    }
+    for (PendingTask& existing : m_pendingTasks) {
+        if (existing.id == id) {
+            existing.kind = kind;
+            if (!path.isEmpty()) {
+                existing.path = path;
+            }
+            if (m_taskPollTimer && !m_taskPollTimer->isActive()) {
+                m_taskPollTimer->start();
+            }
+            return;
+        }
+    }
+    m_pendingTasks.append(PendingTask{kind, id, path, 0});
+    if (m_taskPollTimer && !m_taskPollTimer->isActive()) {
+        m_taskPollTimer->start();
+    }
+}
+
+void FileBrowserWorkspace::onPendingTaskPollTimeout() {
+    if (m_pendingTasks.isEmpty()) {
+        if (m_taskPollTimer) {
+            m_taskPollTimer->stop();
+        }
+        return;
+    }
+    const QList<PendingTask> snapshot = m_pendingTasks;
+    for (const PendingTask& pending : snapshot) {
+        fetchPendingTaskResult(pending.id);
+    }
+}
+
+// Directory listings and file operations finish on the beacon asynchronously.
+// The WebSocket task_update frame carries at most a 200-char preview, and
+// silent types such as "ls" are not broadcast at all, so the browser settles
+// every operation from the full task detail (GET /agents/:id/tasks/:taskId).
+void FileBrowserWorkspace::fetchPendingTaskResult(qint64 id) {
+    if (!m_api || id <= 0 || m_taskFetchInFlight.contains(id)) {
+        return;
+    }
+    m_taskFetchInFlight.insert(id);
+    QPointer<FileBrowserWorkspace> guard(this);
+    m_api->get(
+        QStringLiteral("/agents/%1/tasks/%2")
+            .arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id)))
+            .arg(id),
+        [guard, id](const QByteArray& body, int status, const QString& err) {
+            if (!guard) {
+                return;
+            }
+            guard->m_taskFetchInFlight.remove(id);
+            PendingTask pending;
+            bool found = false;
+            for (const PendingTask& candidate : guard->m_pendingTasks) {
+                if (candidate.id == id) {
+                    pending = candidate;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return;
+            }
+            if (!err.isEmpty() || status < 200 || status >= 300) {
+                // A transient transport or 5xx failure is retried for a few
+                // ticks. A 404 (task row absent / not visible) is terminal.
+                const bool terminal = status == 404 || status == 403 || status == 400;
+                for (PendingTask& candidate : guard->m_pendingTasks) {
+                    if (candidate.id == id) {
+                        ++candidate.transientFailures;
+                        if (terminal || candidate.transientFailures >= 4) {
+                            guard->failPendingTask(candidate, formatHttpError(status, err));
+                            guard->m_pendingTasks.removeIf([id](const PendingTask& t) { return t.id == id; });
+                        }
+                        break;
+                    }
+                }
+                return;
+            }
+            const QJsonObject data = unwrapEnvelopeObject(body);
+            const QString taskStatus = data.value(QStringLiteral("status")).toString().trimmed().toLower();
+            if (taskStatus.isEmpty()) {
+                for (PendingTask& candidate : guard->m_pendingTasks) {
+                    if (candidate.id == id && ++candidate.transientFailures >= 4) {
+                        guard->failPendingTask(candidate, guard->tr("服务器返回的任务详情缺少状态"));
+                        guard->m_pendingTasks.removeIf([id](const PendingTask& t) { return t.id == id; });
+                        break;
+                    }
+                }
+                return;
+            }
+            if (isSuccessStatus(taskStatus)) {
+                guard->finishPendingTask(pending, data);
+                guard->m_pendingTasks.removeIf([id](const PendingTask& t) { return t.id == id; });
+                return;
+            }
+            if (taskStatus == QLatin1String("pending_approval")) {
+                guard->failPendingTask(pending, guard->tr("任务 #%1 正在等待另一名操作员审批，获批后才会下发到目标").arg(id));
+                guard->m_pendingTasks.removeIf([id](const PendingTask& t) { return t.id == id; });
+                return;
+            }
+            if (isErrorStatus(taskStatus)) {
+                // Failed directory/file tasks may report their cause in either
+                // error (server-side failure) or result (agent-side failure).
+                // A non-empty result must be shown, not replaced by the status.
+                const QString errText = data.value(QStringLiteral("error")).toString().trimmed();
+                const QString resText = data.value(QStringLiteral("result")).toString().trimmed();
+                QString detail = errText;
+                if (detail.isEmpty()) {
+                    detail = resText.isEmpty() ? taskStatus : resText;
+                }
+                guard->failPendingTask(pending, detail.isEmpty() ? taskStatus : detail);
+                guard->m_pendingTasks.removeIf([id](const PendingTask& t) { return t.id == id; });
+                return;
+            }
+            // pending / running / sent: keep polling until a terminal state.
+        });
+}
+
+void FileBrowserWorkspace::finishPendingTask(const PendingTask& pending, const QJsonObject& data) {
+    const QString result = data.value(QStringLiteral("result")).toString();
+    switch (pending.kind) {
+    case PendingTaskKind::Ls:
+        m_model->setEntries(parseLsText(result, pending.path, isUnixTarget()));
+        break;
+    case PendingTaskKind::Drives:
+        applyDrivesText(result);
+        break;
+    case PendingTaskKind::Read:
+        showFilePreviewDialog(pending.path, result);
+        break;
+    case PendingTaskKind::Op:
+        refreshDirectory();
+        break;
+    }
+}
+
+void FileBrowserWorkspace::failPendingTask(const PendingTask& pending, const QString& detail) {
+    const QString reason = detail.isEmpty() ? tr("未知错误") : detail;
+    switch (pending.kind) {
+    case PendingTaskKind::Ls:
+        showErrorBanner(tr("目录列举失败: %1").arg(reason));
+        break;
+    case PendingTaskKind::Drives:
+        showErrorBanner(tr("获取驱动器失败: %1").arg(reason));
+        break;
+    case PendingTaskKind::Read:
+        showErrorBanner(tr("读取文件失败: %1").arg(reason));
+        break;
+    case PendingTaskKind::Op:
+        showErrorBanner(tr("文件操作失败: %1").arg(reason));
+        break;
+    }
+}
+
 void FileBrowserWorkspace::onTaskUpdated(const core::Task& task) {
     if (task.beaconId != m_beacon.id) {
         return;
@@ -1510,46 +1721,21 @@ void FileBrowserWorkspace::onTaskUpdated(const core::Task& task) {
         return;
     }
 
-    if (tid == m_pendingLsTaskId) {
-        if (isErrorStatus(task.status)) {
-            m_pendingLsTaskId = 0;
-            showErrorBanner(tr("目录列举任务失败: %1").arg(task.output.isEmpty() ? task.status : task.output));
-        } else if (isSuccessStatus(task.status)) {
-            m_pendingLsTaskId = 0;
-            m_model->setEntries(parseLsText(task.output, m_pendingLsPath, isUnixTarget()));
+    // Terminal notification for a tracked directory/file task: pull the full
+    // result over REST instead of trusting the WebSocket preview.
+    bool tracked = false;
+    for (const PendingTask& pending : m_pendingTasks) {
+        if (pending.id == tid) {
+            tracked = true;
+            break;
         }
-        return;
     }
-
-    if (tid == m_pendingDrivesTaskId) {
-        if (isErrorStatus(task.status)) {
-            m_pendingDrivesTaskId = 0;
-            showErrorBanner(tr("获取驱动器失败: %1").arg(task.output.isEmpty() ? task.status : task.output));
-        } else if (isSuccessStatus(task.status)) {
-            m_pendingDrivesTaskId = 0;
-            applyDrivesText(task.output);
-        }
-        return;
-    }
-
-    if (tid == m_pendingReadTaskId) {
-        if (isErrorStatus(task.status)) {
-            m_pendingReadTaskId = 0;
-            showErrorBanner(tr("读取文件失败: %1").arg(task.output.isEmpty() ? task.status : task.output));
-        } else if (isSuccessStatus(task.status)) {
-            m_pendingReadTaskId = 0;
-            showFilePreviewDialog(m_pendingReadPath, task.output);
-        }
-        return;
-    }
-
-    if (tid == m_pendingOpTaskId) {
-        if (isErrorStatus(task.status)) {
-            m_pendingOpTaskId = 0;
-            showErrorBanner(tr("文件操作失败: %1").arg(task.output.isEmpty() ? task.status : task.output));
-        } else if (isSuccessStatus(task.status)) {
-            m_pendingOpTaskId = 0;
-            refreshDirectory();
+    if (tracked) {
+        const QString lower = task.status.trimmed().toLower();
+        if (isSuccessStatus(lower) || isErrorStatus(lower) ||
+            (lower == QLatin1String("pending_approval") && task.type != QLatin1String("upload") &&
+             task.type != QLatin1String("download"))) {
+            fetchPendingTaskResult(tid);
         }
         return;
     }

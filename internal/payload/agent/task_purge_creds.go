@@ -105,33 +105,6 @@ func purgeUserHomes(goos string, getenv func(string) string) []string {
 	return out
 }
 
-// chromeLoginDataPaths returns the Chrome "Login Data" SQLite files for every
-// profile of a home directory. Edge is deliberately not included: the target
-// list names chrome only.
-func chromeLoginDataPaths(home string) []string {
-	base := filepath.Join(home, "AppData", "Local", "Google", "Chrome", "User Data")
-	var out []string
-	if _, err := os.Stat(filepath.Join(base, "Default", "Login Data")); err == nil {
-		out = append(out, filepath.Join(base, "Default", "Login Data"))
-	}
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return out
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "Profile ") {
-			continue
-		}
-		p := filepath.Join(base, name, "Login Data")
-		if _, err := os.Stat(p); err == nil {
-			out = append(out, p)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // chromiumLoginDataFiles returns every candidate "Login Data" file for a home
 // directory and one of the supported Chromium-family targets. Only existing
 // profile databases are returned; missing trees simply produce no entries.

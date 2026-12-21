@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -126,6 +127,11 @@ func (s *Server) handleImportProfileText(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxUploadSize)
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			respondError(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("profile content too large (max %d bytes)", MaxUploadSize))
+			return
+		}
 		respondError(c, http.StatusBadRequest, "name, format and content are required")
 		return
 	}
@@ -192,6 +198,11 @@ func (s *Server) handleValidateProfile(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxUploadSize)
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			respondError(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("profile content too large (max %d bytes)", MaxUploadSize))
+			return
+		}
 		respondError(c, http.StatusBadRequest, "name, format and content are required")
 		return
 	}

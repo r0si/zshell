@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -71,11 +72,23 @@ type telegramPackResult struct {
 func telegramTDataCandidates(goos string, getenv func(string) string, home string) []string {
 	var out []string
 	seen := map[string]bool{}
+	join := func(elem ...string) string {
+		if goos == "windows" {
+			return filepath.Join(elem...)
+		}
+		return path.Join(elem...)
+	}
+	clean := func(p string) string {
+		if goos == "windows" {
+			return filepath.Clean(p)
+		}
+		return path.Clean(p)
+	}
 	add := func(p string) {
 		if p == "" {
 			return
 		}
-		key := strings.ToLower(filepath.Clean(p))
+		key := strings.ToLower(clean(p))
 		if seen[key] {
 			return
 		}
@@ -85,11 +98,11 @@ func telegramTDataCandidates(goos string, getenv func(string) string, home strin
 	addTData := func(home string) {
 		switch goos {
 		case "windows":
-			add(filepath.Join(home, "AppData", "Roaming", "Telegram Desktop", "tdata"))
+			add(join(home, "AppData", "Roaming", "Telegram Desktop", "tdata"))
 		case "darwin":
-			add(filepath.Join(home, "Library", "Application Support", "Telegram Desktop", "tdata"))
+			add(join(home, "Library", "Application Support", "Telegram Desktop", "tdata"))
 		default:
-			add(filepath.Join(home, ".local", "share", "TelegramDesktop", "tdata"))
+			add(join(home, ".local", "share", "TelegramDesktop", "tdata"))
 		}
 	}
 	if goos == "windows" {

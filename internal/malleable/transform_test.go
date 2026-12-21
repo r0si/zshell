@@ -257,6 +257,26 @@ func TestTransformStrrep(t *testing.T) {
 	if err != nil || string(out) != "abc" {
 		t.Fatalf("empty-old strrep = %q, %v; want unchanged", out, err)
 	}
+	// A value without the "old:new" separator is not an instruction: decode
+	// must be a no-op, never ReplaceAll with an empty search string.
+	bad := &TransformBlock{Transforms: []Transform{{Type: "strrep", Value: "abc"}}}
+	for _, encode := range []bool{true, false} {
+		out, err := bad.Apply([]byte("hello"), encode)
+		if err != nil || string(out) != "hello" {
+			t.Fatalf("no-colon strrep encode=%v = %q, %v; want unchanged", encode, out, err)
+		}
+	}
+	// Deleting old (empty replacement) cannot be undone: decode is a no-op,
+	// not an insertion of old between every rune.
+	del := &TransformBlock{Transforms: []Transform{{Type: "strrep", Value: "x:"}}}
+	enc, _ := del.Apply([]byte("axb"), true)
+	if string(enc) != "ab" {
+		t.Fatalf("delete strrep encode = %q", enc)
+	}
+	dec, _ := del.Apply([]byte("ab"), false)
+	if string(dec) != "ab" {
+		t.Fatalf("delete strrep decode = %q, want unchanged", dec)
+	}
 }
 
 func TestTransformCase(t *testing.T) {

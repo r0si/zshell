@@ -475,7 +475,7 @@ func enablePrivilege(name string) error {
 	if r == 0 {
 		return fmt.Errorf("OpenProcessToken: %v", e)
 	}
-	defer syscall.CloseHandle(syscall.Handle(tok))
+	defer func() { _ = syscall.CloseHandle(syscall.Handle(tok)) }()
 	type luid struct{ LowPart, HighPart uint32 }
 	type luidAndAttrs struct {
 		Luid  luid

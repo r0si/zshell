@@ -154,7 +154,7 @@ ParentMapResult buildParentMap(const QList<core::Listener>& listeners,
     return res;
 }
 
-QWidget* makeLegendDot(const QColor& color, const QString& text, QWidget* parent) {
+QWidget* makeLegendDot(const QString& tone, const QString& text, QWidget* parent) {
     auto* host = new QWidget(parent);
     auto* layout = new QHBoxLayout(host);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -162,7 +162,8 @@ QWidget* makeLegendDot(const QColor& color, const QString& text, QWidget* parent
 
     auto* dot = new QLabel(host);
     dot->setFixedSize(8, 8);
-    dot->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 4px;").arg(color.name()));
+    dot->setProperty("role", QStringLiteral("statusDot"));
+    dot->setProperty("tone", tone);
     layout->addWidget(dot);
 
     auto* label = new QLabel(text, host);
@@ -615,9 +616,9 @@ void TopologyView::setupUi() {
 
     toolbarLayout->addStretch(1);
 
-    toolbarLayout->addWidget(makeLegendDot(QColor(QStringLiteral("#047857")), tr("在线"), toolbarFrame));
-    toolbarLayout->addWidget(makeLegendDot(QColor(QStringLiteral("#B45309")), tr("休眠"), toolbarFrame));
-    toolbarLayout->addWidget(makeLegendDot(QColor(QStringLiteral("#B91C1C")), tr("离线"), toolbarFrame));
+    toolbarLayout->addWidget(makeLegendDot(QStringLiteral("online"), tr("在线"), toolbarFrame));
+    toolbarLayout->addWidget(makeLegendDot(QStringLiteral("sleep"), tr("休眠"), toolbarFrame));
+    toolbarLayout->addWidget(makeLegendDot(QStringLiteral("offline"), tr("离线"), toolbarFrame));
 
     auto* pivotLegend = new QLabel(tr("虚线: 枢轴"), toolbarFrame);
     pivotLegend->setProperty("role", QStringLiteral("accent"));

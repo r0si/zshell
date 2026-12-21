@@ -35,6 +35,14 @@ func defenderExcludeTargetOK(kind, value string) bool {
 		}
 	}
 	if kind == "process" {
+		if colon := strings.IndexByte(value, ':'); colon >= 0 {
+			isDrivePrefix := colon == 1 && len(value) >= 3 &&
+				((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) &&
+				(value[2] == '\\' || value[2] == '/')
+			if !isDrivePrefix || strings.ContainsRune(value[colon+1:], ':') {
+				return false
+			}
+		}
 		base := value
 		if i := strings.LastIndexAny(base, `\/`); i >= 0 {
 			base = base[i+1:]

@@ -46,7 +46,7 @@ func quoteWinArg(s string) string {
 	if s == "" {
 		return `""`
 	}
-	needs := strings.ContainsAny(s, " \t\n\v\"")
+	needs := strings.ContainsAny(s, " \t\n\v\"") || strings.HasSuffix(s, `\`)
 	if !needs {
 		return s
 	}

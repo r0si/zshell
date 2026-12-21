@@ -361,10 +361,15 @@ type Task struct {
 	// IdempotentReplay is set only on the in-memory task returned by a dedup
 	// hit. It is never persisted or serialized; creation audit paths use it to
 	// avoid recording a second task_create for the same row.
-	IdempotentReplay bool      `gorm:"-" json:"-"`
-	CreatedAt        time.Time `gorm:"index;index:idx_tasks_agent_created,priority:2;index:idx_tasks_status_created,priority:2;index:idx_tasks_tenant_created,priority:2" json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
-	Agent            Implant   `gorm:"foreignKey:AgentID" json:"-"`
+	IdempotentReplay bool `gorm:"-" json:"-"`
+	// CreationAudited is set only on the in-memory task returned by createTask
+	// once the shared creation path has written the task_create audit row. It
+	// lets dispatchTask stay idempotent for callers that still invoke it, and it
+	// is never persisted or serialized.
+	CreationAudited bool      `gorm:"-" json:"-"`
+	CreatedAt       time.Time `gorm:"index;index:idx_tasks_agent_created,priority:2;index:idx_tasks_status_created,priority:2;index:idx_tasks_tenant_created,priority:2" json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	Agent           Implant   `gorm:"foreignKey:AgentID" json:"-"`
 }
 
 // SensitiveTaskTypes are task types whose Command/Data fields carry secrets

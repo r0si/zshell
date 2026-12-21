@@ -174,6 +174,7 @@ Task Task::fromJson(const QJsonObject& obj) {
     t.output = readString(obj, {"output", "result"});
     t.createdAt = readString(obj, {"createdAt", "created_at"});
     t.updatedAt = readString(obj, {"updatedAt", "updated_at"});
+    t.createdBy = readString(obj, {"createdBy", "created_by"});
     return t;
 }
 
@@ -187,6 +188,7 @@ QJsonObject Task::toJson() const {
         {QStringLiteral("output"), output},
         {QStringLiteral("createdAt"), createdAt},
         {QStringLiteral("updatedAt"), updatedAt},
+        {QStringLiteral("createdBy"), createdBy},
     };
 }
 

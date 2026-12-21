@@ -375,6 +375,56 @@ func profileFieldSafe(s string) bool {
 	return true
 }
 
+// profileHeaderFieldSafe rejects line breaks and other control characters in
+// fields that end up in HTTP request headers (headers, user agents). Mirrors
+// malleable.ValidateProfileV2's header checks so imported JSON and CS profiles
+// are held to the same rule. Tab is allowed in profileFieldSafe for the
+// PowerShell template, not here.
+func profileHeaderFieldSafe(s string) bool {
+	if !profileFieldSafe(s) {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// profileTransformSafe is the transform-step value rule for v1 wire chains:
+// the same free-form field rule the v1 validator applies elsewhere (tabs and
+// newlines are legal body bytes). The wire form joins steps with ';', so a
+// value containing ';' has already been split by ParseWire into exactly the
+// steps the agent will execute; structured v2 steps are rejected up front by
+// validateStepValueV2 when they contain ';'.
+func profileTransformSafe(s string) bool {
+	return profileFieldSafe(s)
+}
+
+// validateTransformWireFields validates the wire-form transform chains of a
+// v1 MalleableProfile the same way the v2 validator checks structured steps.
+func validateTransformWireFields(p MalleableProfile) error {
+	for name, wire := range map[string]string{
+		"client_metadata": p.ClientMetadata,
+		"client_id":       p.ClientID,
+		"server_output":   p.ServerOutput,
+	} {
+		for _, step := range malleable.ParseWire(wire) {
+			if !profileTransformSafe(step.Value) {
+				return fmt.Errorf("%s transform %q value contains invalid characters", name, step.Type)
+			}
+			if strings.EqualFold(step.Type, "strrep") {
+				old, _, ok := strings.Cut(step.Value, ":")
+				if !ok || old == "" {
+					return fmt.Errorf("%s strrep value must be \"old:new\" with a non-empty old part", name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // validateMalleableProfile ensures no field can be used to inject PowerShell
 // when the profile is later baked into a PS1 agent.
 func validateMalleableProfile(p MalleableProfile) error {
@@ -386,6 +436,9 @@ func validateMalleableProfile(p MalleableProfile) error {
 	}
 	if !profileFieldSafe(p.UserAgent) {
 		return fmt.Errorf("user_agent contains invalid characters (quote, backtick, or $)")
+	}
+	if !profileHeaderFieldSafe(p.UserAgent) {
+		return fmt.Errorf("user_agent must not contain line breaks or other control characters")
 	}
 	if !profileFieldSafe(p.BeaconURI) {
 		return fmt.Errorf("beacon_uri contains invalid characters")
@@ -405,7 +458,7 @@ func validateMalleableProfile(p MalleableProfile) error {
 		return fmt.Errorf("method must be GET or POST")
 	}
 	for k, v := range p.Headers {
-		if !profileFieldSafe(k) || !profileFieldSafe(v) {
+		if !profileFieldSafe(k) || !profileHeaderFieldSafe(k) || !profileHeaderFieldSafe(v) {
 			return fmt.Errorf("header %q contains invalid characters", k)
 		}
 	}
@@ -413,6 +466,9 @@ func validateMalleableProfile(p MalleableProfile) error {
 		if !profileFieldSafe(s) {
 			return fmt.Errorf("transform/wrap field contains invalid characters")
 		}
+	}
+	if err := validateTransformWireFields(p); err != nil {
+		return err
 	}
 	if strings.TrimSpace(p.Placements) != "" {
 		var pls []malleable.PlacementV2
@@ -428,6 +484,9 @@ func validateMalleableProfile(p MalleableProfile) error {
 		if !profileFieldSafe(ua) {
 			return fmt.Errorf("user_agents contains invalid characters")
 		}
+		if !profileHeaderFieldSafe(ua) {
+			return fmt.Errorf("user_agents entry must not contain line breaks or other control characters")
+		}
 	}
 	for _, w := range []string{p.WorkStart, p.WorkEnd, p.WorkTZ} {
 		if !profileFieldSafe(w) {
@@ -435,13 +494,13 @@ func validateMalleableProfile(p MalleableProfile) error {
 		}
 	}
 	for k, v := range p.RequestHeaders {
-		if !profileFieldSafe(k) || !profileFieldSafe(v) {
+		if !profileFieldSafe(k) || !profileHeaderFieldSafe(k) || !profileHeaderFieldSafe(v) {
 			return fmt.Errorf("request header %q contains invalid characters", k)
 		}
 	}
 	for _, line := range p.RequestHeaderPool {
 		name, value, ok := splitPoolHeaderLine(line)
-		if !ok || !profileFieldSafe(name) || !profileFieldSafe(value) {
+		if !ok || !profileHeaderFieldSafe(name) || !profileHeaderFieldSafe(value) {
 			return fmt.Errorf("request_header_pool entry %q must be 'Name: value' with safe characters", line)
 		}
 	}
@@ -521,27 +580,41 @@ func SaveImportedProfileNamed(dataDir, name string, raw []byte) (MalleableProfil
 		}
 		return SaveCSProfile(dataDir, name, trimmed)
 	}
+	// Reject non-JSON up front: without this, an explicit name let the legacy
+	// parser turn garbage into the default profile and save it silently.
+	var probe json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return MalleableProfile{}, fmt.Errorf("profile is not valid JSON: %w", err)
+	}
 	// Prefer the v2 migration path: it preserves transform chains and
-	// beacon_uris from modern JSON. Fall back to the legacy v1 parser for
-	// shapes MigrateProfileJSON cannot interpret (e.g. v1 string chains).
-	if v2, err := malleableMigrateFallback(raw, strings.TrimSpace(name)); err == nil {
+	// beacon_uris from modern JSON. MigrateProfileJSON returns the parsed
+	// profile together with any validation error, so a non-nil profile with an
+	// error is a real validation failure and must be reported — never allowed
+	// to fall through to the legacy parser (which ignores unknown fields and
+	// would save a stripped/default profile). Only a nil profile (shape the
+	// v2 reader could not interpret, e.g. v1 string chains) falls back.
+	v2, v2err := malleableMigrateFallback(raw, strings.TrimSpace(name))
+	if v2 != nil && v2err != nil {
+		return MalleableProfile{}, v2err
+	}
+	if v2err == nil && v2 != nil {
 		if strings.TrimSpace(name) != "" {
 			v2.Name = strings.TrimSpace(name)
 		}
 		return saveMalleableV2(dataDir, v2)
+	}
+	// The legacy v1 shape: the raw JSON must actually fit it. parseMalleableProfileJSON
+	// is deliberately lenient for load paths (falls back to default), but an
+	// import must not save the default as the operator's profile.
+	var legacy MalleableProfile
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return MalleableProfile{}, fmt.Errorf("profile shape is not a valid v1 or v2 profile: %w", err)
 	}
 	p := parseMalleableProfileJSON(raw, "")
 	if strings.TrimSpace(name) != "" {
 		p.Name = strings.TrimSpace(name)
 	}
 	if p.Name == "" {
-		// Try v2 migration path (beacon_uris / chains).
-		if v2, err := malleableMigrateFallback(raw, ""); err == nil && v2.Name != "" {
-			if strings.TrimSpace(name) != "" {
-				v2.Name = strings.TrimSpace(name)
-			}
-			return saveMalleableV2(dataDir, v2)
-		}
 		return p, fmt.Errorf("profile name is required")
 	}
 	normalized, err := normalizeCustomProfileName(p.Name)
@@ -593,10 +666,25 @@ func ProfileSource(dataDir, name string) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	p := loadMalleableProfile(name, dataDir)
-	if strings.TrimSpace(p.Name) == "" {
+	// No sidecar: only render when the profile actually exists (custom JSON or
+	// built-in). loadMalleableProfile falls back to the default profile for
+	// unknown names, which used to make ProfileSource return synthesized
+	// source for a profile that does not exist.
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", fmt.Errorf("profile name is required")
+	}
+	if _, err := os.Stat(profileDataPath(dataDir, trimmed)); err == nil {
+		p := loadMalleableProfile(trimmed, dataDir)
+		return RenderProfileCS(p), nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	sanitized := profileNameSanitizer.ReplaceAllString(trimmed, "_")
+	if _, err := payloadFS.ReadFile(fmt.Sprintf("profiles/%s.json", sanitized)); err != nil {
 		return "", fmt.Errorf("profile %q not found", name)
 	}
+	p := loadMalleableProfile(trimmed, dataDir)
 	return RenderProfileCS(p), nil
 }
 

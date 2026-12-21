@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QFile>
@@ -40,9 +41,11 @@
 #include "ui/main_window.h"
 #include "ui/theme/light_palette.h"
 #include "ui/theme/pill_delegate.h"
+#include "ui/views/ai_console_view.h"
 #include "ui/views/infra_payloads_view.h"
 #include "ui/views/ops_loot_view.h"
 #include "ui/views/screen_wall_view.h"
+#include "ui/workspaces/terminal_workspace.h"
 
 namespace {
 
@@ -293,6 +296,142 @@ private slots:
                      .data(zshell::models::TaskTableModel::PillKindRole)
                      .value<zshell::theme::PillKind>(),
                  zshell::theme::PillKind::Offline);
+    }
+
+    void taskTableModelMapsServerApprovalAndLegacyStatuses() {
+        zshell::models::TaskTableModel model;
+        zshell::core::Task waiting;
+        waiting.id = QStringLiteral("t-approval");
+        waiting.beaconId = QStringLiteral("b1");
+        waiting.type = QStringLiteral("shell");
+        waiting.command = QStringLiteral("whoami");
+        waiting.status = QStringLiteral("pending_approval");
+        model.upsertTask(waiting);
+
+        const QModelIndex approvalStatus = model.index(0, zshell::models::TaskTableModel::ColStatus);
+        QCOMPARE(approvalStatus.data(Qt::DisplayRole).toString(), QStringLiteral("待审批"));
+        QCOMPARE(approvalStatus.data(zshell::models::TaskTableModel::PillKindRole)
+                     .value<zshell::theme::PillKind>(),
+                 zshell::theme::PillKind::Sleep);
+
+        // Other statuses the server actually emits (sent, rejected, timed_out,
+        // expired, succeeded, canceled) must not fall through to a neutral grey
+        // pill or raw English text.
+        struct Case {
+            QString status;
+            zshell::theme::PillKind kind;
+            QString label;
+        };
+        const QList<Case> cases{
+            {QStringLiteral("sent"), zshell::theme::PillKind::Sleep, QStringLiteral("已发送")},
+            {QStringLiteral("running"), zshell::theme::PillKind::Sleep, QStringLiteral("执行中")},
+            {QStringLiteral("awaiting_approval"), zshell::theme::PillKind::Sleep, QStringLiteral("待审批")},
+            {QStringLiteral("completed"), zshell::theme::PillKind::Online, QStringLiteral("已完成")},
+            {QStringLiteral("succeeded"), zshell::theme::PillKind::Online, QStringLiteral("已完成")},
+            {QStringLiteral("rejected"), zshell::theme::PillKind::Offline, QStringLiteral("已取消")},
+            {QStringLiteral("canceled"), zshell::theme::PillKind::Offline, QStringLiteral("已取消")},
+            {QStringLiteral("expired"), zshell::theme::PillKind::Offline, QStringLiteral("已过期")},
+            {QStringLiteral("timed_out"), zshell::theme::PillKind::Offline, QStringLiteral("已超时")},
+        };
+        for (const Case& c : cases) {
+            zshell::core::Task task = waiting;
+            task.id = QStringLiteral("t-%1").arg(c.status);
+            task.status = c.status;
+            model.upsertTask(task);
+            const int row = model.rowForId(task.id);
+            QVERIFY(row >= 0);
+            const QModelIndex idx = model.index(row, zshell::models::TaskTableModel::ColStatus);
+            QCOMPARE(idx.data(Qt::DisplayRole).toString(), c.label);
+            QCOMPARE(idx.data(zshell::models::TaskTableModel::PillKindRole)
+                         .value<zshell::theme::PillKind>(),
+                     c.kind);
+        }
+    }
+
+    void detailRolesRepolishInsteadOfUsingInlineStyleSheets() {
+        zshell::core::AppState state;
+        MockTransport transport;
+
+        // AI approval card: role/tone drives styling; no per-widget style sheet.
+        {
+            zshell::ui::AiConsoleView view(&state, &transport);
+            const QByteArray payload = QJsonDocument(QJsonObject{
+                {QStringLiteral("call_id"), QStringLiteral("intent-style-1")},
+                {QStringLiteral("tool_name"), QStringLiteral("execute_command")},
+                {QStringLiteral("risk"), QStringLiteral("destructive")},
+                {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("command"), QStringLiteral("whoami")}}},
+            }).toJson(QJsonDocument::Compact);
+            view.handleSseEvent({QStringLiteral("tool_approval_required"), QString::fromUtf8(payload), QStringLiteral("1")});
+
+            auto* card = view.findChild<QFrame*>(QStringLiteral("aiToolApprovalCard"));
+            auto* risk = view.findChild<QLabel*>(QStringLiteral("aiApprovalRiskLabel"));
+            auto* args = view.findChild<QPlainTextEdit*>(QStringLiteral("aiApprovalArgsView"));
+            QVERIFY(card && risk && args);
+            QCOMPARE(card->property("role").toString(), QStringLiteral("approvalCard"));
+            QCOMPARE(risk->property("role").toString(), QStringLiteral("riskPill"));
+            QCOMPARE(risk->property("tone").toString(), QStringLiteral("high"));
+            QVERIFY(card->styleSheet().isEmpty());
+            QVERIFY(risk->styleSheet().isEmpty());
+            QVERIFY(args->styleSheet().isEmpty());
+        }
+
+        // OPSEC preflight result switches semantic role.
+        {
+            transport.routes[QStringLiteral("/api/opsec/check")] = {
+                QByteArrayLiteral("{\"success\":true,\"data\":{\"allowed\":false,\"messages\":\"blocked\"}}"), 200, {}};
+            zshell::ui::OpsLootView ops(&state, &transport);
+            ops.setActiveSection(zshell::ui::OpsLootView::Section::Opsec);
+            auto* label = ops.findChild<QLabel*>(QStringLiteral("opsecResultLabel"));
+            auto* checkBtn = ops.findChild<QPushButton*>();
+            QVERIFY(label != nullptr && checkBtn != nullptr);
+            QCOMPARE(label->property("role").toString(), QStringLiteral("secondary"));
+            QMetaObject::invokeMethod(&ops, "onRunOpsecCheckClicked", Qt::DirectConnection);
+            QCOMPARE(label->property("role").toString(), QStringLiteral("error"));
+            QVERIFY(label->text().contains(QStringLiteral("预检拦截")));
+            QVERIFY(label->styleSheet().isEmpty());
+
+            transport.routes[QStringLiteral("/api/opsec/check")] = {
+                QByteArrayLiteral("{\"success\":true,\"data\":{\"allowed\":true,\"messages\":\"\"}}"), 200, {}};
+            QMetaObject::invokeMethod(&ops, "onRunOpsecCheckClicked", Qt::DirectConnection);
+            QCOMPARE(label->property("role").toString(), QStringLiteral("success"));
+            QVERIFY(label->text().contains(QStringLiteral("预检通过")));
+            QVERIFY(label->styleSheet().isEmpty());
+        }
+
+        // Terminal output switches QSS tone rather than a per-widget style sheet.
+        {
+            zshell::core::Beacon beacon;
+            beacon.id = QStringLiteral("b-style");
+            zshell::ui::TerminalWorkspace term(beacon, &state, &transport);
+            auto* output = term.findChild<QPlainTextEdit*>(QStringLiteral("terminalOutputView"));
+            auto* badge = term.findChild<QLabel*>(QStringLiteral("terminalBeaconBadge"));
+            QVERIFY(output && badge);
+            QCOMPARE(output->property("tone").toString(), QStringLiteral("paper"));
+            QVERIFY(output->styleSheet().isEmpty());
+            QCOMPARE(badge->property("role").toString(), QStringLiteral("workspaceBadge"));
+            QVERIFY(badge->styleSheet().isEmpty());
+            term.setTerminalTheme(zshell::ui::TerminalTheme::DarkSlate);
+            QCOMPARE(output->property("tone").toString(), QStringLiteral("slate"));
+            term.setTerminalTheme(zshell::ui::TerminalTheme::PaperLight);
+            QCOMPARE(output->property("tone").toString(), QStringLiteral("paper"));
+        }
+
+        // Listener dialog error label and the login tile use theme roles.
+        {
+            zshell::ui::ListenerDialog dlg;
+            auto* error = dlg.findChild<QLabel*>(QStringLiteral("listenerErrorLabel"));
+            QVERIFY(error != nullptr);
+            QCOMPARE(error->property("role").toString(), QStringLiteral("alertBanner"));
+            QVERIFY(error->styleSheet().isEmpty());
+            // A rejected submit surfaces the error without restoring inline CSS.
+            auto* nameEdit = dlg.findChild<QLineEdit*>(QStringLiteral("listenerNameEdit"));
+            QVERIFY(nameEdit != nullptr);
+            nameEdit->clear();
+            dlg.show();
+            QTest::keyClick(&dlg, Qt::Key_Return);
+            QVERIFY(!error->isHidden());
+            QVERIFY(error->styleSheet().isEmpty());
+        }
     }
 
     void mainWindowMountsAllDomainViewsAndSurfacesErrors() {
@@ -563,12 +702,14 @@ private slots:
         QVERIFY(!saveBtn->isEnabled());
         QVERIFY(!exportSaveBtn->isEnabled());
         QCOMPARE(theme->count(), 6);
-        QCOMPARE(formatCombo->count(), 5);
+        QCOMPARE(formatCombo->count(), 7);
         QCOMPARE(formatCombo->itemText(0), QStringLiteral("chm"));
         QCOMPARE(formatCombo->itemText(1), QStringLiteral("lnk"));
         QCOMPARE(formatCombo->itemText(2), QStringLiteral("iso"));
         QCOMPARE(formatCombo->itemText(3), QStringLiteral("iso_lnk"));
         QCOMPARE(formatCombo->itemText(4), QStringLiteral("zip"));
+        QCOMPARE(formatCombo->itemText(5), QStringLiteral("docm"));
+        QCOMPARE(formatCombo->itemText(6), QStringLiteral("xlsm"));
         QCOMPARE(dlg.deliveryFormat(), QStringLiteral("chm"));
 
         // Without payload bytes the dialog refuses locally and posts nothing.
@@ -1050,6 +1191,269 @@ private slots:
         QCOMPARE(dlg.chmArchive(), lnkBytes);
     }
 
+    void payloadDialogDisguiseAndMacroFormats() {
+        zshell::core::AppState state;
+        zshell::core::Listener l;
+        l.id = QStringLiteral("7");
+        l.name = QStringLiteral("http-main");
+        l.protocol = QStringLiteral("http");
+        l.host = QStringLiteral("0.0.0.0");
+        l.port = 80;
+        state.setListeners({l});
+
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/generate/modules")] = {
+            QByteArrayLiteral("{\"modules\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-900\",\"status\":\"completed\"}"), 200, {}
+        };
+        const QByteArray docmBytes = QByteArrayLiteral("PK\x03\x04-docm-bytes");
+        const QByteArray xlsmBytes = QByteArrayLiteral("PK\x03\x04-xlsm-bytes");
+        auto installReply = [&transport](const QByteArray& bytes, const QString& name, const QString& mime) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("filename"), name);
+            obj.insert(QStringLiteral("mime"), mime);
+            obj.insert(QStringLiteral("data"), QString::fromLatin1(bytes.toBase64()));
+            obj.insert(QStringLiteral("size"), bytes.size());
+            QJsonObject env;
+            env.insert(QStringLiteral("success"), true);
+            env.insert(QStringLiteral("data"), obj);
+            transport.routes[QStringLiteral("/generate/delivery")] = {
+                QJsonDocument(env).toJson(QJsonDocument::Compact), 200, {}
+            };
+        };
+        installReply(docmBytes, QStringLiteral("document.docm"),
+                     QStringLiteral("application/vnd.ms-word.document.macroEnabled.12"));
+
+        zshell::ui::PayloadDialog dlg(&state, &transport);
+        auto* disguiseCombo = dlg.findChild<QComboBox*>(QStringLiteral("payloadDisguiseCombo"));
+        auto* lnkCheck = dlg.findChild<QCheckBox*>(QStringLiteral("payloadLnkDisguiseCheck"));
+        auto* formatCombo = dlg.findChild<QComboBox*>(QStringLiteral("payloadFormatCombo"));
+        auto* osCombo = dlg.findChild<QComboBox*>(QStringLiteral("payloadOsCombo"));
+        QVERIFY(disguiseCombo && lnkCheck && formatCombo && osCombo);
+        QVERIFY(disguiseCombo->isEnabled());
+        QVERIFY(lnkCheck->isEnabled());
+
+        // Disguise only applies to Windows EXE builds.
+        formatCombo->setCurrentText(QStringLiteral("dll"));
+        QVERIFY(!disguiseCombo->isEnabled());
+        QVERIFY(!lnkCheck->isEnabled());
+        formatCombo->setCurrentText(QStringLiteral("exe"));
+        QVERIFY(disguiseCombo->isEnabled());
+        osCombo->setCurrentText(QStringLiteral("linux"));
+        QVERIFY(!disguiseCombo->isEnabled());
+        osCombo->setCurrentText(QStringLiteral("windows"));
+        QVERIFY(disguiseCombo->isEnabled());
+
+        dlg.setDisguise(QStringLiteral("zip"));
+        QCOMPARE(dlg.disguiseAs(), QStringLiteral("zip"));
+        dlg.setLnkDisguise(true);
+        QVERIFY(dlg.lnkDisguise());
+        dlg.generatePayload();
+        QString raw;
+        for (const auto& r : transport.requests) {
+            if (r.method == QStringLiteral("POST_RAW") && r.path == QStringLiteral("/generate/exe")) {
+                raw = QString::fromUtf8(r.rawBody);
+            }
+        }
+        QVERIFY2(raw.contains(QStringLiteral("disguise_as=zip")), qPrintable(raw));
+        QVERIFY2(raw.contains(QStringLiteral("lnk_disguise=true")), qPrintable(raw));
+
+        auto* kitFormat = dlg.findChild<QComboBox*>(QStringLiteral("payloadKitFormatCombo"));
+        auto* macroUrl = dlg.findChild<QLineEdit*>(QStringLiteral("payloadKitMacroUrlEdit"));
+        auto* payloadName = dlg.findChild<QLineEdit*>(QStringLiteral("payloadKitPayloadNameEdit"));
+        auto* titleEdit = dlg.findChild<QLineEdit*>(QStringLiteral("payloadKitTitleEdit"));
+        auto* exportBtn = dlg.findChild<QPushButton*>(QStringLiteral("payloadKitExportBtn"));
+        auto* saveBtn = dlg.findChild<QPushButton*>(QStringLiteral("payloadKitExportSaveBtn"));
+        auto* banner = dlg.findChild<QFrame*>(QStringLiteral("payloadErrorBanner"));
+        QVERIFY(kitFormat && macroUrl && payloadName && titleEdit && exportBtn && saveBtn && banner);
+        auto deliveryPosts = [&transport]() {
+            int n = 0;
+            for (const auto& r : transport.requests) {
+                if (r.method == QStringLiteral("POST_JSON") && r.path == QStringLiteral("/generate/delivery")) n++;
+            }
+            return n;
+        };
+        auto lastDeliveryBody = [&transport]() {
+            QJsonObject sent;
+            for (const auto& r : transport.requests) {
+                if (r.method == QStringLiteral("POST_JSON") && r.path == QStringLiteral("/generate/delivery")) {
+                    sent = r.jsonBody.toObject();
+                }
+            }
+            return sent;
+        };
+
+        // Macro formats need a payload URL; without one they refuse locally.
+        dlg.setDeliveryFormat(QStringLiteral("docm"));
+        QCOMPARE(dlg.deliveryFormat(), QStringLiteral("docm"));
+        exportBtn->click();
+        QCOMPARE(deliveryPosts(), 0);
+        QTRY_VERIFY(!banner->isHidden());
+
+        dlg.setMacroUrl(QStringLiteral("https://example.com/payloads/update.exe"));
+        payloadName->setText(QStringLiteral("update.exe"));
+        titleEdit->setText(QStringLiteral("Q3 Invoice"));
+        exportBtn->click();
+        QCOMPARE(deliveryPosts(), 1);
+        QJsonObject sentDocm = lastDeliveryBody();
+        QCOMPARE(sentDocm.value(QStringLiteral("format")).toString(), QStringLiteral("docm"));
+        QCOMPARE(sentDocm.value(QStringLiteral("url")).toString(), QStringLiteral("https://example.com/payloads/update.exe"));
+        QCOMPARE(sentDocm.value(QStringLiteral("filename")).toString(), QStringLiteral("update.exe"));
+        QCOMPARE(sentDocm.value(QStringLiteral("title")).toString(), QStringLiteral("Q3 Invoice"));
+        QVERIFY(!sentDocm.contains(QStringLiteral("data_b64")));
+        QCOMPARE(dlg.deliveryOutput(), docmBytes);
+        QCOMPARE(dlg.deliveryOutputName(), QStringLiteral("document.docm"));
+        QCOMPARE(dlg.deliveryOutputMime(), QStringLiteral("application/vnd.ms-word.document.macroEnabled.12"));
+        QTRY_VERIFY(saveBtn->isEnabled());
+
+        installReply(xlsmBytes, QStringLiteral("workbook.xlsm"),
+                     QStringLiteral("application/vnd.ms-excel.sheet.macroEnabled.12"));
+        dlg.setDeliveryFormat(QStringLiteral("xlsm"));
+        QCOMPARE(dlg.deliveryFormat(), QStringLiteral("xlsm"));
+        exportBtn->click();
+        QCOMPARE(deliveryPosts(), 2);
+        QJsonObject sentXlsm = lastDeliveryBody();
+        QCOMPARE(sentXlsm.value(QStringLiteral("format")).toString(), QStringLiteral("xlsm"));
+        QCOMPARE(sentXlsm.value(QStringLiteral("url")).toString(), QStringLiteral("https://example.com/payloads/update.exe"));
+        QCOMPARE(dlg.deliveryOutput(), xlsmBytes);
+        QCOMPARE(dlg.deliveryOutputName(), QStringLiteral("workbook.xlsm"));
+        QCOMPARE(dlg.deliveryOutputMime(), QStringLiteral("application/vnd.ms-excel.sheet.macroEnabled.12"));
+    }
+
+    // A poll response for an older build must not mark a newer submission as
+    // ready or enable its download button. Submits build A (in flight), then a
+    // build B while A's poll is outstanding; A's late "completed" is ignored.
+    void payloadDialogStaleBuildPollIgnored() {
+        zshell::core::AppState state;
+        zshell::core::Listener l;
+        l.id = QStringLiteral("7");
+        l.name = QStringLiteral("http-main");
+        l.protocol = QStringLiteral("http");
+        l.host = QStringLiteral("0.0.0.0");
+        l.port = 80;
+        state.setListeners({l});
+
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/generate/modules")] = {
+            QByteArrayLiteral("{\"modules\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-A\",\"status\":\"building\"}"), 200, {}
+        };
+        zshell::ui::PayloadDialog dlg(&state, &transport);
+        auto* genBtn = dlg.findChild<QPushButton*>(QStringLiteral("payloadGenerateBtn"));
+        auto* downloadBtn = dlg.findChild<QPushButton*>(QStringLiteral("payloadDownloadBtn"));
+        QVERIFY(genBtn && downloadBtn);
+        QVERIFY(!downloadBtn->isEnabled());
+
+        // Build A: submitted, dialog starts polling b-A.
+        genBtn->click();
+        QCOMPARE(dlg.lastBuildId(), QStringLiteral("b-A"));
+        QVERIFY(!dlg.lastBuildReady());
+
+        // A's poll is in flight (deferred). It asks for /generate/builds/b-A.
+        transport.deferGets = true;
+        dlg.pollBuildStatus();
+        QCOMPARE(transport.deferredGets.size(), 1);
+        QCOMPARE(transport.deferredGets.at(0).path, QStringLiteral("/generate/builds/b-A"));
+
+        // Build B is submitted while A's poll is still outstanding.
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-B\",\"status\":\"building\"}"), 200, {}
+        };
+        genBtn->click();
+        QCOMPARE(dlg.lastBuildId(), QStringLiteral("b-B"));
+        QVERIFY(!dlg.lastBuildReady());
+        QVERIFY(!downloadBtn->isEnabled());
+
+        // A's late poll response says completed. It must be ignored.
+        transport.routes[QStringLiteral("/generate/builds/b-A")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-A\",\"status\":\"completed\"}"), 200, {}
+        };
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+
+        // B is still building: its readiness and button must be untouched.
+        QCOMPARE(dlg.lastBuildId(), QStringLiteral("b-B"));
+        QVERIFY(!dlg.lastBuildReady());
+        QVERIFY(!downloadBtn->isEnabled());
+    }
+
+    // Disguise and LNK bundling are Windows-EXE-only server features. Their
+    // UI controls are disabled for other targets, and a previously selected
+    // value must not leak into a DLL or Linux build request.
+    void payloadDialogDisguiseGatedToWindowsExe() {
+        zshell::core::AppState state;
+        zshell::core::Listener l;
+        l.id = QStringLiteral("7");
+        l.name = QStringLiteral("http-main");
+        l.protocol = QStringLiteral("http");
+        l.host = QStringLiteral("0.0.0.0");
+        l.port = 80;
+        state.setListeners({l});
+
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/generate/modules")] = {
+            QByteArrayLiteral("{\"modules\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-1\",\"status\":\"building\"}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/generate/dll")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-2\",\"status\":\"building\"}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/generate/linux")] = {
+            QByteArrayLiteral("{\"build_id\":\"b-3\",\"status\":\"building\"}"), 200, {}
+        };
+        zshell::ui::PayloadDialog dlg(&state, &transport);
+        auto* genBtn = dlg.findChild<QPushButton*>(QStringLiteral("payloadGenerateBtn"));
+        auto* formatCombo = dlg.findChild<QComboBox*>(QStringLiteral("payloadFormatCombo"));
+        auto* osCombo = dlg.findChild<QComboBox*>(QStringLiteral("payloadOsCombo"));
+        QVERIFY(genBtn && formatCombo && osCombo);
+
+        // Select a disguise while valid...
+        dlg.setDisguise(QStringLiteral("zip"));
+        dlg.setLnkDisguise(true);
+        genBtn->click();
+        QByteArray exeRaw;
+        for (const auto& r : transport.requests) {
+            if (r.method == QStringLiteral("POST_RAW") && r.path == QStringLiteral("/generate/exe")) {
+                exeRaw = r.rawBody;
+            }
+        }
+        QVERIFY2(exeRaw.contains("disguise_as=zip"), exeRaw.constData());
+        QVERIFY2(exeRaw.contains("lnk_disguise=true"), exeRaw.constData());
+
+        // ...then switch to DLL: the stale selection must not be submitted.
+        formatCombo->setCurrentText(QStringLiteral("dll"));
+        genBtn->click();
+        QByteArray dllRaw;
+        for (const auto& r : transport.requests) {
+            if (r.method == QStringLiteral("POST_RAW") && r.path == QStringLiteral("/generate/dll")) {
+                dllRaw = r.rawBody;
+            }
+        }
+        QVERIFY(!dllRaw.isEmpty());
+        QVERIFY2(!dllRaw.contains("disguise_as"), dllRaw.constData());
+        QVERIFY2(!dllRaw.contains("lnk_disguise"), dllRaw.constData());
+
+        // And Linux: same gating.
+        formatCombo->setCurrentText(QStringLiteral("exe"));
+        osCombo->setCurrentText(QStringLiteral("linux"));
+        genBtn->click();
+        QByteArray linuxRaw;
+        for (const auto& r : transport.requests) {
+            if (r.method == QStringLiteral("POST_RAW") && r.path == QStringLiteral("/generate/linux")) {
+                linuxRaw = r.rawBody;
+            }
+        }
+        QVERIFY(!linuxRaw.isEmpty());
+        QVERIFY2(!linuxRaw.contains("disguise_as"), linuxRaw.constData());
+        QVERIFY2(!linuxRaw.contains("lnk_disguise"), linuxRaw.constData());
+    }
+
     void payloadDialogSideloadTab() {
         zshell::core::AppState state;
         MockTransport transport;
@@ -1449,6 +1853,7 @@ private slots:
         view.setActiveSection(zshell::ui::InfraPayloadsView::Section::Payloads);
         auto* listenerCombo = view.findChild<QComboBox*>(QStringLiteral("infraQuickListenerCombo"));
         auto* formatCombo = view.findChild<QComboBox*>(QStringLiteral("infraQuickFormatCombo"));
+        auto* disguiseCombo = view.findChild<QComboBox*>(QStringLiteral("infraQuickDisguiseCombo"));
         auto* archCombo = view.findChild<QComboBox*>(QStringLiteral("infraQuickArchCombo"));
         auto* filenameEdit = view.findChild<QLineEdit*>(QStringLiteral("infraQuickFilenameEdit"));
         auto* versionEdit = view.findChild<QLineEdit*>(QStringLiteral("infraQuickBuildVersionEdit"));
@@ -1456,7 +1861,7 @@ private slots:
         auto* saveBtn = view.findChild<QPushButton*>(QStringLiteral("infraQuickSaveBtn"));
         auto* status = view.findChild<QLabel*>(QStringLiteral("infraQuickStatus"));
         auto* banner = view.findChild<QFrame*>(QStringLiteral("infraErrorBanner"));
-        QVERIFY(listenerCombo && formatCombo && archCombo && filenameEdit && versionEdit && buildBtn && saveBtn && status && banner);
+        QVERIFY(listenerCombo && formatCombo && disguiseCombo && archCombo && filenameEdit && versionEdit && buildBtn && saveBtn && status && banner);
         QCOMPARE(listenerCombo->count(), 1);
         QCOMPARE(listenerCombo->currentData().toString(), QStringLiteral("7"));
         QCOMPARE(formatCombo->currentText(), QStringLiteral("exe"));
@@ -1474,6 +1879,7 @@ private slots:
         // exe build: form fields travel URL-encoded, 202-style body yields build id.
         filenameEdit->setText(QStringLiteral("beacon.exe"));
         versionEdit->setText(QStringLiteral("2026.12.19-a"));
+        disguiseCombo->setCurrentIndex(disguiseCombo->findData(QStringLiteral("zip")));
         buildBtn->click();
         const auto exePosts = postsTo(QStringLiteral("/generate/exe"));
         QCOMPARE(exePosts.size(), 1);
@@ -1483,6 +1889,7 @@ private slots:
         QVERIFY(exeForm.contains(QStringLiteral("payload_type=exe")));
         QVERIFY(exeForm.contains(QStringLiteral("filename=beacon.exe")));
         QVERIFY(exeForm.contains(QStringLiteral("build_version=2026.12.19-a")));
+        QVERIFY(exeForm.contains(QStringLiteral("disguise_as=zip")));
         QCOMPARE(view.quickBuildId(), QStringLiteral("b-77"));
         QVERIFY(status->text().contains(QStringLiteral("b-77")));
         QVERIFY(!saveBtn->isEnabled());
@@ -1532,6 +1939,7 @@ private slots:
         QVERIFY(linuxForm.contains(QStringLiteral("listener_id=7")));
         QVERIFY(linuxForm.contains(QStringLiteral("architecture=arm64")));
         QVERIFY(!linuxForm.contains(QStringLiteral("payload_type=")));
+        QVERIFY(!linuxForm.contains(QStringLiteral("disguise_as=")));
         QCOMPARE(view.quickBuildId(), QStringLiteral("b-88"));
     }
 

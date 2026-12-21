@@ -290,3 +290,24 @@ func handleWatchdogStop(_ Task, res *TaskResult) {
 	res.Output = base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("watchdog stop requested (watcher pid %d)", readWatchdogPID(token))))
 	res.Encoding = "base64"
 }
+
+// terminateWatchdogForExit stops a live self-heal watcher before the agent
+// exits. It leaves the stop marker watchdog_stop uses (so a watcher that
+// survives the signal still exits on its next tick) and terminates the
+// recorded PID immediately, closing the window in which a watcher could
+// restart the implant after kill/uninstall.
+func terminateWatchdogForExit() string {
+	token := watchdogToken()
+	_, stopFile := watchdogPaths(token)
+	if err := os.WriteFile(stopFile, []byte("stop"), 0o600); err != nil {
+		return "write stop marker: " + err.Error()
+	}
+	if pid := readWatchdogPID(token); pid > 0 {
+		if err := terminateWatchdogProcess(pid); err != nil {
+			return err.Error()
+		}
+	}
+	_, pidFile := watchdogPaths(token)
+	_ = os.Remove(pidFile)
+	return ""
+}

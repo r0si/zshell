@@ -80,7 +80,7 @@ func (s *Server) handleBloodHoundCollect(c *gin.Context) {
 	if _, ok := s.getAgentOrFail(c, req.AgentID); !ok {
 		return
 	}
-	task, err := s.createTask(req.AgentID, protocol.TaskTypeSharpHound, req.Method, "", "", "", 0, 0)
+	task, err := s.createTask(req.AgentID, protocol.TaskTypeSharpHound, req.Method, "", "", "", 0, 0, callerOpts(c)...)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, sanitizeError(err, "Create task"))
 		return

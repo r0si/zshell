@@ -1,6 +1,7 @@
 #include <QtTest/QtTest>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDockWidget>
 #include <QJsonArray>
@@ -17,8 +18,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTreeView>
 #include <QUrl>
+#include <QUrlQuery>
 #include <memory>
 
 #include "core/app_state.h"
@@ -81,6 +84,17 @@ public:
             }
             return;
         }
+        // Contract-faithful task detail: `ls`/`drives`/`mkdir` are silent task
+        // types (no WebSocket broadcast), and the broadcast that does go out
+        // for other types carries only a 200-char preview. The file browser
+        // has to settle these by polling the task detail endpoint.
+        auto detailIt = taskDetails.constFind(path);
+        if (detailIt != taskDetails.constEnd()) {
+            if (cb) {
+                cb(detailIt.value(), 200, {});
+            }
+            return;
+        }
         if (cb) {
             cb(QByteArrayLiteral("{}"), 200, {});
         }
@@ -121,6 +135,16 @@ public:
             const QJsonObject resp{
                 {QStringLiteral("success"), true},
                 {QStringLiteral("data"), QJsonObject{{QStringLiteral("task_id"), 100}, {QStringLiteral("transfer"), transfer}}},
+            };
+            if (cb) {
+                cb(QJsonDocument(resp).toJson(QJsonDocument::Compact), 200, {});
+            }
+            return;
+        }
+        if (path.endsWith(QLatin1String("/drives"))) {
+            const QJsonObject resp{
+                {QStringLiteral("success"), true},
+                {QStringLiteral("data"), QJsonObject{{QStringLiteral("task_id"), 301}, {QStringLiteral("status"), QStringLiteral("pending")}}},
             };
             if (cb) {
                 cb(QJsonDocument(resp).toJson(QJsonDocument::Compact), 200, {});
@@ -177,6 +201,30 @@ public:
                  const QString& contentType,
                  zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST_RAW"), path, {}, data, contentType});
+        if (path.endsWith(QLatin1String("/files/ls"))) {
+            const QJsonObject resp{
+                {QStringLiteral("success"), true},
+                {QStringLiteral("data"), QJsonObject{
+                    {QStringLiteral("task_id"), 300},
+                    {QStringLiteral("queued"), true},
+                    {QStringLiteral("kind"), QStringLiteral("ls_task")},
+                }},
+            };
+            if (cb) {
+                cb(QJsonDocument(resp).toJson(QJsonDocument::Compact), 200, {});
+            }
+            return;
+        }
+        if (path.endsWith(QLatin1String("/files/mkdir"))) {
+            const QJsonObject resp{
+                {QStringLiteral("success"), true},
+                {QStringLiteral("data"), QJsonObject{{QStringLiteral("task_id"), 302}, {QStringLiteral("status"), QStringLiteral("pending")}}},
+            };
+            if (cb) {
+                cb(QJsonDocument(resp).toJson(QJsonDocument::Compact), 200, {});
+            }
+            return;
+        }
         if (cb) {
             cb(QByteArrayLiteral("{\"success\":true,\"data\":{}}"), 200, {});
         }
@@ -190,6 +238,7 @@ public:
     }
 
     QList<RecordedRequest> requests;
+    QHash<QString, QByteArray> taskDetails;
     QByteArray processTreeResponse;
     QByteArray downloadPayload;
     QByteArray transferStatusResponse;
@@ -540,6 +589,96 @@ private slots:
         QFile out(destPath);
         QVERIFY(out.open(QIODevice::ReadOnly));
         QCOMPARE(out.readAll(), streamBody);
+    }
+
+    // Guard: real beacon listings are TSV (Type\tName\tSize\tModified) with a
+    // header row and a ruler line. Only DIR/FILE rows may become entries, and
+    // 64-bit sizes must survive the parse.
+    void fileBrowserShowsPdtListingEntries() {
+        const auto entries = zshell::ui::FileBrowserWorkspace::parseLsText(
+            QStringLiteral("Type\tName\tSize\tModified\r\n"
+                           "--------------------------------------------------------------------------------\r\n"
+                           "DIR\t$Recycle.Bin\t-\t2025-03-16 22:45\r\n"
+                           "DIR\tProgram Files\t-\t2026-12-13 16:36\r\n"
+                           "FILE\tCrashRepoterLog.txt\t44\t2025-07-07 19:54\r\n"
+                           "FILE\tpagefile.sys\t28991029248\t2026-12-12 02:30\r\n"),
+            QStringLiteral("C:\\"),
+            false);
+        QCOMPARE(entries.size(), 4);
+        QCOMPARE(entries.at(0).name, QStringLiteral("$Recycle.Bin"));
+        QVERIFY(entries.at(0).isDir);
+        QCOMPARE(entries.at(1).name, QStringLiteral("Program Files"));
+        QVERIFY(entries.at(1).isDir);
+        QCOMPARE(entries.at(2).name, QStringLiteral("CrashRepoterLog.txt"));
+        QVERIFY(!entries.at(2).isDir);
+        QCOMPARE(entries.at(2).size, qint64(44));
+        QCOMPARE(entries.at(2).modified, QStringLiteral("2025-07-07 19:54"));
+        QCOMPARE(entries.at(3).size, qint64(28991029248LL));
+    }
+
+    // Regression: the file browser used to rely on the WebSocket task_update
+    // frame to fill the directory model. The server never broadcasts `ls`
+    // (silent task type) and caps other previews at 200 chars, so the list
+    // stayed empty / truncated forever. Directory listing and drives must be
+    // settled by polling the full task detail.
+    void fileBrowserLoadsDirectoryAndDrivesFromTaskDetail() {
+        zshell::core::AppState state;
+        MockFileProcessTransport transport;
+        const auto beacon = makeBeacon(QStringLiteral("b-browse"));
+        state.setBeacons({beacon});
+
+        const auto endsWithAny = [&transport](const QString& suffix) {
+            for (const RecordedRequest& r : transport.requests) {
+                if (r.path.endsWith(suffix)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-browse/tasks/300"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":300,\"type\":\"ls\",\"status\":\"completed\","
+                              "\"result\":\"Type\\tName\\tSize\\tModified\\nDIR\\tProgram Files\\t-\\t2026-12-13 16:36\\n"
+                              "FILE\\treport.txt\\t2048\\t2026-12-12 10:00\\nFILE\\tcache.bin\\t100\\t2026-12-11 09:00\\n\"}}"));
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-browse/tasks/301"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":301,\"type\":\"drives\",\"status\":\"completed\","
+                              "\"result\":\"DeviceID DriveType FreeSpaceGB SizeGB\\n-------- --------- ----------- ------\\n"
+                              "C:               3       568.8 951.76\\nD:               3        12.5  64.00\\n\"}}"));
+
+        zshell::ui::FileBrowserWorkspace ws(beacon, &state, &transport);
+        auto* tree = ws.findChild<QTreeView*>(QStringLiteral("fileTreeView"));
+        QVERIFY(tree != nullptr);
+        // ls is never pushed over the WebSocket: only the REST poll can settle it.
+        QTRY_COMPARE_WITH_TIMEOUT(tree->model()->rowCount(), 3, 3000);
+        QCOMPARE(tree->model()->index(0, 0).data().toString(), QStringLiteral("Program Files"));
+        QCOMPARE(tree->model()->index(1, 0).data().toString(), QStringLiteral("cache.bin"));
+        QCOMPARE(tree->model()->index(2, 0).data().toString(), QStringLiteral("report.txt"));
+        QVERIFY(endsWithAny(QStringLiteral("/agents/b-browse/tasks/300")));
+
+        auto* combo = ws.findChild<QComboBox*>(QStringLiteral("fileDriveCombo"));
+        QVERIFY(combo != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(combo->findText(QStringLiteral("C:\\")), 0, 3000);
+        QCOMPARE(combo->findText(QStringLiteral("D:\\")), 1);
+        // Headers and numeric rule rows must not become drive entries.
+        QCOMPARE(combo->findText(QStringLiteral("DeviceID")), -1);
+        QCOMPARE(combo->findText(QStringLiteral("--------")), -1);
+        QCOMPARE(combo->findText(QStringLiteral("3")), -1);
+        QVERIFY(endsWithAny(QStringLiteral("/agents/b-browse/tasks/301")));
+
+        // pending_approval (remote two-man mode) is a terminal error for the
+        // browser: the task was never handed to the beacon, so polling it
+        // forever would leave a silently empty pane.
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-browse/tasks/300"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":300,\"type\":\"ls\",\"status\":\"pending_approval\"}}"));
+        zshell::ui::FileBrowserWorkspace ws2(beacon, &state, &transport);
+        auto* banner = ws2.findChild<QWidget*>(QStringLiteral("fileErrorBanner"));
+        QVERIFY(banner != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!banner->isHidden(), 4000);
+        auto* errorLabel = ws2.findChild<QLabel*>(QStringLiteral("fileErrorLabel"));
+        QVERIFY(errorLabel != nullptr);
+        QVERIFY2(errorLabel->text().contains(QStringLiteral("等待另一名操作员审批")), qPrintable(errorLabel->text()));
     }
 };
 

@@ -5,7 +5,9 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -637,5 +639,263 @@ func TestWeChatDBTalkerIDsReadsLegacyTextTalker(t *testing.T) {
 	got := wechatDBTalkerIDs(db)
 	if len(got) != 1 || got[0] != "wxid_legacy" {
 		t.Fatalf("legacy talkers = %v, want wxid_legacy", got)
+	}
+}
+
+// WeChat 3.9's Contact table is a cache of everyone the client has seen: most
+// rows are room-only acquaintances (Type 4), not friends. Classification must
+// use the relationship bits and the verification/delete flags, not infer a
+// person from every wxid that is not gh_/@chatroom.
+func TestWeChatLegacyContactKindFromTypeBits(t *testing.T) {
+	const self = "wxid_self"
+	cases := []struct {
+		name                     string
+		wxid                     string
+		typ, verifyFlag, delFlag int
+		selfWxid                 string
+		want                     string
+	}{
+		{"mutual friend", "wxid_friend", 3, 0, 0, self, wechatKindFriend},
+		{"one-way friend bit", "chengzi7664", 1, 0, 0, self, wechatKindFriend},
+		{"hide moments friend", "wxid_hide", 65539, 0, 0, self, wechatKindFriend},
+		{"only chat friend", "wxid_only", 8388611, 0, 0, self, wechatKindFriend},
+		{"room only member", "wxid_room", 4, 0, 0, self, wechatKindGroupMember},
+		{"plain stranger", "wxid_seen", 0, 0, 0, self, wechatKindStranger},
+		{"group", "12345@chatroom", 2, 0, 0, self, wechatKindGroup},
+		{"group flag variant", "12345@chatroom", 268435458, 0, 0, self, wechatKindGroup},
+		{"official account wxid", "gh_abc", 3, 0, 0, self, wechatKindOfficial},
+		{"verified official account", "wxid_news", 3, 1048, 0, self, wechatKindOfficial},
+		{"system account without verify bit", "filehelper", 2051, 0, 0, self, wechatKindOfficial},
+		{"wechat team", "weixin", 1, 56, 0, self, wechatKindOfficial},
+		{"self row excluded", self, 0, 0, 0, self, ""},
+		{"deleted row excluded", "wxid_gone", 0, 0, 1, self, ""},
+	}
+	for _, tc := range cases {
+		got := wechatLegacyContactKind(tc.wxid, tc.typ, tc.verifyFlag, tc.delFlag, tc.selfWxid)
+		if got != tc.want {
+			t.Errorf("%s: kind(%s, type=%d verify=%d del=%d) = %q, want %q",
+				tc.name, tc.wxid, tc.typ, tc.verifyFlag, tc.delFlag, got, tc.want)
+		}
+	}
+}
+
+// queryWeChatLegacyContacts reads the 3.9 Contact schema with Type, VerifyFlag
+// and DelFlag and returns the relationship kind for each usable row.
+func TestQueryWeChatLegacyContactsClassifiesRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "MicroMsg.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE Contact (
+		UserName TEXT PRIMARY KEY, Alias TEXT, NickName TEXT, Remark TEXT,
+		Type INTEGER, VerifyFlag INTEGER, DelFlag INTEGER)`); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	rows := []struct {
+		user, alias, nick, remark string
+		typ, verify, del          int
+	}{
+		{"wxid_self", "", "me", "", 0, 0, 0},
+		{"wxid_friend", "friend_wx", "Friend", "Bro", 3, 0, 0},
+		{"custom_friend", "", "Custom", "备注", 65539, 0, 0},
+		{"wxid_stranger", "", "Seen", "", 0, 0, 0},
+		{"wxid_roommate", "", "Room mate", "", 4, 0, 0},
+		{"wxid_deleted", "", "Deleted", "", 0, 0, 1},
+		{"111@chatroom", "", "Family", "", 2, 0, 0},
+		{"gh_news", "news_wx", "News", "", 3, 0, 0},
+		{"wxid_verified", "cctv", "CCTV", "", 3, 1048, 0},
+		{"filehelper", "", "文件传输助手", "", 2051, 0, 0},
+	}
+	for _, r := range rows {
+		if _, err := db.Exec(`INSERT INTO Contact (UserName, Alias, NickName, Remark, Type, VerifyFlag, DelFlag) VALUES (?,?,?,?,?,?,?)`,
+			r.user, r.alias, r.nick, r.remark, r.typ, r.verify, r.del); err != nil {
+			t.Fatalf("seed %s: %v", r.user, err)
+		}
+	}
+	got, ok := queryWeChatLegacyContacts(db, "wxid_self")
+	if !ok {
+		t.Fatal("a numeric Contact.Type table must use the classified path")
+	}
+	by := map[string]wechatContact{}
+	for _, c := range got {
+		by[c.Wxid] = c
+	}
+	wantKind := map[string]string{
+		"wxid_friend":   wechatKindFriend,
+		"custom_friend": wechatKindFriend,
+		"wxid_stranger": wechatKindStranger,
+		"wxid_roommate": wechatKindGroupMember,
+		"111@chatroom":  wechatKindGroup,
+		"gh_news":       wechatKindOfficial,
+		"wxid_verified": wechatKindOfficial,
+		"filehelper":    wechatKindOfficial,
+	}
+	if len(by) != len(wantKind) {
+		t.Fatalf("classified rows = %d, want %d (%+v)", len(by), len(wantKind), got)
+	}
+	for id, kind := range wantKind {
+		c, found := by[id]
+		if !found {
+			t.Errorf("missing %s", id)
+			continue
+		}
+		if c.Kind != kind {
+			t.Errorf("%s kind = %q, want %q", id, c.Kind, kind)
+		}
+	}
+	if by["wxid_self"].Wxid != "" || by["wxid_deleted"].Wxid != "" {
+		t.Fatal("self and tombstoned rows must not be emitted")
+	}
+	if by["wxid_friend"].Alias != "friend_wx" || by["wxid_friend"].Remark != "Bro" || by["wxid_friend"].Type != 3 {
+		t.Errorf("friend fields lost: %+v", by["wxid_friend"])
+	}
+	if by["custom_friend"].Alias != "custom_friend" || by["custom_friend"].Remark != "备注" {
+		t.Errorf("custom friend alias/remark wrong: %+v", by["custom_friend"])
+	}
+	if by["111@chatroom"].Alias != "" {
+		t.Errorf("group alias should stay empty: %+v", by["111@chatroom"])
+	}
+	if by["filehelper"].Alias != "filehelper" {
+		t.Errorf("person/system alias fallback wrong: %+v", by["filehelper"])
+	}
+}
+
+// The export envelope writes real friends first, then groups/official rows,
+// then the large room-member cache. Rows over the result budget are dropped
+// whole and reported, never split in the middle of a JSON object.
+func TestExportWeChatContactsOrdersKindsAndBoundsOutput(t *testing.T) {
+	root := t.TempDir()
+	accDir := filepath.Join(root, "WeChat Files", "wxid_self", "Msg")
+	if err := os.MkdirAll(accDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(accDir, "MicroMsg.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE Contact (
+		UserName TEXT PRIMARY KEY, Alias TEXT, NickName TEXT, Remark TEXT,
+		Type INTEGER, VerifyFlag INTEGER, DelFlag INTEGER)`); err != nil {
+		t.Fatalf("schema: %v", err)
+	}
+	// Emit rows in reverse-priority insertion order to prove ordering comes
+	// from classification, not from the table scan.
+	stmt, err := db.Prepare(`INSERT INTO Contact (UserName, Alias, NickName, Remark, Type, VerifyFlag, DelFlag) VALUES (?,?,?,?,?,?,?)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 9500; i++ {
+		if _, err := stmt.Exec(fmt.Sprintf("wxid_room_%04d", i), "", fmt.Sprintf("RoomOnly%04d", i), "", 4, 0, 0); err != nil {
+			t.Fatalf("seed roommate: %v", err)
+		}
+	}
+	for _, seed := range []struct {
+		user, alias, nick, remark string
+		typ, verify, del          int
+	}{
+		{"wxid_stranger", "", "Seen", "", 0, 0, 0},
+		{"wxid_friend_b", "friend_b", "FriendB", "客户B", 3, 0, 0},
+		{"wxid_friend_a", "", "FriendA", "客户A", 65539, 0, 0},
+		{"999@chatroom", "", "团队群", "", 2, 0, 0},
+		{"gh_news", "news_wx", "新闻", "", 3, 0, 0},
+		{"wxid_self", "", "Me", "", 0, 0, 0},
+	} {
+		// friend rows are inserted after room rows, but should still be emitted first.
+		if _, err := stmt.Exec(seed.user, seed.alias, seed.nick, seed.remark, seed.typ, seed.verify, seed.del); err != nil {
+			t.Fatalf("seed %s: %v", seed.user, err)
+		}
+	}
+	stmt.Close()
+	db.Close()
+
+	out := exportWeChatContactsFrom([]string{dbPath}, nil)
+	if !strings.HasPrefix(out, "=== wechat contacts ===\n") {
+		t.Fatalf("missing envelope header:\n%.200s", out)
+	}
+	if !strings.Contains(out, "# truncated:") {
+		t.Fatalf("large export must report omitted rows:\n%.200s", out)
+	}
+	var rows []wechatContact
+	var diag []string
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n")[1:] {
+		switch {
+		case strings.HasPrefix(line, "{"):
+			if len(diag) > 0 {
+				t.Fatalf("JSON row after diagnostics: %q", line)
+			}
+			var c wechatContact
+			if err := json.Unmarshal([]byte(line), &c); err != nil {
+				t.Fatalf("split/corrupt JSON row %q: %v", line, err)
+			}
+			rows = append(rows, c)
+		case strings.HasPrefix(line, "#"):
+			diag = append(diag, line)
+		}
+	}
+	if len(out) > wechatContactOutputBudget {
+		t.Fatalf("output %d bytes exceeds %d budget", len(out), wechatContactOutputBudget)
+	}
+	if len(rows) == 0 || rows[0].Kind != wechatKindFriend {
+		t.Fatalf("first rows must be friends, got %+v", rows[:min(3, len(rows))])
+	}
+	if rows[len(rows)-1].Kind != wechatKindStranger {
+		t.Fatalf("last row should be the stranger after room members, got %+v", rows[len(rows)-1])
+	}
+	sawFriend := map[string]bool{}
+	for _, r := range rows {
+		if r.Wxid == "wxid_self" {
+			t.Fatal("self row leaked into export")
+		}
+		if r.Kind == wechatKindFriend {
+			sawFriend[r.Wxid] = true
+			if r.Wxid == "wxid_friend_a" && r.Alias != "wxid_friend_a" {
+				t.Fatalf("friend alias fallback wrong: %+v", r)
+			}
+		}
+	}
+	if !sawFriend["wxid_friend_a"] || !sawFriend["wxid_friend_b"] {
+		t.Fatalf("friends missing from export: %v", sawFriend)
+	}
+	joined := strings.Join(diag, "\n")
+	if !strings.Contains(joined, "# total_contacts="+strconv.Itoa(len(rows))) {
+		t.Fatalf("total_contacts mismatch, rows=%d diag=%q", len(rows), joined)
+	}
+	if !strings.Contains(joined, "# truncated:") || !strings.Contains(joined, "omitted") {
+		t.Fatalf("missing truncation diagnostic: %q", joined)
+	}
+}
+
+func TestWeChatSelfWxidFromOriginalPaths(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{
+			name:  "legacy account folder",
+			files: []string{filepath.Join("/data", "WeChat Files", "wxid_x3rv9dkxksml21", "Msg", "MicroMsg.db")},
+			want:  "wxid_x3rv9dkxksml21",
+		},
+		{
+			name:  "4.x account folder with numeric suffix",
+			files: []string{filepath.Join("/data", "xwechat_files", "wxid_self_1a2b", "db_storage", "contact", "contact.db")},
+			want:  "",
+		},
+		{
+			name: "case insensitive MicroMsg.db",
+			files: []string{
+				filepath.Join("/data", "WeChat Files", "wxid_abc", "Msg", "ChatMsg.db"),
+				filepath.Join("/data", "WeChat Files", "wxid_abc", "Msg", "micromsg.db"),
+			},
+			want: "wxid_abc",
+		},
+	}
+	for _, tc := range cases {
+		if got := wechatSelfWxid(tc.files); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

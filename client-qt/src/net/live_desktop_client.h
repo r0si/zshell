@@ -162,6 +162,10 @@ private:
     bool m_socketOpen = false;
     bool m_stopping = false;
     bool m_startInFlight = false;
+    // Monotonic session generation. Every start()/stop() bumps it so an
+    // in-flight start or stop HTTP callback from an earlier attempt can never
+    // re-open or tear down the session that is current now.
+    quint64 m_generation = 0;
     QString m_status = QStringLiteral("idle");
     QString m_error;
     QString m_lastUrl;

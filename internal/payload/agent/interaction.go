@@ -174,16 +174,33 @@ func (s *chatSession) finish() {
 }
 
 // appendLocked adds a line and enforces the transcript bound. When old lines
-// are dropped, the reply cursor shifts with them so no unread user reply is
-// lost and no already-reported one is returned twice. Caller holds s.mu.
+// are dropped, already-read lines are evicted first and unread user replies
+// are preserved so no unread reply is lost under operator message flooding.
+// Caller holds s.mu.
 func (s *chatSession) appendLocked(role, text string) {
 	s.lines = append(s.lines, chatLine{Role: role, Text: text})
-	if len(s.lines) > chatMaxTranscriptLines {
-		drop := len(s.lines) - chatMaxTranscriptLines
-		s.lines = append([]chatLine(nil), s.lines[drop:]...)
-		s.cursor -= drop
-		if s.cursor < 0 {
-			s.cursor = 0
+	for len(s.lines) > chatMaxTranscriptLines {
+		// 1. Prefer dropping the oldest already-read line.
+		if s.cursor > 0 {
+			s.lines = append([]chatLine(nil), s.lines[1:]...)
+			s.cursor--
+			continue
+		}
+		// 2. Among unread lines, drop the oldest non-user line so unread user
+		// replies are never evicted by operator traffic.
+		dropIdx := -1
+		for i := range s.lines {
+			if s.lines[i].Role != chatRolesUser {
+				dropIdx = i
+				break
+			}
+		}
+		if dropIdx < 0 {
+			dropIdx = 0
+		}
+		s.lines = append(s.lines[:dropIdx], s.lines[dropIdx+1:]...)
+		if dropIdx < s.cursor {
+			s.cursor--
 		}
 	}
 }

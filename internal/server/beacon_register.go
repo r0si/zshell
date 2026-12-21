@@ -15,7 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/r0si/zshell/internal/crypto"
 	"github.com/r0si/zshell/internal/db"
-	"github.com/r0si/zshell/internal/malleable"
 	"github.com/r0si/zshell/pkg/protocol"
 	"gorm.io/gorm"
 )
@@ -272,6 +271,7 @@ func (s *Server) assembleNetworkConfig(imp db.Implant) *protocol.NetworkConfig {
 		// agent strips exactly effectiveCoverTokens — see its doc). Computed
 		// outside the config lock below: the helper takes RLock itself.
 		listenerProfile := s.listenerProfileName(imp.ListenerID)
+		nc.MalleableSnapshot = true
 		nc.MalleablePrepend, nc.MalleableAppend = s.effectiveCoverTokens(listenerProfile)
 		// Per-beacon rotation pools (URI + User-Agent) so identical envelopes
 		// vary on the wire without rebuilds. Empty pools keep fixed values.
@@ -285,28 +285,17 @@ func (s *Server) assembleNetworkConfig(imp db.Implant) *protocol.NetworkConfig {
 			nc.ParameterNames = strings.Join(params, "\n")
 			nc.RequestHeaderPool = strings.Join(headers, "\n")
 		}
-		profileName := s.effectiveProfileName(s.listenerProfileName(imp.ListenerID))
-		s.configMu.RLock()
-		nc.RequestPrepend = s.cfg.Malleable.RequestPrepend
-		nc.RequestAppend = s.cfg.Malleable.RequestAppend
-		nc.RequestHeaders = s.cfg.Malleable.RequestHeaders
-		nc.MalleablePlacement = s.cfg.Malleable.Placements
-		s.configMu.RUnlock()
+		// Complete snapshot semantics: the agent clears fields this message
+		// leaves empty.
+		nc.RequestHeaders = s.effectiveRequestHeaders(listenerProfile)
+		nc.RequestPrepend, nc.RequestAppend = s.effectiveRequestTokens(listenerProfile)
+		nc.MalleablePlacement = s.effectivePlacementsJSON(listenerProfile)
 		// Deliver the active profile's output transforms so the live agent can
 		// decode the transformed beacon response (otherwise the preset C2
-		// pipeline is dead for the live agent). Probed outside the lock:
-		// applyV2FileProfile does file IO and nested config reads.
-		if profileName != "" {
-			if profile, ok := malleable.PredefinedProfiles()[profileName]; ok {
-				nc.MalleableRespDecode = profile.HTTPPostOutputString()
-			} else if out, _, _, ok := s.applyV2FileProfile(profileName, []byte{}); ok {
-				_ = out
-				// Reload the v2 chain as wire form for the agent.
-				if wire := s.v2RespDecodeWire(profileName); wire != "" {
-					nc.MalleableRespDecode = wire
-				}
-			}
-		}
+		// pipeline is dead for the live agent). Gated on malleable.enabled and
+		// on the responder actually taking the encoding branch, so a disabled
+		// profile never leaves a decode pipeline armed for plain JSON.
+		nc.MalleableRespDecode = s.effectiveRespDecodeWire(listenerProfile)
 	}
 	// Only override sleep values when the server holds authoritative ones
 	// (otherwise leave 0 so the agent keeps its compile-time interval/jitter).

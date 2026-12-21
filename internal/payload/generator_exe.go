@@ -199,8 +199,15 @@ func buildWindowsLNKZip(ctx context.Context, outPath, outputDir string, cfg Impl
 		_ = os.Remove(lnkPath)
 		return "", fmt.Errorf("lnk bundle: write shortcut: %w", err)
 	}
-	zipName := strings.TrimSuffix(exeName, ".exe")
-	zipName = strings.TrimSuffix(zipName, ".EXE") + ".zip"
+	// A zip-disguised payload is already named *.zip.exe; the bundle must not
+	// stack a second archive suffix (a.zip.exe -> a.zip, not a.zip.zip).
+	zipName := exeName
+	if hasSuffixFold(zipName, ".exe") {
+		zipName = zipName[:len(zipName)-len(".exe")]
+	}
+	if !hasSuffixFold(zipName, ".zip") {
+		zipName += ".zip"
+	}
 	zipPath, tempZipPath, err := prepareBuildOutput(outputDir, zipName)
 	if err != nil {
 		_ = os.Remove(outPath)

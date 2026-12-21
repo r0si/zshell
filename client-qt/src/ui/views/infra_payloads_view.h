@@ -102,6 +102,7 @@ private:
     // Quick build bar (POST /generate/<fmt>, GET /generate/builds/<id>[/download]).
     QComboBox* m_quickListenerCombo = nullptr;
     QComboBox* m_quickFormatCombo = nullptr;
+    QComboBox* m_quickDisguiseCombo = nullptr;
     QComboBox* m_quickArchCombo = nullptr;
     QLineEdit* m_quickFilenameEdit = nullptr;
     QLineEdit* m_quickBuildVersionEdit = nullptr;

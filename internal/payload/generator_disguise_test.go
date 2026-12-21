@@ -37,6 +37,20 @@ func TestApplyDisguiseFilename(t *testing.T) {
 		{"shot", "png", "shot.png.exe"},
 		{"agent.exe", "", "agent.exe"},
 		{"data", "folder", "data.exe"},
+		// A lookalike extension typed by the operator is kept, not consumed:
+		// invoice.zip + zip used to yield invoice.exe.
+		{"invoice.zip", "zip", "invoice.zip.exe"},
+		{"report.pdf", "pdf", "report.pdf.exe"},
+		{"photo.jpg", "jpg", "photo.jpg.exe"},
+		{"report.pdf", "doc", "report.docx.exe"},
+		// No disguise: the operator's own extension is never rewritten.
+		{"invoice.zip", "", "invoice.zip"},
+		{"report.pdf", "", "report.pdf"},
+		{"archive.tar.gz", "", "archive.tar.gz"},
+		{"tool.exe", "", "tool.exe"},
+		// Only a trailing suffix counts: a middle segment is part of the name.
+		{"my.zip.notes", "zip", "my.zip.notes.zip.exe"},
+		{"PHOTO.JPG", "jpg", "PHOTO.JPG.exe"},
 	}
 	for _, c := range cases {
 		if got := ApplyDisguiseFilename(c.name, c.disguise); got != c.want {

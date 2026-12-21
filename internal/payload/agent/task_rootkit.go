@@ -97,6 +97,9 @@ func parseRootkitUnloadCommand(command string) (string, error) {
 //   - regkey: HKLM\... or HKCU\... key path (hive prefixes accepted)
 //   - regvalue: HKLM\...\Key\ValueName (the driver matches the last component)
 func parseRootkitHideCommand(command string) (kind, target string, err error) {
+	if strings.ContainsAny(command, "\x00\r\n") {
+		return "", "", fmt.Errorf("invalid target")
+	}
 	trimmed := strings.TrimSpace(command)
 	parts := strings.SplitN(trimmed, "|", 2)
 	if len(parts) != 2 {
@@ -152,6 +155,11 @@ func rootkitRegPathOK(target string) bool {
 func rootkitProcessImageOK(name string) bool {
 	if name == "" || len(name) > 260 {
 		return false
+	}
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
 	}
 	if strings.ContainsAny(name, `\/:*?"<>|`) {
 		return false

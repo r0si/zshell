@@ -3,6 +3,7 @@
 #include "core/app_state.h"
 #include "net/transport_iface.h"
 #include "ui/theme/page_header.h"
+#include "ui/theme/style_property.h"
 #include "ui/theme/theme_tokens.h"
 
 #include <QFrame>
@@ -316,10 +317,8 @@ void ScreenWallView::reconcileTiles() {
             t.image->setObjectName(QStringLiteral("screenWallTileImage_%1").arg(b.id));
             t.image->setFixedSize(kThumbWidth, kThumbHeight);
             t.image->setAlignment(Qt::AlignCenter);
-            t.image->setStyleSheet(QStringLiteral("background-color: %1; border: 1px solid %2; border-radius: 4px;")
-                                       .arg(theme::Tokens::bgSubtle.name(), theme::Tokens::borderSubtle.name()));
+            t.image->setProperty("role", QStringLiteral("thumbSurface"));
             t.image->setText(tr("无画面"));
-            t.image->setProperty("role", QStringLiteral("muted"));
             layout->addWidget(t.image);
             t.meta = new QLabel(card);
             t.meta->setObjectName(QStringLiteral("screenWallTileMeta_%1").arg(b.id));
@@ -360,22 +359,20 @@ void ScreenWallView::updateTile(Tile& tile) {
     if (hasThumbnail(tile.beaconId)) {
         tile.image->setPixmap(m_pix.value(tile.beaconId).scaled(kThumbWidth, kThumbHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         tile.state->setText(tr("已更新"));
-        tile.state->setProperty("role", QStringLiteral("success"));
+        theme::setStyleProperty(tile.state, "role", QStringLiteral("success"));
     } else if (m_failed.value(tile.beaconId, false)) {
         tile.image->setText(tr("暂无截屏"));
         tile.state->setText(m_errorText.value(tile.beaconId));
-        tile.state->setProperty("role", QStringLiteral("muted"));
+        theme::setStyleProperty(tile.state, "role", QStringLiteral("muted"));
     } else if (tile.loading) {
         tile.image->setText(tr("加载中..."));
         tile.state->setText(tr("正在请求截屏"));
-        tile.state->setProperty("role", QStringLiteral("muted"));
+        theme::setStyleProperty(tile.state, "role", QStringLiteral("muted"));
     } else {
         tile.image->setText(tr("无画面"));
         tile.state->setText(tr("尚未拉取"));
-        tile.state->setProperty("role", QStringLiteral("muted"));
+        theme::setStyleProperty(tile.state, "role", QStringLiteral("muted"));
     }
-    tile.state->style()->unpolish(tile.state);
-    tile.state->style()->polish(tile.state);
 }
 
 void ScreenWallView::requestThumbnail(const QString& beaconId) {

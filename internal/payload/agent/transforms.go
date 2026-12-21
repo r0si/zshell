@@ -58,8 +58,15 @@ func agentExecTransform(data []byte, step agentTransformStep, encode bool) ([]by
 			base64.URLEncoding.Encode(out, data)
 			return out, nil
 		}
-		out := make([]byte, base64.URLEncoding.DecodedLen(len(data)))
-		n, err := base64.URLEncoding.Decode(out, data)
+		// Accept unpadded input, mirroring the server engine: padded encoders
+		// (including this agent's own) round-trip, and a peer that stripped
+		// '=' padding still decodes instead of failing every beacon.
+		s := strings.TrimSpace(string(data))
+		if m := len(s) % 4; m != 0 {
+			s += strings.Repeat("=", 4-m)
+		}
+		out := make([]byte, base64.URLEncoding.DecodedLen(len(s)))
+		n, err := base64.URLEncoding.Decode(out, []byte(s))
 		if err != nil {
 			return nil, err
 		}
@@ -104,7 +111,11 @@ func agentExecTransform(data []byte, step agentTransformStep, encode bool) ([]by
 		if i := strings.Index(step.Value, ":"); i >= 0 {
 			old, rep = step.Value[:i], step.Value[i+1:]
 		}
-		if old == "" {
+		// A strrep without old:new, or one that deletes old, cannot be
+		// reversed: strings.ReplaceAll with an empty search string inserts the
+		// other half between every rune. Treat it as a no-op on both ends, as
+		// the server engine already does.
+		if old == "" || rep == "" {
 			return data, nil
 		}
 		if encode {

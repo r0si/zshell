@@ -21,7 +21,8 @@ package main
 // console parses both the same way:
 //
 //	=== qq contacts ===
-//	{"uin":"12345","nickname":"…","remark":"","alias":"","kind":"friend","source":"…"}
+//	{"uin":"12345","nickname":"…","remark":"…","alias":"…","kind":"friend","source":"…"}
+//	{"uin":"12345","nickname":"…","kind":"group_member","group":"67890"}
 //	# total_contacts=1
 //	# probed: <containers>
 //	# encrypted: a.db; b.db
@@ -48,16 +49,28 @@ const (
 	// qqMaxRowsPerTable bounds one table's scan; a contact table is small, and a
 	// message shard that happens to match the name pattern must not stall the task.
 	qqMaxRowsPerTable = 5000
+	// qqMaxProfileRows bounds a profile cache scan (profile_info_v6 holds every
+	// peer ever seen, not just friends). It feeds enrichment only.
+	qqMaxProfileRows = 20000
+	// qqMaxGroupMemberRows bounds the active-member scan of one group_member
+	// table. An account in many large groups can exceed this; the output budget
+	// in the decrypted export still caps what is sent to the server.
+	qqMaxGroupMemberRows = 20000
+	// qqContactOutputBudget leaves headroom under the server's 1 MiB task-result
+	// limit so the diagnostics (decrypt counts, totals) are never cut off.
+	qqContactOutputBudget = 900 * 1024
 )
 
 // qqContact is one address-book entry.
 type qqContact struct {
 	UIN      string `json:"uin"`
 	Nickname string `json:"nickname"`
-	Remark   string `json:"remark"`
-	Alias    string `json:"alias"`
-	Kind     string `json:"kind"`   // friend | group | other
-	Source   string `json:"source"` // database/table the row came from
+	Remark   string `json:"remark,omitempty"`
+	Alias    string `json:"alias,omitempty"`
+	Kind     string `json:"kind"`             // friend | group | group_member | other
+	Source   string `json:"source,omitempty"` // database/table the row came from
+	Group    string `json:"group,omitempty"`  // owning group code for group_member rows
+	Admin    string `json:"admin,omitempty"`  // admin flag for group_member rows
 }
 
 // qqContainers lists candidate "Tencent Files" roots: the current profile's
@@ -385,7 +398,7 @@ func qqReadDBContacts(dbPath string) []qqContact {
 			// 20002 nickname, 20009 remark, 60001 group code); the legacy
 			// by-name reader finds no uin column there.
 			if cols, colErr := qqTableColumns(db, table); colErr == nil {
-				if numeric, ok := qqNumericTableContacts(db, table, cols, base); ok {
+				if numeric, ok := qqNumericTableContacts(db, table, cols, base, qqMaxRowsPerTable); ok {
 					rows = numeric
 				}
 			}
@@ -482,12 +495,6 @@ func isDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// exportQQContacts renders the JSON Lines envelope described at the top of this
-// file. It never claims an empty address book when it simply could not read one.
-func exportQQContacts() string {
-	return exportQQContactsFrom(qqContainers())
 }
 
 // exportQQContactsFrom is the same collector over an explicit container list, so the

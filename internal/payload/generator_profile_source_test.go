@@ -156,6 +156,39 @@ func TestProfileSourceRendersLegacyJSON(t *testing.T) {
 	}
 }
 
+// An unknown profile must report "not found" instead of returning synthesized
+// source for the fallback default profile.
+func TestProfileSourceRejectsUnknownProfile(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ProfileSource(dir, "does-not-exist"); err == nil ||
+		!strings.Contains(err.Error(), "not found") {
+		t.Fatalf("ProfileSource(unknown) err = %v, want not found", err)
+	}
+	// Built-ins still render.
+	if src, err := ProfileSource(dir, "default"); err != nil || !strings.Contains(src, "http-post") {
+		t.Fatalf("ProfileSource(default) = %q, %v", src, err)
+	}
+}
+
+// Invalid v2 JSON must be rejected by import instead of silently falling
+// through to the legacy parser and saving a stripped/default profile.
+func TestSaveImportedProfileNamedRejectsInvalidV2(t *testing.T) {
+	dir := t.TempDir()
+	// A structurally v2 document whose transform value fails validation
+	// (strrep without the old:new separator). MigrateProfileJSON returns the
+	// parsed profile together with the error; import must surface it.
+	bad := []byte(`{"name":"bad_v2","server_output":[{"type":"strrep","value":"no-colon"}],"client_metadata":[]}`)
+	if p, err := SaveImportedProfileNamed(dir, "", bad); err == nil {
+		t.Fatalf("invalid v2 profile was saved: %+v", p)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "profiles")); len(entries) != 0 {
+		t.Fatalf("rejected import left files behind: %v", entries)
+	}
+	if _, err := SaveImportedProfileNamed(dir, "explicit", []byte(`not json at all`)); err == nil {
+		t.Fatal("non-JSON input with an explicit name was accepted")
+	}
+}
+
 func TestRenderedBuiltinsCompile(t *testing.T) {
 	for _, p := range ListProfilePresets(t.TempDir()) {
 		if !IsBuiltinProfile(p.Name) {

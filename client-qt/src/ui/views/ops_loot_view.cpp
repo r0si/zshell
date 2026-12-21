@@ -4,6 +4,7 @@
 #include "net/transport_iface.h"
 #include "ui/theme/page_header.h"
 #include "ui/theme/pill_delegate.h"
+#include "ui/theme/style_property.h"
 #include "ui/theme/svg_icon_provider.h"
 #include "ui/theme/theme_tokens.h"
 
@@ -551,6 +552,7 @@ QWidget* OpsLootView::createOpsecPage() {
     cardLayout->addLayout(inputsRow);
 
     m_opsecResultLabel = new QLabel(tr("尚未运行 OPSEC 检查"), checkCard);
+    m_opsecResultLabel->setObjectName(QStringLiteral("opsecResultLabel"));
     m_opsecResultLabel->setProperty("role", QStringLiteral("secondary"));
     m_opsecResultLabel->setWordWrap(true);
     cardLayout->addWidget(m_opsecResultLabel);
@@ -1369,9 +1371,8 @@ void OpsLootView::onRunOpsecCheckClicked() {
                         self->m_opsecResultLabel->setText(
                             allowed ? tr("预检通过：%1").arg(msgs.isEmpty() ? tr("无风险告警") : msgs)
                                     : tr("预检拦截：%1").arg(msgs));
-                        self->m_opsecResultLabel->setStyleSheet(
-                            allowed ? QStringLiteral("border: none; color: #047857; font-weight: 600;")
-                                    : QStringLiteral("border: none; color: #B91C1C; font-weight: 600;"));
+                        theme::setStyleProperty(self->m_opsecResultLabel, "role",
+                                                allowed ? QStringLiteral("success") : QStringLiteral("error"));
                     });
 }
 

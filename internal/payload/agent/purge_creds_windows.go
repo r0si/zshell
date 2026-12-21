@@ -115,12 +115,12 @@ func purgeWinInetCreds() (removed, failed, before int, notes string, err error) 
 		if openErr == registry.ErrNotExist {
 			return 0, 0, 0, "no saved WinINet credentials found", nil
 		}
-		return 0, 0, 0, "", fmt.Errorf("Internet Explorer credential store: %v", openErr)
+		return 0, 0, 0, "", fmt.Errorf("wininet credential store: %v", openErr)
 	}
 	defer k.Close()
 	names, listErr := k.ReadValueNames(-1)
 	if listErr != nil {
-		return 0, 0, 0, "", fmt.Errorf("Internet Explorer credential store: %v", listErr)
+		return 0, 0, 0, "", fmt.Errorf("wininet credential store: %v", listErr)
 	}
 	before = len(names)
 	for _, name := range names {

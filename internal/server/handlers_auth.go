@@ -301,14 +301,6 @@ func (s *Server) handleGetCurrentUser(c *gin.Context) {
 	respond(c, data)
 }
 
-// permissionsForRole resolves the effective permission set in single-admin mode.
-func (s *Server) permissionsForRole(role string) []string {
-	if role == db.RoleAdmin {
-		return db.GetAllPermissions()
-	}
-	return []string{}
-}
-
 // handleExtendSession re-issues the session JWT and replaces the cookie,
 // sliding the expiry forward. remember-me semantics are preserved from the
 // original session row (long-lived sessions stay long-lived). Force-logout

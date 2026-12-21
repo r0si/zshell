@@ -170,7 +170,7 @@ func stressHostOK(host string) bool {
 			return false
 		}
 	}
-	if strings.Contains(host, "..") || strings.HasPrefix(host, ".") || strings.HasPrefix(host, "-") || strings.HasSuffix(host, "-") {
+	if strings.Contains(host, "..") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.HasPrefix(host, "-") || strings.HasSuffix(host, "-") {
 		return false
 	}
 	return strings.Contains(host, ".") || !strings.ContainsAny(host, "/:") // single-label names allowed only without separators

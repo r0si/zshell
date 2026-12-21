@@ -183,7 +183,7 @@ func (s *Server) handleBOFRun(c *gin.Context) {
 
 	b64Data := base64.StdEncoding.EncodeToString(bof.Data)
 
-	task, err := s.createTask(agentID, "bof", args, "", "", b64Data, 0, 0)
+	task, err := s.createTask(agentID, "bof", args, "", "", b64Data, 0, 0, callerOpts(c)...)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "failed to create task")
 		return

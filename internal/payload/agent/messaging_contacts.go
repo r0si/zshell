@@ -24,8 +24,17 @@ import (
 // instead of attaching to a live IM client.
 var (
 	wechat4KeyExtractor = wechat4ExtractKeys
-	qqNTKeyExtractor    = qqNTQQExtractPassphrases
+	qqNTKeyExtractor    = qqNTQQExtractKeys
 )
+
+// qqNTKeys holds NTQQ key material recovered from the live client. Current
+// builds cache one raw 32-byte page key per database (indexed by the
+// database's lower-case hex salt). Older builds keep a passphrase, which is
+// stretched per database with PBKDF2-HMAC-SHA512 before page verification.
+type qqNTKeys struct {
+	RawKeys     map[string][]byte
+	Passphrases [][]byte
+}
 
 // ── WeChat 4.x ────────────────────────────────────────────────────────────
 
@@ -133,21 +142,19 @@ func wechatAccountOf(path string) string {
 	return ""
 }
 
-// exportWeChat4Contacts decrypts the WeChat 4.x contact databases and returns
-// JSON Lines plus diagnostic comments in the same envelope as the 3.x export.
-func exportWeChat4Contacts(files []string) string {
+// wechat4ContactLines decrypts the WeChat 4.x contact databases and returns
+// the JSON Lines plus the diagnostic comment lines (without the
+// "# total_contacts" summary, which the envelope writer recomputes after any
+// merge so the count always matches the rows actually emitted).
+func wechat4ContactLines(files []string) (lines []string, diag string) {
 	var sb strings.Builder
-	sb.WriteString("=== wechat contacts ===\n")
 	contactFiles := wechat4ContactDBs(files)
 	if len(contactFiles) == 0 {
-		sb.WriteString("(no WeChat 4.x contact database found)\n")
-		fmt.Fprintf(&sb, "# total_contacts=0\n")
-		return sb.String()
+		return nil, "(no WeChat 4.x contact database found)\n"
 	}
 	decrypted := wechat4DecryptAll(contactFiles)
 	defer decrypted.cleanup()
 	seen := make(map[string]bool)
-	total := 0
 	for _, src := range contactFiles {
 		dst, ok := decrypted.paths[src]
 		if !ok {
@@ -161,6 +168,9 @@ func exportWeChat4Contacts(files []string) string {
 		cleanup()
 		account := wechatAccountOf(src)
 		for _, c := range contacts {
+			if c.Wxid == "" {
+				continue
+			}
 			key := strings.ToLower(c.Wxid)
 			if seen[key] {
 				continue
@@ -171,49 +181,75 @@ func exportWeChat4Contacts(files []string) string {
 			if err != nil {
 				continue
 			}
-			sb.WriteString(string(line))
-			sb.WriteString("\n")
-			total++
+			lines = append(lines, string(line))
 		}
 	}
-	if total == 0 {
-		sb.WriteString("(no readable contacts found)\n")
-	}
-	fmt.Fprintf(&sb, "# total_contacts=%d\n", total)
 	if decrypted.reason != "" {
 		fmt.Fprintf(&sb, "# decrypt_error: %s\n", decrypted.reason)
 		fmt.Fprintf(&sb, "# encrypted_dbs=%d\n", len(contactFiles))
-		return sb.String()
+		return lines, sb.String()
 	}
 	fmt.Fprintf(&sb, "# decrypted_dbs=%d of %d (WeChat 4.x)\n", len(decrypted.paths), len(contactFiles))
 	if remaining := wechatEncryptedRemaining(contactFiles, decrypted); len(remaining) > 0 {
 		fmt.Fprintf(&sb, "# encrypted_dbs=%d\n", len(remaining))
 		fmt.Fprintf(&sb, "# encrypted: %s\n", strings.Join(remaining, "; "))
 	}
+	return lines, sb.String()
+}
+
+// exportWeChat4Contacts decrypts the WeChat 4.x contact databases and returns
+// JSON Lines plus diagnostic comments in the same envelope as the 3.x export.
+func exportWeChat4Contacts(files []string) string {
+	lines, diag := wechat4ContactLines(files)
+	var sb strings.Builder
+	sb.WriteString("=== wechat contacts ===\n")
+	for _, line := range lines {
+		sb.WriteString(line)
+		sb.WriteString("\n")
+	}
+	if len(lines) == 0 {
+		sb.WriteString("(no readable contacts found)\n")
+	}
+	fmt.Fprintf(&sb, "# total_contacts=%d\n", len(lines))
+	sb.WriteString(diag)
 	return sb.String()
 }
 
 // ── NTQQ (QQ 9.x) ─────────────────────────────────────────────────────────
 
-// qqNTQQReadDBContacts reads contact rows from one decrypted NTQQ database.
-// NTQQ tables use numeric column names (1002 uin, 20002 nickname, 20009 remark,
-// 20011 signature, 1001 QID, 60001 group code, 60007 group name, 60026 group
-// remark) instead of the text column names legacy clients used; text-named
-// tables fall back to the shared qqTableContacts reader.
+// qqNTQQReadDBContacts reads friends, groups and group members from one
+// decrypted NTQQ database. NTQQ tables use numeric column names (1002 uin,
+// 20002 nickname, 20009 remark, 20011 signature, 1001 QID, 60001 group code,
+// 60007 group name, 60026 group remark, 64003 group card, 64016 member status)
+// instead of the text column names legacy clients used; text-named tables
+// fall back to the shared qqTableContacts reader.
 func qqNTQQReadDBContacts(dbPath, base string) []qqContact {
 	db, cleanup, err := qqOpenDB(dbPath)
 	if err != nil {
 		return nil
 	}
 	defer cleanup()
+	return qqNTQQReadDBSnapshot(db, base)
+}
+
+func qqNTQQReadDBSnapshot(db *sql.DB, base string) []qqContact {
 	// Merge rows of the same QQ number across tables: buddy_list only carries
-	// the QID, profile_info_v6 carries nickname/remark. profile_info_v6 is read
-	// first so its richer row seeds the entry.
+	// the QID, profile_info_v6 carries nickname/remark. The full profile table
+	// holds every peer we have ever seen, not just friends: only the rows it
+	// contributes for a buddy in buddy_list are merged into a friend entry.
+	// Group members are keyed by (group code, member uin) so the same account
+	// in several groups stays distinct.
 	byKey := make(map[string]qqContact)
 	var order []string
+	contactKey := func(c qqContact) string {
+		if c.Kind == "group_member" {
+			return c.Kind + ":" + c.Group + ":" + c.UIN
+		}
+		return c.Kind + ":" + c.UIN
+	}
 	merge := func(rows []qqContact) {
 		for _, c := range rows {
-			key := c.Kind + ":" + c.UIN
+			key := contactKey(c)
 			cur, ok := byKey[key]
 			if !ok {
 				byKey[key] = c
@@ -229,45 +265,108 @@ func qqNTQQReadDBContacts(dbPath, base string) []qqContact {
 			if cur.Alias == "" {
 				cur.Alias = c.Alias
 			}
-			if cur.Source == "" {
-				cur.Source = c.Source
-			}
 			byKey[key] = cur
 		}
 	}
+	// profile_info_v6 and group_detail_info_ver1 cache peers and groups the
+	// client has seen, which is a superset of the address book. They enrich the
+	// buddy_list / group_list entries by uin but never become contacts alone.
+	friendProfiles := make(map[string]qqContact)
+	groupProfiles := make(map[string]qqContact)
 	tables := qqTableNames(db)
 	sort.SliceStable(tables, func(i, j int) bool {
 		rank := func(name string) int {
 			lower := strings.ToLower(name)
 			switch {
-			case strings.Contains(lower, "profile_info_v6"):
+			case strings.Contains(lower, "buddy_list"):
 				return 0
 			case strings.Contains(lower, "group_detail_info"):
 				return 1
-			case strings.Contains(lower, "buddy_list"), strings.Contains(lower, "group_list"):
+			case strings.Contains(lower, "group_list"):
 				return 2
+			case strings.Contains(lower, "group_member"):
+				return 3
+			case strings.Contains(lower, "profile_info_v6"):
+				return 4
 			}
-			return 3
+			return 5
 		}
 		return rank(tables[i]) < rank(tables[j])
 	})
 	for _, table := range tables {
 		lower := strings.ToLower(table)
-		if !strings.Contains(lower, "buddy_list") && !strings.Contains(lower, "profile_info_v6") &&
-			!strings.Contains(lower, "group_detail_info") && !strings.Contains(lower, "group_list") {
+		if strings.Contains(lower, "profile_info_v6") {
+			cols, colErr := qqTableColumns(db, table)
+			if colErr == nil {
+				if rows, ok := qqNumericTableContacts(db, table, cols, base, qqMaxProfileRows); ok {
+					for _, c := range rows {
+						if _, seen := friendProfiles[c.UIN]; !seen {
+							friendProfiles[c.UIN] = c
+						}
+					}
+				}
+			}
+			continue
+		}
+		if strings.Contains(lower, "group_detail_info") {
+			cols, colErr := qqTableColumns(db, table)
+			if colErr == nil {
+				if rows, ok := qqNumericTableContacts(db, table, cols, base, qqMaxProfileRows); ok {
+					for _, c := range rows {
+						if _, seen := groupProfiles[c.UIN]; !seen {
+							groupProfiles[c.UIN] = c
+						}
+					}
+				}
+			}
+			continue
+		}
+		if strings.Contains(lower, "group_member") {
+			cols, colErr := qqTableColumns(db, table)
+			if colErr != nil {
+				continue
+			}
+			merge(qqNTQQGroupMemberContacts(db, base, table, cols))
+			continue
+		}
+		if !strings.Contains(lower, "buddy_list") && !strings.Contains(lower, "group_list") {
 			continue
 		}
 		cols, colErr := qqTableColumns(db, table)
 		if colErr != nil {
 			continue
 		}
-		if n, ok := qqNumericTableContacts(db, table, cols, base); ok {
+		if n, ok := qqNumericTableContacts(db, table, cols, base, qqMaxRowsPerTable); ok {
 			merge(n)
 			continue
 		}
 		if kind, ok := qqContactTableName(table); ok {
 			merge(qqTableContacts(db, table, kind, base+"/"+table))
 		}
+	}
+	for key, cur := range byKey {
+		var prof qqContact
+		switch cur.Kind {
+		case "friend":
+			prof = friendProfiles[cur.UIN]
+		case "group":
+			prof = groupProfiles[cur.UIN]
+		default:
+			continue
+		}
+		if prof.UIN == "" {
+			continue
+		}
+		if cur.Nickname == "" {
+			cur.Nickname = prof.Nickname
+		}
+		if cur.Remark == "" {
+			cur.Remark = prof.Remark
+		}
+		if cur.Alias == "" {
+			cur.Alias = prof.Alias
+		}
+		byKey[key] = cur
 	}
 	out := make([]qqContact, 0, len(order))
 	for _, key := range order {
@@ -276,10 +375,70 @@ func qqNTQQReadDBContacts(dbPath, base string) []qqContact {
 	return out
 }
 
+// qqNTQQGroupMemberContacts reads the active members of one group_member*
+// table. Column 64016 is the member status (0 = active/in group, 1 = quit);
+// 64003 is the per-group card, 64010 the admin flag. The table is keyed by
+// 60001 group code and 1002 member uin, so a member is emitted per group.
+func qqNTQQGroupMemberContacts(db *sql.DB, base, table string, cols map[string]string) []qqContact {
+	has := func(name string) bool {
+		_, ok := cols[name]
+		return ok
+	}
+	if !has("60001") || !has("1002") {
+		return nil
+	}
+	expr := func(name string) string {
+		if !has(name) {
+			return "''"
+		}
+		return `IFNULL(CAST("` + name + `" AS TEXT),'')`
+	}
+	active := "1=1"
+	if has("64016") {
+		active = `COALESCE("64016", 0) = 0`
+	}
+	// #nosec G201 -- identifiers come from PRAGMA table_info of this file, never
+	// from request input, and are quoted by quoteSQLiteIdent.
+	query := fmt.Sprintf(`SELECT %s, %s, %s, %s, %s FROM %s WHERE %s LIMIT %d`,
+		expr("60001"), expr("1002"), expr("20002"), expr("64003"), expr("64010"), quoteSQLiteIdent(table), active, qqMaxGroupMemberRows)
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []qqContact
+	for rows.Next() {
+		var group, number, nickVal, remarkVal, adminVal string
+		if rows.Scan(&group, &number, &nickVal, &remarkVal, &adminVal) != nil {
+			continue
+		}
+		group = strings.TrimSpace(group)
+		number = strings.TrimSpace(number)
+		if group == "" || !isDigits(group) || number == "" || !isDigits(number) {
+			continue
+		}
+		admin := strings.TrimSpace(adminVal)
+		if admin == "0" {
+			// 64010 = 0 is the ordinary member flag; only emit admins.
+			admin = ""
+		}
+		out = append(out, qqContact{
+			UIN:      number,
+			Nickname: strings.TrimSpace(nickVal),
+			Remark:   strings.TrimSpace(remarkVal),
+			Kind:     "group_member",
+			Source:   base + "/" + table,
+			Group:    group,
+			Admin:    admin,
+		})
+	}
+	return out
+}
+
 // qqNumericTableContacts reads an NTQQ table whose columns are numeric field
 // ids. It returns ok=false when the table has no numeric uin/group-code column
 // (the caller then tries the legacy text-column reader).
-func qqNumericTableContacts(db *sql.DB, table string, cols map[string]string, base string) ([]qqContact, bool) {
+func qqNumericTableContacts(db *sql.DB, table string, cols map[string]string, base string, limit int) ([]qqContact, bool) {
 	lower := strings.ToLower(table)
 	isGroup := strings.Contains(lower, "group")
 	pick := func(candidates ...string) string {
@@ -318,7 +477,7 @@ func qqNumericTableContacts(db *sql.DB, table string, cols map[string]string, ba
 	// #nosec G201 -- identifiers come from PRAGMA table_info of this file, never
 	// from request input, and are quoted by quoteSQLiteIdent.
 	query := fmt.Sprintf(`SELECT %s, %s, %s, %s FROM %s LIMIT %d`,
-		expr(uin), expr(nick), expr(remark), expr(alias), quoteSQLiteIdent(table), qqMaxRowsPerTable)
+		expr(uin), expr(nick), expr(remark), expr(alias), quoteSQLiteIdent(table), limit)
 	rows, err := db.Query(query)
 	if err != nil {
 		return nil, false
@@ -385,43 +544,65 @@ func exportQQContactsDecrypted(containers []string) string {
 			encryptedCount++
 		}
 	}
-	var passphrases [][]byte
+	var keys qqNTKeys
 	var keyErr error
 	if encryptedCount > 0 {
-		passphrases, keyErr = qqNTKeyExtractor(containers)
+		keys, keyErr = qqNTKeyExtractor(containers)
 	}
 	seen := make(map[string]struct{})
 	total := 0
+	omitted := 0
+	emittedBytes := 0
 	okCount, failCount := 0, 0
+	rawKeyCount := 0
+	for _, key := range keys.RawKeys {
+		if len(key) == qqNTKeyLen {
+			rawKeyCount++
+		}
+	}
 	tmpDir := ""
 	defer func() {
 		if tmpDir != "" {
 			_ = os.RemoveAll(tmpDir)
 		}
 	}()
-	writeContacts := func(contacts []qqContact) {
+	// Row priority: the address book (friends, then joined groups) always goes
+	// before the large group-member set. QQ keeps group_info.db earlier in the
+	// alphabetical database order than profile_info.db, so emitting rows as
+	// each database is decrypted let thousands of members exhaust the result
+	// budget before a single friend was written.
+	var ordered [3][]qqContact
+	collectContacts := func(contacts []qqContact) {
 		for _, c := range contacts {
 			key := c.Kind + ":" + c.UIN
+			if c.Group != "" {
+				key = c.Kind + ":" + c.Group + ":" + c.UIN
+			}
 			if _, dup := seen[key]; dup {
 				continue
 			}
 			seen[key] = struct{}{}
-			line, marshalErr := json.Marshal(c)
-			if marshalErr != nil {
-				continue
+			switch c.Kind {
+			case "friend":
+				ordered[0] = append(ordered[0], c)
+			case "group":
+				ordered[1] = append(ordered[1], c)
+			default:
+				ordered[2] = append(ordered[2], c)
 			}
-			sb.WriteString(string(line))
-			sb.WriteString("\n")
-			total++
 		}
 	}
 	for _, path := range files {
 		kind, _, _ := qqContainerInfo(path)
 		switch kind {
 		case qqContainerPlain:
-			writeContacts(qqNTQQReadDBContacts(path, filepath.Base(path)))
+			collectContacts(qqNTQQReadDBContacts(path, filepath.Base(path)))
 		case qqContainerNTQQ:
-			if keyErr != nil || len(passphrases) == 0 {
+			// Current QQ builds keep one raw 32-byte page key per database,
+			// indexed by that database's salt. Older builds use a passphrase,
+			// stretched with PBKDF2 per database; try every verified candidate.
+			rawKey := keys.RawKeys[qqNTSaltHex(path)]
+			if keyErr != nil || (len(rawKey) == 0 && len(keys.Passphrases) == 0) {
 				failCount++
 				continue
 			}
@@ -430,11 +611,19 @@ func exportQQContactsDecrypted(containers []string) string {
 			var plain []byte
 			var openErr error
 			opened := false
-			for _, pass := range passphrases {
-				plain, _, openErr = qqNTQQOpen(path, pass)
+			if len(rawKey) > 0 {
+				plain, _, openErr = qqNTQQOpenWithKey(path, rawKey)
 				if openErr == nil {
 					opened = true
-					break
+				}
+			}
+			if !opened {
+				for _, pass := range keys.Passphrases {
+					plain, _, openErr = qqNTQQOpen(path, pass)
+					if openErr == nil {
+						opened = true
+						break
+					}
 				}
 			}
 			if !opened {
@@ -444,12 +633,12 @@ func exportQQContactsDecrypted(containers []string) string {
 			if tmpDir == "" {
 				if err := os.MkdirAll(weChatCacheDir(), 0o700); err != nil {
 					failCount++
-					break
+					continue
 				}
 				tmpDir, openErr = os.MkdirTemp(weChatCacheDir(), "qqnt-")
 				if openErr != nil {
 					failCount++
-					break
+					continue
 				}
 			}
 			dbPath := filepath.Join(tmpDir, filepath.Base(path)+".plain.sqlite")
@@ -458,16 +647,43 @@ func exportQQContactsDecrypted(containers []string) string {
 				continue
 			}
 			okCount++
-			writeContacts(qqNTQQReadDBContacts(dbPath, filepath.Base(path)))
+			collectContacts(qqNTQQReadDBContacts(dbPath, filepath.Base(path)))
 			_ = os.Remove(dbPath)
 		default:
 			failCount++
+		}
+	}
+	// Emit after decryption so the address book is always written first. A
+	// margin is kept for the diagnostic comments that follow the rows; the
+	// server caps one task result at 1 MiB, so rows are only dropped whole.
+	const diagReserve = 512
+	rowBudget := qqContactOutputBudget - diagReserve
+	for _, bucket := range ordered {
+		for _, c := range bucket {
+			line, marshalErr := json.Marshal(c)
+			if marshalErr != nil {
+				continue
+			}
+			if emittedBytes+len(line)+1 > rowBudget {
+				omitted++
+				continue
+			}
+			sb.WriteString(string(line))
+			sb.WriteString("\n")
+			emittedBytes += len(line) + 1
+			total++
 		}
 	}
 	if total == 0 {
 		sb.WriteString("(no readable contacts found)\n")
 	}
 	fmt.Fprintf(&sb, "# total_contacts=%d\n", total)
+	if omitted > 0 {
+		fmt.Fprintf(&sb, "# truncated: %d row(s) omitted to stay under the task result size cap\n", omitted)
+	}
+	if rawKeyCount > 0 {
+		fmt.Fprintf(&sb, "# ntqq_keys: %d raw page key(s) recovered from the live QQ process\n", rawKeyCount)
+	}
 	fmt.Fprintf(&sb, "# ntqq_decrypt: %d ok, %d failed\n", okCount, failCount)
 	if keyErr != nil {
 		fmt.Fprintf(&sb, "# decrypt_error: %s\n", keyErr.Error())
