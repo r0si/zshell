@@ -182,11 +182,36 @@ func (s *Server) handleBrowserHistory(c *gin.Context) {
 	if browser == "" {
 		browser = "all"
 	}
+	browser = normalizeBrowserHistoryFilter(browser)
+	if browser == "" {
+		respondError(c, http.StatusBadRequest, "unsupported browser filter (chrome, chromium, edge, brave, firefox, safari, all)")
+		return
+	}
 	task := s.issueAgentTask(c, id, TaskSpec{Type: "browser_history", Command: browser})
 	if task == nil {
 		return
 	}
 	s.dispatchTask(c, task, "browser_history", "Browser history: "+browser)
+}
+
+func normalizeBrowserHistoryFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all"
+	case "chrome", "google-chrome", "google-chrome-beta", "chrome-beta", "google chrome":
+		return "chrome"
+	case "chromium", "chromium-browser":
+		return "chromium"
+	case "edge", "microsoft-edge", "msedge", "microsoft-edge-stable", "microsoft-edge-beta", "microsoft-edge-dev":
+		return "edge"
+	case "firefox", "mozilla-firefox":
+		return "firefox"
+	case "safari":
+		return "safari"
+	case "brave", "brave-browser":
+		return "brave"
+	}
+	return ""
 }
 
 // wechatHistoryRequest represents the request parameters for wechat_history task

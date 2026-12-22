@@ -182,9 +182,9 @@ func purgeCreds(targets []string) (string, error) {
 			res.Targets = append(res.Targets, row)
 			continue
 		}
-		removed, failed, before, notes, err := purgeTargetCreds(target)
+		removed, failed, before, notes, err := purgeTargetCreds(target) //nolint:staticcheck // dual-GOOS dispatch: non-Windows wrapper always errors; the error branch is live on Windows
 		row.Removed, row.Failed, row.Snapshot, row.Notes = removed, failed, before, notes
-		if err != nil {
+		if err != nil { //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 			row.Error = err.Error()
 		}
 		res.Total += removed
@@ -200,7 +200,7 @@ func purgeCreds(targets []string) (string, error) {
 
 // purgeTargetCreds is implemented per platform (purge_creds_windows.go /
 // purge_creds_other.go); the signature is shared here.
-func purgeTargetCreds(target string) (removed, failed, before int, notes string, err error) {
+func purgeTargetCreds(target string) (removed, failed, before int, notes string, err error) { //nolint:staticcheck // SA4023: non-Windows platform wrapper always errors by design; the signature keeps the error return so the Windows implementation can report real failures
 	return purgeTargetCredsPlatform(target)
 }
 

@@ -218,8 +218,8 @@ func handleRootkitLoad(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := rootkitLoad(driverPath, service)
-	if err != nil {
+	out, err := rootkitLoad(driverPath, service) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                              //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -236,8 +236,8 @@ func handleRootkitUnload(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := rootkitUnload(service)
-	if err != nil {
+	out, err := rootkitUnload(service) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                    //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -249,8 +249,8 @@ func handleRootkitStatus(task Task, res *TaskResult) {
 		res.Error = "rootkit_status is Windows-only"
 		return
 	}
-	out, err := rootkitStatus()
-	if err != nil {
+	out, err := rootkitStatus() //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {             //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -267,8 +267,8 @@ func handleRootkitHide(task Task, res *TaskResult) {
 		res.Error = "rootkit_hide: " + err.Error()
 		return
 	}
-	out, err := rootkitHideChange(true, kind, target)
-	if err != nil {
+	out, err := rootkitHideChange(true, kind, target) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                                   //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -285,8 +285,8 @@ func handleRootkitUnhide(task Task, res *TaskResult) {
 		res.Error = "rootkit_unhide: " + err.Error()
 		return
 	}
-	out, err := rootkitHideChange(false, kind, target)
-	if err != nil {
+	out, err := rootkitHideChange(false, kind, target) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                                    //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -303,8 +303,8 @@ func handleRootkitProtect(task Task, res *TaskResult) {
 		res.Error = "rootkit_protect: " + err.Error()
 		return
 	}
-	out, err := rootkitProtectChange(true, name)
-	if err != nil {
+	out, err := rootkitProtectChange(true, name) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                              //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -321,8 +321,8 @@ func handleRootkitUnprotect(task Task, res *TaskResult) {
 		res.Error = "rootkit_unprotect: " + err.Error()
 		return
 	}
-	out, err := rootkitProtectChange(false, name)
-	if err != nil {
+	out, err := rootkitProtectChange(false, name) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                               //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -339,8 +339,8 @@ func handleRootkitInject(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := rootkitInject(pid, shellcode)
-	if err != nil {
+	out, err := rootkitInject(pid, shellcode) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                           //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}

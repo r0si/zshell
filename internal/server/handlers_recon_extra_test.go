@@ -159,3 +159,77 @@ func TestReconExtraTaskTypesKnown(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeBrowserHistoryFilter(t *testing.T) {
+	cases := map[string]string{
+		"":                          "all",
+		"  All ":                    "all",
+		"chrome":                    "chrome",
+		"Google-Chrome":             "chrome",
+		"google chrome":             "chrome",
+		"chromium-browser":          "chromium",
+		"MSEDGE":                    "edge",
+		"microsoft-edge-stable":     "edge",
+		"brave-browser":             "brave",
+		"mozilla-firefox":           "firefox",
+		"Safari":                    "safari",
+		"netscape":                  "",
+		"chrome --remote-debugging": "",
+	}
+	for raw, want := range cases {
+		if got := normalizeBrowserHistoryFilter(raw); got != want {
+			t.Errorf("normalizeBrowserHistoryFilter(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestHandleBrowserHistoryDefaultsAndRejectsUnknownFilter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := newTestFileServer(t, testutil.SetupTestDB(t))
+	agent := seedImplant(t, s.db)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodPost, "/agents/"+agent.ID+"/browser_history", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+		c.Params = gin.Params{{Key: "id", Value: agent.ID}}
+		c.Set("user_role", "operator")
+		s.handleBrowserHistory(c)
+		return w
+	}
+
+	if w := post(`{}`); w.Code != http.StatusOK {
+		t.Fatalf("default filter: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var stored db.Task
+	if err := s.db.Where("agent_id = ? AND type = ?", agent.ID, "browser_history").First(&stored).Error; err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	if stored.Command != "all" {
+		t.Fatalf("command=%q, want all", stored.Command)
+	}
+
+	if w := post(`{"browser":"msedge"}`); w.Code != http.StatusOK {
+		t.Fatalf("alias filter: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var tasks []db.Task
+	if err := s.db.Where("agent_id = ? AND type = ?", agent.ID, "browser_history").Order("id ASC").Find(&tasks).Error; err != nil {
+		t.Fatalf("tasks: %v", err)
+	}
+	if len(tasks) != 2 || tasks[1].Command != "edge" {
+		t.Fatalf("tasks=%+v, want second normalized to edge", tasks)
+	}
+
+	if w := post(`{"browser":"ie6;calc"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown filter: expected 400, got %d body=%s", w.Code, w.Body.String())
+	}
+	var count int64
+	if err := s.db.Model(&db.Task{}).Where("type = ?", "browser_history").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("rejected filter created a task: count=%d", count)
+	}
+}

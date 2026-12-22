@@ -266,6 +266,7 @@ func packTelegramTData(srcDir, tempDir string, maxBytes int64) (telegramPackResu
 		}
 		// Verify the file can be opened before writing its header so a locked
 		// tdata map file produces an honest unreadable count, not a bad zip.
+		// #nosec G122 -- victim-side collection of the logged-in user's own Telegram tdata tree; WalkDir does not follow directory symlinks and this open is read-only.
 		f, oerr := os.Open(path)
 		if oerr != nil {
 			unreadable++

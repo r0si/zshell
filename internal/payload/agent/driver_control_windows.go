@@ -50,7 +50,7 @@ func driverIoctlWindows(req driverIoctlRequest) (string, error) {
 	h, _, openErr := dcCreateFileW.Call(
 		uintptr(unsafe.Pointer(devPtr)), dcGenericRW, dcShareReadWrite, 0, dcOpenExisting, dcFileAttrNormal, 0,
 	)
-	if h == uintptr(^uintptr(0)) || h == 0 {
+	if h == ^uintptr(0) || h == 0 {
 		return "", fmt.Errorf("driver_ioctl: CreateFile(%s) failed: %v (device not present or driver not loaded; elevation may be required)", req.Device, openErr)
 	}
 	defer dcCloseHandle.Call(h)

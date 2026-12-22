@@ -695,6 +695,14 @@ paths:
                           failed: { type: integer }
                           locked_skipped: { type: integer }
                           deduped: { type: integer }
+                          failures:
+                            type: array
+                            description: One entry per agent skipped by validation, policy, the pending ceiling, or an unknown agent id.
+                            items:
+                              type: object
+                              properties:
+                                agent_id: { type: string }
+                                reason: { type: string }
         '409':
           description: Idempotency key belongs to a different task request
   /agents/{id}/command:
@@ -7865,7 +7873,7 @@ paths:
   /agents/{id}/browser_history:
     post:
       tags: [Agents]
-      summary: Export Chromium/Firefox/Safari history (capped)
+      summary: Export Chromium/Firefox/Safari history (all profiles, capped plain-text TSV; streamed in full over WebSocket)
       operationId: post_agents_id_browser_history
       security:
         - SessionCookie: []
@@ -7874,9 +7882,24 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browser:
+                  type: string
+                  description: chrome, chromium, edge, brave, firefox, safari, all (aliases like msedge/google-chrome accepted)
+                command:
+                  type: string
+                  description: Legacy alias for browser
       responses:
         '200':
           description: task_id
+        '400':
+          description: unsupported browser filter
   /agents/{id}/qq_contacts:
     post:
       tags: [Agents]

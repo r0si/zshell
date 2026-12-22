@@ -643,6 +643,10 @@ void InfraPayloadsView::quickBuild() {
     clearErrorBanner();
     m_quickBuildBtn->setEnabled(false);
     m_quickSaveBtn->setEnabled(false);
+    // Stop watching the previous build while the new one is being submitted:
+    // a pending tick for the old id would otherwise fire during the submit
+    // round-trip and could re-enable "保存产物" for a stale artifact.
+    if (m_quickPollTimer) m_quickPollTimer->stop();
     m_quickBuildId.clear();
     m_quickFilename = filename;
     setQuickStatus(tr("快速构建：正在提交 %1/%2...").arg(fmt, arch));

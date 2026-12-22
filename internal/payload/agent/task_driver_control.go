@@ -163,8 +163,8 @@ func handleDriverIoctl(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := driverIoctlWindows(req)
-	if err != nil {
+	out, err := driverIoctlWindows(req) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                     //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -181,8 +181,8 @@ func handleDriverUnload(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := driverUnloadWindows(name)
-	if err != nil {
+	out, err := driverUnloadWindows(name) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                       //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}

@@ -1943,6 +1943,67 @@ private slots:
         QCOMPARE(view.quickBuildId(), QStringLiteral("b-88"));
     }
 
+    // A quick-build poll response for an older build id must not flip the
+    // status/save button of a newer submission: the operator can start build B
+    // while the poll request for build A is still in flight.
+    void infraQuickBuildStalePollIgnored() {
+        zshell::core::AppState state;
+        zshell::core::Listener l;
+        l.id = QStringLiteral("7");
+        l.name = QStringLiteral("http-main");
+        l.protocol = QStringLiteral("http");
+        l.host = QStringLiteral("0.0.0.0");
+        l.port = 80;
+        state.setListeners({l});
+
+        MockTransport transport;
+        transport.routes[QStringLiteral("/builds?format=json")] = {
+            QByteArrayLiteral("{\"Logs\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"build_id\":\"b-A\",\"status\":\"building\"}}"), 200, {}
+        };
+        zshell::ui::InfraPayloadsView view(&state, &transport);
+        view.setActiveSection(zshell::ui::InfraPayloadsView::Section::Payloads);
+        auto* buildBtn = view.findChild<QPushButton*>(QStringLiteral("infraQuickBuildBtn"));
+        auto* saveBtn = view.findChild<QPushButton*>(QStringLiteral("infraQuickSaveBtn"));
+        auto* status = view.findChild<QLabel*>(QStringLiteral("infraQuickStatus"));
+        QVERIFY(buildBtn && saveBtn && status);
+
+        // Build A is submitted; the dialog tracks b-A and starts polling.
+        buildBtn->click();
+        QCOMPARE(view.quickBuildId(), QStringLiteral("b-A"));
+        QVERIFY(!saveBtn->isEnabled());
+
+        // A's poll request is in flight (deferred): it queries /generate/builds/b-A.
+        transport.deferGets = true;
+        view.pollQuickBuild();
+        QCOMPARE(transport.deferredGets.size(), 1);
+        QCOMPARE(transport.deferredGets.at(0).path, QStringLiteral("/generate/builds/b-A"));
+
+        // Build B is submitted while A's poll is still pending.
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"build_id\":\"b-B\",\"status\":\"building\"}}"), 200, {}
+        };
+        buildBtn->click();
+        QCOMPARE(view.quickBuildId(), QStringLiteral("b-B"));
+        QVERIFY(!saveBtn->isEnabled());
+        QVERIFY(!view.quickBuildStatusText().contains(QStringLiteral("b-A")));
+
+        // A's late poll answer reports completed. It belongs to a superseded
+        // build and must be ignored for the current submission (b-B).
+        transport.routes[QStringLiteral("/generate/builds/b-A")] = {
+            QByteArrayLiteral("{\"status\":\"completed\"}"), 200, {}
+        };
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+
+        QCOMPARE(view.quickBuildId(), QStringLiteral("b-B"));
+        QVERIFY(!saveBtn->isEnabled());
+        QVERIFY2(!view.quickBuildStatusText().contains(QStringLiteral("b-A")),
+                 qPrintable(view.quickBuildStatusText()));
+    }
+
     void lootBulkDeleteUsesDownloadTransferPrefix() {
         zshell::core::AppState state;
         MockTransport transport;

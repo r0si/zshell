@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -347,8 +346,8 @@ func handleProxySet(task Task, res *TaskResult) {
 		res.Error = "proxy_set: format host:port"
 		return
 	}
-	out, err := sysadminProxySet(server, strings.TrimSpace(task.Data))
-	if err != nil {
+	out, err := sysadminProxySet(server, strings.TrimSpace(task.Data)) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                                                    //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -360,8 +359,8 @@ func handleProxyClear(task Task, res *TaskResult) {
 		res.Error = "proxy_clear is Windows-only"
 		return
 	}
-	out, err := sysadminProxyClear()
-	if err != nil {
+	out, err := sysadminProxyClear() //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                  //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -438,8 +437,8 @@ func handleRegList(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := sysadminRegList(root, path, depth, maxEntries, values)
-	if err != nil {
+	out, err := sysadminRegList(root, path, depth, maxEntries, values) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                                                    //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -460,8 +459,8 @@ func handleLogoff(task Task, res *TaskResult) {
 		res.Error = "logoff is Windows-only"
 		return
 	}
-	out, err := sysadminLogoff()
-	if err != nil {
+	out, err := sysadminLogoff() //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {              //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -567,20 +566,4 @@ func parseRegListOptions(data string) (depth, maxEntries int, values bool, err e
 		values = !(v == "0" || strings.EqualFold(v, "false"))
 	}
 	return depth, maxEntries, values, nil
-}
-
-// sysadminRegTypeName maps an x/sys registry value type to a readable name.
-// It is defined here so the Windows file only deals with uint32 constants.
-func sysadminRegTypeNames() map[uint32]string {
-	return map[uint32]string{
-		0: "REG_NONE", 1: "REG_SZ", 2: "REG_EXPAND_SZ", 3: "REG_BINARY", 4: "REG_DWORD",
-		5: "REG_DWORD_BIG_ENDIAN", 6: "REG_LINK", 7: "REG_MULTI_SZ", 8: "REG_RESOURCE_LIST",
-		9: "REG_FULL_RESOURCE_DESCRIPTOR", 10: "REG_RESOURCE_REQUIREMENTS_LIST", 11: "REG_QWORD",
-	}
-}
-
-// sortRegEntries sorts subkey/value names for deterministic output.
-func sortRegEntries(names []string) []string {
-	sort.Strings(names)
-	return names
 }

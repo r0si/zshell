@@ -197,6 +197,98 @@ func TestBroadcastTaskUpdate_StreamsLargeShellOutput(t *testing.T) {
 	}
 }
 
+// Browser history is plain-text collection output that the Qt console renders
+// directly. It must be delivered in full (chunked above the threshold) instead
+// of the 200-byte preview reserved for binary/other task results.
+func TestBroadcastTaskUpdate_StreamsBrowserHistoryInFull(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &Server{
+		db:        newContractDB(t),
+		ctx:       context.Background(),
+		wsClients: make(map[*websocket.Conn]*wsClientConn),
+		wsMutex:   sync.RWMutex{},
+	}
+	client := &wsClientConn{
+		conn:         &websocket.Conn{},
+		session:      UserSession{Username: "legacy-client"},
+		canViewTasks: true,
+		ch:           make(chan []byte, 64),
+		done:         make(chan struct{}),
+	}
+	s.wsMutex.Lock()
+	s.wsClients[client.conn] = client
+	s.wsMutex.Unlock()
+	read := func() map[string]interface{} {
+		select {
+		case msg := <-client.ch:
+			var got map[string]interface{}
+			if err := json.Unmarshal(msg, &got); err != nil {
+				t.Fatalf("invalid frame json %q: %v", msg, err)
+			}
+			return got
+		case <-time.After(2 * time.Second):
+			t.Fatal("frame never reached legacy hub")
+			return nil
+		}
+	}
+
+	history := "=== browser history (URLs/titles only, capped) ===\n" +
+		strings.Repeat("2026-12-22T09:00:00Z\t1\thttps://example.test/page\tExample\n", 200)
+	if len(history) <= TaskOutputStreamThreshold || len(history) > MaxResultSize {
+		t.Fatalf("fixture size %d is outside the history budget", len(history))
+	}
+	s.broadcastTaskUpdate("agent-1", db.Task{
+		ID:     77,
+		Type:   "browser_history",
+		Status: "completed",
+		Result: history,
+	})
+	var rebuilt strings.Builder
+	for {
+		frame := read()
+		if frame["type"] != "task_output" {
+			t.Fatalf("expected task_output frame, got %v (%v)", frame["type"], frame["result"])
+		}
+		rebuilt.WriteString(frame["chunk"].(string))
+		if done, _ := frame["done"].(bool); done {
+			break
+		}
+	}
+	if rebuilt.String() != history {
+		t.Fatalf("reassembled history differs (%d vs %d bytes)", rebuilt.Len(), len(history))
+	}
+	update := read()
+	if update["type"] != "task_update" || update["status"] != "completed" {
+		t.Fatalf("trailing update = %v", update)
+	}
+	if update["result_complete"] != false {
+		t.Fatalf("streamed history result_complete = %v, want false", update["result_complete"])
+	}
+	if _, ok := update["result"]; ok {
+		t.Fatal("streamed history task_update must not attach a 200-byte preview")
+	}
+
+	// A small history result fits in one frame and is marked complete so the
+	// console renders it directly.
+	small := "=== Chrome (C:/x/History) ===\n2026-12-22T09:00:00Z\t1\thttps://example.test/\tExample\n# rows=1\n"
+	s.broadcastTaskUpdate("agent-1", db.Task{ID: 78, Type: "browser_history", Status: "completed", Result: small})
+	update = read()
+	if update["type"] != "task_update" || update["result"] != small || update["result_complete"] != true {
+		t.Fatalf("small history update = %v", update)
+	}
+
+	// Other non-shell formats keep the bounded preview contract.
+	long := strings.Repeat("Q", 500)
+	s.broadcastTaskUpdate("agent-1", db.Task{ID: 79, Type: "qq_contacts", Status: "completed", Result: long})
+	update = read()
+	if update["type"] != "task_update" || update["result_complete"] != false {
+		t.Fatalf("qq_contacts update = %v", update)
+	}
+	if got := update["result"].(string); len(got) > 203 || !strings.HasSuffix(got, "...") {
+		t.Fatalf("qq_contacts preview = %q (len %d), want bounded 200-byte preview", got[:min(len(got), 30)], len(got))
+	}
+}
+
 func TestBroadcastOperatorEvent_DeliversToLegacyHub(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	s := &Server{

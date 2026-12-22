@@ -314,8 +314,9 @@ type Server struct {
 	// NTLM relay session tracking
 	ntlmRelays *ntlmRelayStore
 
-	// Cached active placement set for the beacon hot path.
-	placementsCache placementsCache
+	// Parsed v2 profile files keyed by path (mtime+size invalidated, and
+	// explicitly cleared on API save/delete).
+	v2ProfileCache v2ProfileCache
 
 	// Bulk operation history ring buffer. bulkHistorySeq feeds the row ids, which
 	// must stay unique after the ring wraps (the console keys its list by them).
@@ -502,14 +503,16 @@ type Server struct {
 
 // BulkResult tracks a batch command operation.
 type BulkResult struct {
-	ID        int       `json:"id"`
-	Timestamp time.Time `json:"timestamp"`
-	Command   string    `json:"command"`
-	TaskType  string    `json:"task_type"`
-	Created   int       `json:"tasks_created"`
-	Skipped   int       `json:"skipped_locked"`
-	Failed    int       `json:"failed"`
-	Operator  string    `json:"operator"`
+	ID        int            `json:"id"`
+	Timestamp time.Time      `json:"timestamp"`
+	Command   string         `json:"command"`
+	TaskType  string         `json:"task_type"`
+	Created   int            `json:"tasks_created"`
+	Skipped   int            `json:"skipped_locked"`
+	Failed    int            `json:"failed"`
+	Deduped   int            `json:"deduped"`
+	Failures  []batchFailure `json:"failures,omitempty"`
+	Operator  string         `json:"operator"`
 	// TenantID scopes the in-memory history: the bulk endpoints returned every
 	// tenant's commands (and their command strings, which can carry credentials)
 	// to any operator with the permission.

@@ -544,6 +544,7 @@ private slots:
         QVERIFY(acts.recordStart && acts.recordStop);
         QVERIFY(acts.hiddenDesktopStart && acts.hiddenDesktopStop);
         QVERIFY(acts.browserStart && acts.browserCmd && acts.browserStop);
+        QVERIFY(acts.browserHistory);
         QVERIFY(acts.qqContacts && acts.wechatContacts);
 
         // The ten interaction/media actions stay direct leaves; the two
@@ -570,7 +571,7 @@ private slots:
         }
         QVERIFY(sawSection);
         QVERIFY(contactsMenu != nullptr);
-        QCOMPARE(texts.size(), 10);
+        QCOMPARE(texts.size(), 11);
         for (const QString& expected : {
                  QStringLiteral("打开远程交谈窗口…"),
                  QStringLiteral("发送交谈消息…"),
@@ -582,6 +583,7 @@ private slots:
                  QStringLiteral("启动浏览器自动化…"),
                  QStringLiteral("执行 CDP 命令…"),
                  QStringLiteral("停止浏览器自动化并清理 Profile…"),
+                 QStringLiteral("获取浏览器历史"),
              }) {
             QVERIFY2(texts.contains(expected), qPrintable(expected));
         }
@@ -715,6 +717,12 @@ private slots:
         QCOMPARE(postFor(QStringLiteral("/browser_automation")).value(QStringLiteral("session_id")).toString(), QStringLiteral("br-0123456789abcdef"));
 
         answered = false;
+        QVERIFY(run(acts.browserHistory, &answered, [](QDialog*) {}));
+        QVERIFY(!answered);
+        QCOMPARE(postFor(QStringLiteral("/browser_history")).value(QStringLiteral("browser")).toString(),
+                 QStringLiteral("all"));
+
+        answered = false;
         QVERIFY(run(acts.qqContacts, &answered, [](QDialog*) {}));
         QVERIFY(!answered);
         QCOMPARE(postFor(QStringLiteral("/qq_contacts")).value(QStringLiteral("filter")).toString(),
@@ -726,9 +734,9 @@ private slots:
         QCOMPARE(postFor(QStringLiteral("/wechat_history")).value(QStringLiteral("filter")).toString(),
                  QStringLiteral("contacts"));
 
-        QCOMPARE(api.posts.size(), 12);
+        QCOMPARE(api.posts.size(), 13);
         QVERIFY(errors.isEmpty());
-        QCOMPARE(notices.size(), 12);
+        QCOMPARE(notices.size(), 13);
         QVERIFY(api.posts.last().body.toObject().contains(QStringLiteral("filter")));
         Q_UNUSED(api.getPaths);
 
@@ -831,6 +839,54 @@ private slots:
         });
         zshell::ui::SessionsView view(&state, &api);
         auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsWechatContactsBtn"));
+        QVERIFY(btn != nullptr);
+        btn->click();
+        QVERIFY(api.posts.isEmpty());
+        auto* errorLabel = view.findChild<QLabel*>(QStringLiteral("sessionsErrorLabel"));
+        QVERIFY(errorLabel != nullptr);
+        QVERIFY2(errorLabel->text().contains(QStringLiteral("请先选择")), qPrintable(errorLabel->text()));
+    }
+
+    void sessionsToolbarBrowserHistoryButtonDispatchesSelectedBeacon() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({
+            makeBeacon(QStringLiteral("b-hist"), QStringLiteral("HIST-HOST"), QStringLiteral("10.0.0.13"),
+                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                       QStringLiteral("online")),
+        });
+        zshell::ui::SessionsView view(&state, &api);
+        auto* table = view.tableView();
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->model()->rowCount(), 1);
+        table->selectRow(0);
+
+        auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsBrowserHistoryBtn"));
+        QVERIFY(btn != nullptr);
+        api.nextPostBody = QByteArrayLiteral(
+            "{\"success\":true,\"data\":{\"task_id\":91,\"status\":\"queued\"}}");
+        btn->click();
+
+        QCOMPARE(api.posts.size(), 1);
+        QCOMPARE(api.posts.last().path, QStringLiteral("/agents/b-hist/browser_history"));
+        QCOMPARE(api.posts.last().body.toObject().value(QStringLiteral("browser")).toString(),
+                 QStringLiteral("all"));
+        auto* notice = view.findChild<QLabel*>(QStringLiteral("sessionsActionNoticeLabel"));
+        QVERIFY(notice != nullptr);
+        QVERIFY2(notice->text().contains(QStringLiteral("已下发")), qPrintable(notice->text()));
+        QVERIFY2(notice->text().contains(QStringLiteral("#91")), qPrintable(notice->text()));
+    }
+
+    void sessionsBrowserHistoryButtonRequiresSelection() {
+        zshell::core::AppState state;
+        RecordingTransport api;
+        state.setBeacons({
+            makeBeacon(QStringLiteral("b-hist2"), QStringLiteral("HIST-HOST-2"), QStringLiteral("10.0.0.14"),
+                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                       QStringLiteral("online")),
+        });
+        zshell::ui::SessionsView view(&state, &api);
+        auto* btn = view.findChild<QPushButton*>(QStringLiteral("sessionsBrowserHistoryBtn"));
         QVERIFY(btn != nullptr);
         btn->click();
         QVERIFY(api.posts.isEmpty());

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,51 @@ import (
 	"github.com/r0si/zshell/pkg/protocol"
 	"gorm.io/gorm"
 )
+
+// batchFailure is one per-agent rejection in a bulk command response. The
+// aggregate "failed" count alone left the operator guessing which agent was
+// skipped and why; every path that does not queue a task now records a reason.
+type batchFailure struct {
+	AgentID string `json:"agent_id"`
+	Reason  string `json:"reason"`
+}
+
+// maxBatchFailureReason caps one failure reason so a hostile or enormous error
+// text cannot bloat the response or the audit detail.
+const maxBatchFailureReason = 240
+
+// batchValidationReason turns a task validation/policy error into the short
+// operator-facing reason recorded for a skipped agent. Messages that the
+// single-task path already returns to operators (taskRequestError, RoE/OPSEC
+// policy refusals, argument errors) pass through; anything else goes through
+// the standard sanitizer so an internal error never leaks database or path
+// details.
+func batchValidationReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, "RoE:"),
+		strings.HasPrefix(msg, "agent lookup failed"),
+		isConflictError(err):
+		// Operator-facing policy refusals raised outside clientErrorStatus.
+	default:
+		if _, ok := clientErrorStatus(err); !ok {
+			var reqErr *taskRequestError
+			if errors.As(err, &reqErr) {
+				msg = reqErr.msg
+			} else {
+				msg = sanitizeError(err, "validation")
+			}
+		}
+	}
+	msg = strings.TrimSpace(sanitizeDetails(truncateString(msg, maxBatchFailureReason)))
+	if msg == "" {
+		msg = "validation failed"
+	}
+	return msg
+}
 
 func (s *Server) handleBulkDeleteAgents(c *gin.Context) {
 	if !s.requireOperator(c) {
@@ -299,8 +345,13 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 	candidates := make([]batchCandidate, 0, len(uniqueIDs))
 	lockedSkipped := 0
 	dedupSkipped := 0
+	failures := make([]batchFailure, 0)
+	addFailure := func(agentID, reason string) {
+		failures = append(failures, batchFailure{AgentID: agentID, Reason: reason})
+	}
 	for _, agentID := range uniqueIDs {
 		if !existingSet[agentID] {
+			addFailure(agentID, "agent not found or not visible to this operator")
 			continue
 		}
 
@@ -314,6 +365,7 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 		// Validate task type once per agent
 		if !IsKnownTaskType(req.TaskType) && !protocol.ValidTaskType(req.TaskType) {
 			slog.Error("Batch command: unknown task type", "type", req.TaskType)
+			addFailure(agentID, "unknown task type: "+truncateString(req.TaskType, 80))
 			continue
 		}
 
@@ -325,7 +377,9 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 			validateData, validatePath = batchRef.Data, batchRef.Path
 		}
 		if err := s.validateTaskCreationWithAgentShell(c, agentID, req.TaskType, command, req.Shell, "", validateData, validatePath, callerUID, &preloaded); err != nil {
-			slog.Warn("Batch command: validation failed", "agent_id", agentID, "err", err)
+			reason := batchValidationReason(err)
+			slog.Warn("Batch command: validation failed", "agent_id", agentID, "reason", reason, "err", err)
+			addFailure(agentID, reason)
 			continue
 		}
 
@@ -343,11 +397,15 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 	}
 
 	// Phase 2 (locked): counter accounting only — pure memory operations.
+	// The pending ceiling is checked under the same lock every other task
+	// creation uses; an agent at the limit is skipped and reported with a
+	// reason instead of vanishing from the counts.
 	s.agentPendingTasksMu.Lock()
 	for _, cand := range candidates {
 		if s.agentPendingTasks[cand.agentID] >= MaxPendingTasksPerAgent {
 			slog.Warn("Batch command: agent pending queue full, skipping",
 				"agent_id", cand.agentID, "pending", s.agentPendingTasks[cand.agentID], "limit", MaxPendingTasksPerAgent)
+			addFailure(cand.agentID, fmt.Sprintf("agent %s has %d pending tasks (limit %d)", cand.agentID, s.agentPendingTasks[cand.agentID], MaxPendingTasksPerAgent))
 			continue
 		}
 		s.agentPendingTasks[cand.agentID]++
@@ -406,17 +464,41 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 		return
 	}
 
-	// Post-insert: fire hooks, broadcast. Pending counters were already
-	// incremented under the gate check above. Hooks go through the bounded
-	// worker pool via fireTaskCreatedHook so a bulk dispatch cannot spawn an
-	// unbounded goroutine fan-out.
+	// Post-insert: broadcast each task to the operators. There is no
+	// task-created plugin hook in this tree (only task.complete / task.fail
+	// events, emitted when results arrive), so batch creation deliberately
+	// fires none; an older comment claimed a hook that never existed. Each
+	// created task gets its own task_create audit row below, exactly like the
+	// single-task path, instead of relying on the aggregate batch_command row.
 	for i := range tasks {
 		s.metrics.TasksTotal.Inc()
 		s.broadcastTaskUpdate(tasks[i].AgentID, tasks[i])
 	}
+	// Per-task creation audit, one batched write for the whole bulk. Details
+	// carry correlation identifiers only (task id, agent, creator, args digest),
+	// the same shape auditTaskCreation writes for single tasks; raw commands
+	// and credential-resolved arguments never enter the chain.
+	if len(tasks) > 0 {
+		auditRows := make([]auditEntry, 0, len(tasks))
+		for i := range tasks {
+			auditRows = append(auditRows, auditEntry{
+				action:   "task_create",
+				resource: "task",
+				agentID:  tasks[i].AgentID,
+				details: fmt.Sprintf("task_id=%d agent_id=%s created_by=%s args=%s",
+					tasks[i].ID, tasks[i].AgentID, tasks[i].CreatedBy, taskArgsHash(&tasks[i])),
+				success: true,
+			})
+		}
+		s.LogAuditRecords(c, auditRows)
+	}
 
 	taskCount := len(tasks)
-	failedCount := len(uniqueIDs) - taskCount - lockedSkipped - dedupSkipped
+	// Every unique id is either created, locked-skipped, deduplicated, or
+	// recorded in failures (missing agent, validation/policy refusal, pending
+	// ceiling). Counting failures directly is exact even if a future skip path
+	// forgets to adjust the arithmetic.
+	failedCount := len(failures)
 	if failedCount < 0 {
 		failedCount = 0
 	}
@@ -432,6 +514,8 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 		Created:   taskCount,
 		Skipped:   lockedSkipped,
 		Failed:    failedCount,
+		Deduped:   dedupSkipped,
+		Failures:  failures,
 		Operator:  operator,
 	})
 
@@ -441,6 +525,7 @@ func (s *Server) handleBatchCommand(c *gin.Context) {
 		"failed":         failedCount,
 		"locked_skipped": lockedSkipped,
 		"deduped":        dedupSkipped,
+		"failures":       failures,
 	})
 }
 

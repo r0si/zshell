@@ -190,6 +190,15 @@ void SessionsView::setupUi() {
     connect(m_refreshBtn, &QPushButton::clicked, this, &SessionsView::refreshBeacons);
     toolbarLayout->addWidget(m_refreshBtn);
 
+    m_browserHistoryBtn = new QPushButton(tr("获取浏览器历史"), toolbarFrame);
+    m_browserHistoryBtn->setObjectName(QStringLiteral("sessionsBrowserHistoryBtn"));
+    m_browserHistoryBtn->setIcon(theme::svgIcon(QStringLiteral("events"), theme::Tokens::textSecondary, 14));
+    m_browserHistoryBtn->setIconSize(QSize(14, 14));
+    m_browserHistoryBtn->setFixedHeight(28);
+    m_browserHistoryBtn->setToolTip(tr("对选中的会话下发 browser_history 任务（browser=all），读取目标本机 Chromium/Firefox/Safari 浏览历史"));
+    connect(m_browserHistoryBtn, &QPushButton::clicked, this, &SessionsView::collectBrowserHistory);
+    toolbarLayout->addWidget(m_browserHistoryBtn);
+
     m_qqContactsBtn = new QPushButton(tr("获取 QQ 联系人"), toolbarFrame);
     m_qqContactsBtn->setObjectName(QStringLiteral("sessionsQQContactsBtn"));
     m_qqContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
@@ -475,6 +484,52 @@ void SessionsView::collectQQContacts() {
                 } else {
                     guard->showActionNotice(
                         tr("已下发获取 %1 的 QQ 联系人（任务 #%2），结果可在交互终端查看。")
+                            .arg(host, taskId));
+                }
+                guard->refreshAgentTasks();
+            });
+    }
+}
+
+void SessionsView::collectBrowserHistory() {
+    if (!m_api) {
+        return;
+    }
+    const QList<core::Beacon> targets = selectedBeacons();
+    if (targets.isEmpty()) {
+        showErrorBanner(tr("请先选择至少一台会话，再获取浏览器历史。"));
+        return;
+    }
+    clearErrorBanner();
+    QPointer<SessionsView> guard(this);
+    for (const core::Beacon& b : targets) {
+        const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
+        m_api->postJson(
+            QStringLiteral("/agents/%1/browser_history").arg(encodedId),
+            QJsonObject{{QStringLiteral("browser"), QStringLiteral("all")}},
+            [guard, host](const QByteArray& body, int status, const QString& err) {
+                if (!guard) {
+                    return;
+                }
+                if (!err.isEmpty() || status < 200 || status >= 300) {
+                    const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
+                    guard->showErrorBanner(tr("获取 %1 的浏览器历史失败: %2").arg(host, reason));
+                    return;
+                }
+                QJsonObject root = QJsonDocument::fromJson(body).object();
+                QJsonObject data = root.value(QStringLiteral("data")).toObject();
+                if (data.isEmpty()) {
+                    data = root;
+                }
+                const QString taskId = data.value(QStringLiteral("task_id")).toVariant().toString();
+                const QString taskStatus = data.value(QStringLiteral("status")).toString();
+                if (taskStatus == QLatin1String("pending_approval")) {
+                    guard->showActionNotice(
+                        tr("获取 %1 的浏览器历史已提交审批（任务 #%2）。").arg(host, taskId));
+                } else {
+                    guard->showActionNotice(
+                        tr("已下发获取 %1 的浏览器历史（任务 #%2），结果可在交互终端查看。")
                             .arg(host, taskId));
                 }
                 guard->refreshAgentTasks();

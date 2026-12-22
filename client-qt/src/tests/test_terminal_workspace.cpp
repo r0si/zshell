@@ -227,6 +227,27 @@ private slots:
                  qPrintable(edit->toPlainText()));
     }
 
+    void browserHistoryButtonDispatchesTaskAndReportsInOutput() {
+        zshell::core::AppState state;
+        RecordingTransport transport;
+        const auto beacon = makeBeacon(QStringLiteral("b-hist"));
+        zshell::ui::TerminalWorkspace term(beacon, &state, &transport);
+
+        auto* btn = term.findChild<QPushButton*>(QStringLiteral("terminalBrowserHistoryBtn"));
+        QVERIFY(btn != nullptr);
+        btn->click();
+
+        QCOMPARE(transport.posts.size(), 1);
+        QCOMPARE(transport.posts.last().path, QStringLiteral("/agents/b-hist/browser_history"));
+        QCOMPARE(transport.posts.last().body.toObject().value(QStringLiteral("browser")).toString(),
+                 QStringLiteral("all"));
+        term.flushOutputNow();
+        auto* edit = term.findChild<QPlainTextEdit*>(QStringLiteral("terminalOutputView"));
+        QVERIFY(edit != nullptr);
+        QVERIFY2(edit->toPlainText().contains(QStringLiteral("已下发采集任务")),
+                 qPrintable(edit->toPlainText()));
+    }
+
     void taskUpdatedForMatchingBeaconStreamsOutput() {
         zshell::core::AppState state;
         RecordingTransport transport;

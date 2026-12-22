@@ -529,6 +529,10 @@ InteractionMenuActions addInteractionActions(QMenu& menu) {
     out.browserCmd->setObjectName(QStringLiteral("interactionActBrowserCmd"));
     out.browserStop = menu.addAction(QObject::tr("停止浏览器自动化并清理 Profile…"));
     out.browserStop->setObjectName(QStringLiteral("interactionActBrowserStop"));
+    out.browserHistory = menu.addAction(theme::svgIcon(QStringLiteral("events"), theme::Tokens::textSecondary, 15),
+                                        QObject::tr("获取浏览器历史"));
+    out.browserHistory->setObjectName(QStringLiteral("interactionActBrowserHistory"));
+    out.browserHistory->setToolTip(QObject::tr("下发 browser_history 任务（browser=all），读取目标本机 Chromium/Firefox/Safari 浏览历史"));
 
     // Keep the top-level menu compact: contact collectors live in one
     // submenu instead of adding more leaves to the beacon context menu.
@@ -675,6 +679,10 @@ bool runInteractionMenuAction(QAction* chosen,
         spec.payload = QJsonObject{{QStringLiteral("op"), QStringLiteral("stop")},
                                    {QStringLiteral("session_id"), session}};
         spec.label = QObject::tr("停止浏览器自动化");
+    } else if (chosen == actions.browserHistory) {
+        spec.path = QStringLiteral("/browser_history");
+        spec.payload = QJsonObject{{QStringLiteral("browser"), QStringLiteral("all")}};
+        spec.label = QObject::tr("获取浏览器历史");
     } else if (chosen == actions.qqContacts) {
         spec.path = QStringLiteral("/qq_contacts");
         spec.payload = QJsonObject{{QStringLiteral("filter"), QStringLiteral("contacts")}};

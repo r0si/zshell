@@ -359,12 +359,12 @@ func scanModuleHostWatchDir() {
 			continue
 		}
 		if ok {
-			if _, uerr := moduleHostUnload(existing.ID); uerr != nil {
+			if _, uerr := moduleHostUnload(existing.ID); uerr != nil { //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 				errs = append(errs, fmt.Sprintf("%s: unload old: %v", entry.Name(), uerr))
 				continue
 			}
 		}
-		if _, lerr := moduleHostLoadFile(full, "Run", ""); lerr != nil {
+		if _, lerr := moduleHostLoadFile(full, "Run", ""); lerr != nil { //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 			errs = append(errs, fmt.Sprintf("%s: %v", entry.Name(), lerr))
 		}
 	}
@@ -372,7 +372,7 @@ func scanModuleHostWatchDir() {
 		if m.SourcePath == "" || seen[m.SourcePath] {
 			continue
 		}
-		if _, uerr := moduleHostUnload(m.ID); uerr != nil {
+		if _, uerr := moduleHostUnload(m.ID); uerr != nil { //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 			errs = append(errs, fmt.Sprintf("%s: unload removed: %v", m.SourcePath, uerr))
 		}
 	}
@@ -414,8 +414,8 @@ func handleModuleLoad(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := moduleHostLoad(img, export, args)
-	if err != nil {
+	out, err := moduleHostLoad(img, export, args) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                               //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -432,8 +432,8 @@ func handleModuleCall(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := moduleHostCall(id, export, args)
-	if err != nil {
+	out, err := moduleHostCall(id, export, args) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                              //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -464,8 +464,8 @@ func handleModuleUnload(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := moduleHostUnload(id)
-	if err != nil {
+	out, err := moduleHostUnload(id) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                  //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}

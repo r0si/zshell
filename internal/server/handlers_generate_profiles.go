@@ -45,6 +45,7 @@ func (s *Server) handleImportProfile(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, sanitizeError(err, "Profile import"))
 		return
 	}
+	s.noteProfileChanged()
 	respond(c, gin.H{"profile": profile})
 }
 
@@ -106,6 +107,7 @@ func (s *Server) handleSaveProfile(c *gin.Context) {
 			respondError(c, http.StatusBadRequest, sanitizeError(err, "Profile save"))
 			return
 		}
+		s.noteProfileChanged()
 		respond(c, gin.H{"profile": profile, "diagnostics": res.Diagnostics, "warnings": res.WarningMessages()})
 		return
 	}
@@ -114,6 +116,7 @@ func (s *Server) handleSaveProfile(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, sanitizeError(err, "Profile save"))
 		return
 	}
+	s.noteProfileChanged()
 	respond(c, gin.H{"profile": profile})
 }
 
@@ -162,6 +165,7 @@ func (s *Server) handleImportProfileText(c *gin.Context) {
 			respondError(c, http.StatusBadRequest, sanitizeError(err, "Profile import"))
 			return
 		}
+		s.noteProfileChanged()
 		respond(c, gin.H{
 			"profile": profile, "diagnostics": res.Diagnostics,
 			"warnings": res.WarningMessages(), "ignored": res.Ignored,
@@ -173,6 +177,7 @@ func (s *Server) handleImportProfileText(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, sanitizeError(err, "Profile import"))
 		return
 	}
+	s.noteProfileChanged()
 	respond(c, gin.H{"profile": profile})
 }
 
@@ -387,5 +392,6 @@ func (s *Server) handleDeleteProfile(c *gin.Context) {
 		respondError(c, http.StatusNotFound, sanitizeError(err, "Profile deletion"))
 		return
 	}
+	s.noteProfileChanged()
 	respond(c, gin.H{})
 }

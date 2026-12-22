@@ -87,8 +87,8 @@ func handleDefenderExcludeList(task Task, res *TaskResult) {
 		res.Error = "defender_exclude_list is Windows-only"
 		return
 	}
-	out, err := defenderExcludeList()
-	if err != nil {
+	out, err := defenderExcludeList() //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                   //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -105,8 +105,8 @@ func handleDefenderExcludeAdd(task Task, res *TaskResult) {
 		res.Error = "defender_exclude_add: " + err.Error()
 		return
 	}
-	out, err := defenderExcludeChange("add", kind, value)
-	if err != nil {
+	out, err := defenderExcludeChange("add", kind, value) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                                       //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -123,8 +123,8 @@ func handleDefenderExcludeRemove(task Task, res *TaskResult) {
 		res.Error = "defender_exclude_remove: " + err.Error()
 		return
 	}
-	out, err := defenderExcludeChange("remove", kind, value)
-	if err != nil {
+	out, err := defenderExcludeChange("remove", kind, value) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                                          //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}

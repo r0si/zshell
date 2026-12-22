@@ -31,6 +31,7 @@ struct InteractionMenuActions {
     QAction* browserStart = nullptr;
     QAction* browserCmd = nullptr;
     QAction* browserStop = nullptr;
+    QAction* browserHistory = nullptr;
     QAction* qqContacts = nullptr;
     QAction* wechatContacts = nullptr;
 };
@@ -40,7 +41,7 @@ struct InteractionMenuActions {
 QStringList browserAutomationMethods();
 
 // Appends the "互动与媒体" section with its feature actions directly on the
-// top-level menu (远程交谈 / 屏幕录制 / 隐藏桌面 / 浏览器自动化), plus a
+// top-level menu (远程交谈 / 屏幕录制 / 隐藏桌面 / 浏览器自动化 / 浏览器历史), plus a
 // "联系人采集" submenu for QQ / WeChat contacts, so the operator can run them
 // straight from the right-click menu without cluttering it. Returns the action
 // handles for dispatch.
@@ -51,8 +52,8 @@ using InteractionNotice = std::function<void(const QString&)>;
 // Executes `chosen` when it belongs to `actions`: either dispatches the task
 // immediately or prompts for the small amount of input an op needs, then posts
 // to /agents/:id/{remote_chat,screen_record,hidden_desktop,browser_automation,
-// qq_contacts,wechat_history}. Returns true when `chosen` was one of the
-// interaction actions.
+// browser_history,qq_contacts,wechat_history}. Returns true when `chosen` was
+// one of the interaction actions.
 bool runInteractionMenuAction(QAction* chosen,
                               const InteractionMenuActions& actions,
                               QWidget* dialogParent,

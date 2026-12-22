@@ -621,6 +621,29 @@ private slots:
     // (silent task type) and caps other previews at 200 chars, so the list
     // stayed empty / truncated forever. Directory listing and drives must be
     // settled by polling the full task detail.
+    // Failed directory tasks may carry the real cause in "result" (agent-side
+    // failure) with an empty "error". The banner must show that result instead
+    // of degrading to the bare status word.
+    void fileBrowserShowsResultTextWhenTaskErrorIsEmpty() {
+        zshell::core::AppState state;
+        MockFileProcessTransport transport;
+        const auto beacon = makeBeacon(QStringLiteral("b-failresult"));
+        state.setBeacons({beacon});
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-failresult/tasks/300"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":300,\"type\":\"ls\",\"status\":\"failed\","
+                              "\"error\":\"\",\"result\":\"access denied: C:\\\\System Volume Information\"}}"));
+
+        zshell::ui::FileBrowserWorkspace ws(beacon, &state, &transport);
+        auto* banner = ws.findChild<QWidget*>(QStringLiteral("fileErrorBanner"));
+        QVERIFY(banner != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!banner->isHidden(), 4000);
+        auto* errorLabel = ws.findChild<QLabel*>(QStringLiteral("fileErrorLabel"));
+        QVERIFY(errorLabel != nullptr);
+        QVERIFY2(errorLabel->text().contains(QStringLiteral("access denied: C:\\System Volume Information")),
+                 qPrintable(errorLabel->text()));
+    }
+
     void fileBrowserLoadsDirectoryAndDrivesFromTaskDetail() {
         zshell::core::AppState state;
         MockFileProcessTransport transport;

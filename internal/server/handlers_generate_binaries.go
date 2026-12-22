@@ -23,10 +23,14 @@ import (
 // profileAuditHash fingerprints the effective beacon request shape for build audit.
 func profileAuditHash(cfg payload.ImplantConfig) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%s",
+	fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|%v|%s|%v|%v|%v|%v",
 		cfg.BeaconURI, cfg.Method, cfg.UserAgent,
 		cfg.MalleablePrepend, cfg.MalleableAppend,
-		cfg.MalleableServerOutput, cfg.MalleableClientMetadata, cfg.MalleableClientID)
+		cfg.MalleableServerOutput, cfg.MalleableClientMetadata, cfg.MalleableClientID,
+		cfg.Profile, cfg.MalleableShapingResolved,
+		cfg.MalleableRequestPrepend, cfg.MalleableRequestAppend,
+		cfg.MalleableRequestHeaders, cfg.Placements,
+		cfg.BeaconURIs, cfg.UserAgents, cfg.ParameterNames, cfg.RequestHeaderPool)
 	sum := h.Sum(nil)
 	return hex.EncodeToString(sum)[:12]
 }
@@ -473,20 +477,34 @@ func (s *Server) buildImplantConfig(form *binaryGenForm) (payload.ImplantConfig,
 		beaconKey = s.serverBeaconKey()
 	}
 
-	// Malleable response wrapping: pull the agent-symmetric cover pair so
-	// generated agents embed matching strip tokens (see effectiveCoverTokens:
-	// raw v2/preset bytes would brick parsing). Explicit per-build profile
-	// values (if the form ever exposes them) would win via
-	// NormalizeImplantConfig.
+	// Traffic shaping is resolved once by resolveShaping — the same snapshot
+	// the registration push delivers — and baked into the build. The payload
+	// normalizer keeps these values verbatim instead of merging the raw
+	// profile a second time. Response-side cover and the decode chain follow
+	// malleable.enabled exactly like the live responder; request-side shaping
+	// (wrap, headers, pools, placements) is protocol symmetry and always
+	// follows the resolved profile so built agents stay decodable by the
+	// server even while response shaping is switched off.
 	// A build bound to a listener inherits that listener's profile unless the
 	// operator chose one explicitly, so a per-listener deviation is baked into
 	// the agents that listener will serve — not only into live config pushes.
 	if form.Profile == "" && s != nil && form.ListenerID != 0 {
 		form.Profile = s.listenerProfileName(form.ListenerID)
 	}
-	prepend, appendBytes := "", ""
+	var shaping shapingSnapshot
 	if s != nil {
-		prepend, appendBytes = s.effectiveCoverTokens(form.Profile)
+		shaping = s.resolveShaping(form.Profile)
+	}
+	prepend, appendBytes := "", ""
+	if shaping.Enabled {
+		prepend, appendBytes = shaping.CoverPrepend, shaping.CoverAppend
+	}
+	requestHeaders := map[string]string(nil)
+	if len(shaping.RequestHeaders) > 0 {
+		requestHeaders = make(map[string]string, len(shaping.RequestHeaders))
+		for k, v := range shaping.RequestHeaders {
+			requestHeaders[k] = v
+		}
 	}
 
 	// v3: per-implant registration secret. When no explicit per-build beacon
@@ -523,82 +541,91 @@ func (s *Server) buildImplantConfig(form *binaryGenForm) (payload.ImplantConfig,
 	}
 
 	return payload.ImplantConfig{
-		C2URL:                 form.C2URL,
-		Protocol:              form.Protocol,
-		BeaconTransport:       form.BeaconTransport,
-		TLSFingerprint:        form.TLSFingerprint,
-		Interval:              interval,
-		Jitter:                jitter,
-		UserAgent:             form.UserAgent,
-		Persist:               form.Persist,
-		SkipTLSVerify:         form.SkipTLSVerify,
-		Filename:              form.Filename,
-		Debug:                 false,
-		MalleablePrepend:      prepend,
-		MalleableAppend:       appendBytes,
-		Profile:               form.Profile,
-		ListenerID:            form.ListenerID,
-		P2PMode:               p2pMode,
-		P2PParent:             p2pParent,
-		P2PListenAddr:         p2pListenAddr,
-		DNSDomain:             form.DNSDomain,
-		DNSServer:             form.DNSServer,
-		DNSDoHURL:             form.DNSDoHURL,
-		DNSDoTAddr:            form.DNSDoTAddr,
-		Proxy:                 form.Proxy,
-		CryptoKey:             form.CryptoKey,
-		BeaconKey:             beaconKey,
-		RegSecretID:           regSecretID,
-		RegSecret:             regSecretB64,
-		Architecture:          arch,
-		DomainFront:           form.DomainFront,
-		Obfuscate:             form.Obfuscate == "true" || form.Obfuscate == "1",
-		Evasion:               form.Evasion == "true" || form.Evasion == "1",
-		GhostMode:             form.GhostMode == "true" || form.GhostMode == "1",
-		WorkingStart:          form.WorkingStart,
-		WorkingEnd:            form.WorkingEnd,
-		WorkingTZ:             form.WorkingTZ,
-		DefaultWorkingStart:   defWorkStart,
-		DefaultWorkingEnd:     defWorkEnd,
-		DefaultWorkingTZ:      defWorkTZ,
-		NetworkConfigOverWire: form.NetCfgOverWire,
-		SSHUser:               form.SSHUser,
-		SSHPassword:           form.SSHPassword,
-		SSHKey:                form.SSHKey,
-		SSHHostKey:            hostKey,
-		MTLSCertPEM:           form.MTLSCert,
-		MTLSKeyPEM:            form.MTLSKey,
-		MTLSCAPEM:             form.MTLSCA,
-		PinnedCertSHA256:      form.PinnedCertSHA256,
-		ExpiryDate:            form.ExpiryDate,
-		SelfCheck:             form.SelfCheck,
-		ContentLengthJitter:   form.ContentLengthJitter,
-		BeaconRandomization:   form.BeaconRandomization,
-		MaxRandomIntervalMs:   form.MaxRandomIntervalMs,
-		DNSObscure:            dnsObscure,
-		IconB64:               form.IconB64,
-		IconPreset:            form.IconPreset,
-		FileDescription:       form.FileDescription,
-		CompanyName:           form.CompanyName,
-		DisguiseAs:            form.DisguiseAs,
-		LNKDisguise:           form.LNKDisguise == "true" || form.LNKDisguise == "1",
-		PETimestampMode:       form.PETimestampMode,
-		PESectionMode:         form.PESectionMode,
-		PEImportMode:          form.PEImportMode,
-		PEManifestMode:        form.PEManifestMode,
-		Slim:                  form.Slim == "true" || form.Slim == "1",
-		Modules:               parseModuleSelection(form.Modules),
-		ModuleHostWatchDir:    watchDir,
-		UPX:                   form.UPX == "true" || form.UPX == "1",
-		Win7Compat:            form.Win7Compat == "true" || form.Win7Compat == "1",
-		SignMode:              form.SignMode,
-		SignOrg:               form.SignOrg,
-		SignPFX:               form.SignPFX,
-		SignPFXPassword:       form.SignPFXPassword,
-		SignCertPEM:           []byte(form.SignCertPEM),
-		SignKeyPEM:            []byte(form.SignKeyPEM),
-		OriginalFilename:      form.OriginalFilename,
-		BuildVersion:          strings.TrimSpace(form.BuildVersion),
+		C2URL:                    form.C2URL,
+		Protocol:                 form.Protocol,
+		BeaconTransport:          form.BeaconTransport,
+		TLSFingerprint:           form.TLSFingerprint,
+		Interval:                 interval,
+		Jitter:                   jitter,
+		UserAgent:                form.UserAgent,
+		Persist:                  form.Persist,
+		SkipTLSVerify:            form.SkipTLSVerify,
+		Filename:                 form.Filename,
+		Debug:                    false,
+		MalleablePrepend:         prepend,
+		MalleableAppend:          appendBytes,
+		MalleableRequestPrepend:  shaping.RequestPrepend,
+		MalleableRequestAppend:   shaping.RequestAppend,
+		MalleableRequestHeaders:  requestHeaders,
+		MalleableShapingResolved: true,
+		Placements:               shaping.PlacementsJSON,
+		BeaconURIs:               append([]string(nil), shaping.URIs...),
+		UserAgents:               append([]string(nil), shaping.UserAgents...),
+		ParameterNames:           append([]string(nil), shaping.ParameterNames...),
+		RequestHeaderPool:        append([]string(nil), shaping.RequestHeaderPool...),
+		Profile:                  form.Profile,
+		ListenerID:               form.ListenerID,
+		P2PMode:                  p2pMode,
+		P2PParent:                p2pParent,
+		P2PListenAddr:            p2pListenAddr,
+		DNSDomain:                form.DNSDomain,
+		DNSServer:                form.DNSServer,
+		DNSDoHURL:                form.DNSDoHURL,
+		DNSDoTAddr:               form.DNSDoTAddr,
+		Proxy:                    form.Proxy,
+		CryptoKey:                form.CryptoKey,
+		BeaconKey:                beaconKey,
+		RegSecretID:              regSecretID,
+		RegSecret:                regSecretB64,
+		Architecture:             arch,
+		DomainFront:              form.DomainFront,
+		Obfuscate:                form.Obfuscate == "true" || form.Obfuscate == "1",
+		Evasion:                  form.Evasion == "true" || form.Evasion == "1",
+		GhostMode:                form.GhostMode == "true" || form.GhostMode == "1",
+		WorkingStart:             form.WorkingStart,
+		WorkingEnd:               form.WorkingEnd,
+		WorkingTZ:                form.WorkingTZ,
+		DefaultWorkingStart:      defWorkStart,
+		DefaultWorkingEnd:        defWorkEnd,
+		DefaultWorkingTZ:         defWorkTZ,
+		NetworkConfigOverWire:    form.NetCfgOverWire,
+		SSHUser:                  form.SSHUser,
+		SSHPassword:              form.SSHPassword,
+		SSHKey:                   form.SSHKey,
+		SSHHostKey:               hostKey,
+		MTLSCertPEM:              form.MTLSCert,
+		MTLSKeyPEM:               form.MTLSKey,
+		MTLSCAPEM:                form.MTLSCA,
+		PinnedCertSHA256:         form.PinnedCertSHA256,
+		ExpiryDate:               form.ExpiryDate,
+		SelfCheck:                form.SelfCheck,
+		ContentLengthJitter:      form.ContentLengthJitter,
+		BeaconRandomization:      form.BeaconRandomization,
+		MaxRandomIntervalMs:      form.MaxRandomIntervalMs,
+		DNSObscure:               dnsObscure,
+		IconB64:                  form.IconB64,
+		IconPreset:               form.IconPreset,
+		FileDescription:          form.FileDescription,
+		CompanyName:              form.CompanyName,
+		DisguiseAs:               form.DisguiseAs,
+		LNKDisguise:              form.LNKDisguise == "true" || form.LNKDisguise == "1",
+		PETimestampMode:          form.PETimestampMode,
+		PESectionMode:            form.PESectionMode,
+		PEImportMode:             form.PEImportMode,
+		PEManifestMode:           form.PEManifestMode,
+		Slim:                     form.Slim == "true" || form.Slim == "1",
+		Modules:                  parseModuleSelection(form.Modules),
+		ModuleHostWatchDir:       watchDir,
+		UPX:                      form.UPX == "true" || form.UPX == "1",
+		Win7Compat:               form.Win7Compat == "true" || form.Win7Compat == "1",
+		SignMode:                 form.SignMode,
+		SignOrg:                  form.SignOrg,
+		SignPFX:                  form.SignPFX,
+		SignPFXPassword:          form.SignPFXPassword,
+		SignCertPEM:              []byte(form.SignCertPEM),
+		SignKeyPEM:               []byte(form.SignKeyPEM),
+		OriginalFilename:         form.OriginalFilename,
+		BuildVersion:             strings.TrimSpace(form.BuildVersion),
 	}, nil
 }
 

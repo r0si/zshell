@@ -74,16 +74,6 @@ func hasWeChat4Files(files []string) bool {
 	return false
 }
 
-// exportWeChatContacts4 handles a contacts collection on a host with WeChat
-// 4.x data: the 4.x contact databases are decrypted with live-process keys,
-// while legacy 3.x databases keep using the existing path. The envelope is
-// identical to exportWeChatContacts (=== wechat contacts === + JSON Lines +
-// # diagnostic comments).
-func exportWeChatContacts4() string {
-	files, probed := wechatDBFiles()
-	return exportWeChatContacts4From(files, probed)
-}
-
 // exportWeChatContacts4From merges the 4.x and legacy 3.x address books into
 // one envelope: every JSON row is emitted first, then the diagnostics, with
 // "# total_contacts" recomputed over the merged rows.

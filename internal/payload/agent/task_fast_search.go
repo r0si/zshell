@@ -287,8 +287,8 @@ func filepathExt(name string) string {
 // labels the envelope method=fallback_file_search with the honest reason.
 func runFileFastSearch(opts fastSearchOpts) (string, error) {
 	started := time.Now()
-	records, scanned, truncated, reason, usnErr := readUSNRecords(opts)
-	if usnErr == nil {
+	records, scanned, truncated, reason, usnErr := readUSNRecords(opts) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors, so the success branch is Windows-only
+	if usnErr == nil {                                                  //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error, so this branch is unreachable off Windows
 		return buildFastSearchResult(opts, records, started, scanned, truncated, reason)
 	}
 	// Fallback: reuse the existing file_search walk over the same root, then

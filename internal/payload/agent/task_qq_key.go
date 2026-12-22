@@ -140,8 +140,8 @@ func parseQQDecryptCommand(command string) (qqDecryptOptions, error) {
 
 func handleQQKeyExtract(task Task, res *TaskResult) {
 	pid, name := parseQQKeyExtractCommand(task.Command)
-	rep, err := qqKeyExtractPlatform(pid, name)
-	if err != nil {
+	rep, err := qqKeyExtractPlatform(pid, name) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                             //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}

@@ -88,10 +88,10 @@ func exportRVAInMappedImage(imageBase uintptr, name string) (uint32, error) {
 		return 0, errors.New("mapped image has no PE header")
 	}
 	coff := nt + 4 + 20
-	numSections := uint16(*(*uint16)(unsafe.Pointer(coff)))
-	optSize := uint16(*(*uint16)(unsafe.Pointer(coff + 16)))
+	numSections := *(*uint16)(unsafe.Pointer(coff))
+	optSize := *(*uint16)(unsafe.Pointer(coff + 16))
 	optional := nt + 24
-	magic := uint16(*(*uint16)(unsafe.Pointer(optional)))
+	magic := *(*uint16)(unsafe.Pointer(optional))
 	_ = numSections
 	_ = optSize
 	var exportDir imageDataDirectory

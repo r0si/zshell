@@ -417,6 +417,7 @@ func TestLoadV2ProfileBrokenCounts(t *testing.T) {
 func TestApplyV2FileProfileEncodeFailureFallsBack(t *testing.T) {
 	s := coverTestServer(t, `{"name":"t","server_output":[{"type":"mask","value":";"}]}`)
 	s.metrics = NewMetricsCollector(s)
+	s.cfg.Malleable.Enabled = true
 	s.cfg.Malleable.Prepend = "<MP>"
 	s.cfg.Malleable.Append = "</MP>"
 	body := []byte(`{"uuid":"abc"}`)
@@ -441,6 +442,7 @@ func TestApplyV2FileProfileEncodeFailureFallsBack(t *testing.T) {
 func TestEffectiveCoverTokensMatrix(t *testing.T) {
 	// Explicit mp pair wins even with a profile name set.
 	s := coverTestServer(t, coverV1Profile)
+	s.cfg.Malleable.Enabled = true
 	s.cfg.Malleable.Prepend = "<MP>"
 	s.cfg.Malleable.Append = "</MP>"
 	s.cfg.Malleable.ProfileName = "t"
@@ -500,6 +502,7 @@ func TestApplyMalleableWrappingV2Fallback(t *testing.T) {
 // — previously the v2 pair, bricking parsing on live agents.
 func TestApplyV2FileProfileUsesSymmetricPair(t *testing.T) {
 	s := coverTestServer(t, coverV1Profile)
+	s.cfg.Malleable.Enabled = true
 	s.cfg.Malleable.Prepend = "<MP>"
 	s.cfg.Malleable.Append = "</MP>"
 	body := []byte(`{"uuid":"abc"}`)
@@ -561,6 +564,7 @@ func TestExplicitHeadersWinOverPresetAndV2Profile(t *testing.T) {
 // different (or empty) name.
 func TestApplyV2FileProfileUsesListenerProfileCoverTokens(t *testing.T) {
 	s := coverTestServer(t, coverV1Profile) // profiles/t.json "<PRE>"<...>"<APP>"
+	s.cfg.Malleable.Enabled = true
 	s.cfg.Malleable.ProfileName = "microsoft"
 	body := []byte(`{"uuid":"abc"}`)
 

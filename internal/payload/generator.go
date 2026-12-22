@@ -200,12 +200,20 @@ type ImplantConfig struct {
 	MalleableRequestPrepend string
 	MalleableRequestAppend  string
 	MalleableRequestHeaders map[string]string
-	Evasion                 bool   // Enable chunked sleep obfuscation (Windows EDR basics)
-	GhostMode               bool   // Enable ghost protocol (sandbox/anti-debug deep-hiding; opt-in, default off)
-	C2Resolver              string // Dead-drop C2 resolver JSON (chain eth_call / dga). Empty = compiled-in C2 list only.
-	Obfuscate               bool   // Enable garble build-time obfuscation (string/literal hiding)
-	DomainFront             string // CDN front domain for domain fronting ("" = disabled)
-	Architecture            string // "amd64" (default), "arm64", "arm"
+	// MalleableShapingResolved marks MalleablePrepend/Append and the request
+	// shaping fields above as an already-resolved snapshot (from the server's
+	// shaping resolver). NormalizeImplantConfig then keeps those values,
+	// including deliberate emptiness, instead of merging in the profile file a
+	// second time with different rules. The decode chain (ServerOutput) is
+	// never enabled for a file profile by this merge: it activates only via an
+	// explicit build value or a server NetworkConfig while malleable.enabled.
+	MalleableShapingResolved bool
+	Evasion                  bool   // Enable chunked sleep obfuscation (Windows EDR basics)
+	GhostMode                bool   // Enable ghost protocol (sandbox/anti-debug deep-hiding; opt-in, default off)
+	C2Resolver               string // Dead-drop C2 resolver JSON (chain eth_call / dga). Empty = compiled-in C2 list only.
+	Obfuscate                bool   // Enable garble build-time obfuscation (string/literal hiding)
+	DomainFront              string // CDN front domain for domain fronting ("" = disabled)
+	Architecture             string // "amd64" (default), "arm64", "arm"
 	// Max random bytes appended to the HTTP/WS beacon body so the on-wire
 	// body length varies per beacon (0=disabled). The server strips the
 	// 8-byte length prefix on inbound; see stripBodyPadding/padBeaconBody.

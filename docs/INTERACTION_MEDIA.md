@@ -63,6 +63,7 @@ params, format` (`params` as a JSON string in a form body).
 | `POST /agents/:id/screen_record` | `{"op":"start","display":0-8,"fps":1-30,"max_seconds":1-3600,"format":"mp4"}` / `{"op":"stop"}` | `screen_record_start` / `_stop` |
 | `POST /agents/:id/hidden_desktop` | `{"op":"start","program":"explorer.exe","args":"…"}` / `{"op":"stop","desktop_id":"hd-N"}` | `hidden_desktop_start` / `_stop` |
 | `POST /agents/:id/browser_automation` | `{"op":"start","executable":"…","headless":bool,"proxy":"host:port"}` / `{"op":"cmd","session_id":"br-…","method":"Page.navigate","params":{…}}` / `{"op":"stop","session_id":"br-…"}` | `browser_automation_start` / `_cmd` / `_stop` |
+| `POST /agents/:id/browser_history` | `{"browser":"all"}` or `chrome` / `chromium` / `edge` / `brave` / `firefox` / `safari`; `command` accepted as legacy alias; unknown filter → 400 before a task is queued | `browser_history` |
 
 Validation runs before `issueAgentTask`, so malformed requests return `400`
 and queue nothing. Session ids must be `chat-…` (≤40 chars) or `br-…` (≤40
@@ -164,9 +165,9 @@ keep working.
 
 ### 原有 P2 右击菜单
 
-The ten P2 actions live **directly on the beacon right-click menu** (both the
+The eleven P2/collection actions live **directly on the beacon right-click menu** (both the
 sessions table and topology beacon nodes), as a labeled **互动与媒体** section
-with ten leaf actions — no workspace window, no tab switch, no nested
+with eleven leaf actions — no workspace window, no tab switch, no nested
 submenu is required. The shared implementation is
 [`client-qt/src/ui/beacon_interaction_actions.h`](../client-qt/src/ui/beacon_interaction_actions.h)
 (`addInteractionActions` builds the menu entries, `runInteractionMenuAction`
@@ -179,6 +180,14 @@ documents above):
 - **浏览器自动化**: 启动浏览器自动化… (executable / headless / proxy), 执行 CDP 命令… (session id, method picker from
   `browserAutomationMethods()`, JSON object params validated client-side),
   停止浏览器自动化并清理 Profile… (session id).
+- **浏览器历史**: 获取浏览器历史 (`interactionActBrowserHistory`) 直接下发 `browser_history` 任务，`browser=all`，无需填写会话；会话列表工具栏 (`sessionsBrowserHistoryBtn`) 与交互终端工具栏 (`terminalBrowserHistoryBtn`) 同步提供同一按钮，前者对所选 Beacon 逐个下发并显示任务号/审批状态，后者在终端回显提示。
+
+### 浏览器历史采集（`browser_history`）
+
+- **目标端**：agent 的 `browser_history`（`collection` 模块，`internal/payload/agent/browser_history.go`）在 Windows / Linux / macOS 上枚举 Chromium 系（Chrome、Chromium、Edge、Brave）**每个 profile 目录**（Default、Profile 1…）的 `History`，以及 Firefox 每个配置目录的 `places.sqlite`；macOS 额外读取 Safari 的 `History.db`。`browser`/`command` 支持 `all`（默认）、`chrome`、`chromium`、`edge`、`brave`、`firefox`、`safari` 及常见别名（如 `msedge`、`google-chrome`），服务端在入队前规范化，未知过滤器返回 `400` 且不创建任务。
+- **快照**：先把主库复制到 `0600` 临时文件（≤64 MiB），若同目录存在非空 `-wal` 且 ≤32 MiB 一并复制为 `<tmp>-wal`，再交给 SQLite 只读查询；因此运行中的浏览器尚未 checkpoint 的近期访问也能被看到，也不会碰原库或 `-shm`。临时主库/WAL 在每次查询后删除；过大或不可读的 profile 仅在输出中报告，不影响其它 profile。
+- **输出**：纯文本 TSV，最新访问在前，每个数据库最多 200 行，列为 `RFC3339时间<TAB>访问次数<TAB>URL<TAB>标题`（Safari 读取 visit 标题并在旧库缺失该列时回退）；标题和 URL 中的制表符/换行/NUL/控制字符折叠为空格，超长字段按 UTF-8 边界截断，避免伪造输出行。总输出预算 900 KiB，超出时只整行省略并在末尾追加 `# truncated: output budget reached; ...`；每个库带 `# rows=N`。无任何已安装库时该过滤器的响应明确说明未找到。
+- **回传**：`browser_history` 与 `shell` 一样通过 `/ws/operator` 的 `task_update`/`task_output` 分片按完整文本下发（≤4 KiB 单帧并标 `result_complete=true`；更大时分片并在尾部补状态帧），Qt 交互终端即可显示完整的 URL/标题列表而不是 200 字节预览；其它非 shell 任务仍保持原有预览契约。HTTP `GET /agents/:id/tasks/:taskId` 始终可取完整结果。
 
 Session ids, length limits, the JSON params object and the CDP method list are
 validated client-side before any request is sent. Success or failure is shown
@@ -189,7 +198,7 @@ former "流量" timeline tab was removed (its `manageTrafficTab` / `manageTraffi
 UI and the workspace's own `/api/agents/{id}/timeline` load are gone), and the
 former sixth "互动与媒体" tab (`manageP2Tab`, `manageP2Output`) was removed so the
 features are not buried behind workspace → tab navigation.
-`test_beacon_table` asserts the ten leaf actions, that all ten ops are posted
+`test_beacon_table` asserts the eleven leaf actions, that all eleven ops are posted
 directly, and that the sessions right-click menu dispatches without opening a
 workspace; `test_remote_desktop` asserts the four-tab workspace.
 

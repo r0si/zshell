@@ -151,9 +151,9 @@ type chatSession struct {
 	// hwndTranscript / hwndInput are the child controls of hwnd (Windows only;
 	// written by the window goroutine before ready closes, read on that same
 	// thread inside the window procedure).
-	hwndTranscript uintptr
-	hwndInput      uintptr
-	hwndSend       uintptr
+	hwndTranscript uintptr //nolint:unused // dual-GOOS: the Win32 chat window in interaction_windows.go owns these controls; non-Windows builds never open a window.
+	hwndInput      uintptr //nolint:unused // dual-GOOS: see hwndTranscript.
+	hwndSend       uintptr //nolint:unused // dual-GOOS: see hwndTranscript.
 
 	ready chan struct{}
 	done  chan struct{}

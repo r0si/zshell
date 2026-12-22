@@ -84,8 +84,8 @@ func handleHiddenDesktopStart(task Task, res *TaskResult) {
 		res.Error = err.Error()
 		return
 	}
-	out, err := startHiddenDesktop(program, args)
-	if err != nil {
+	out, err := startHiddenDesktop(program, args) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                               //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}
@@ -104,8 +104,8 @@ func handleHiddenDesktopStop(task Task, res *TaskResult) {
 			return
 		}
 	}
-	out, err := stopHiddenDesktop(id)
-	if err != nil {
+	out, err := stopHiddenDesktop(id) //nolint:staticcheck // dual-GOOS dispatch: non-Windows stub always errors; this is the Windows branch
+	if err != nil {                   //nolint:staticcheck // dual-GOOS dispatch: the non-Windows stub always returns an error; the branch is live on Windows
 		res.Error = err.Error()
 		return
 	}

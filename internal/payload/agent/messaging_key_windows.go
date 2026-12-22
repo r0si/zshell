@@ -134,7 +134,7 @@ func wechat4ExtractKeys(roots []string) (map[string][]byte, error) {
 	}
 	pid, err := findPIDByName("Weixin.exe")
 	if err != nil || pid == 0 {
-		return nil, fmt.Errorf("Weixin.exe is not running (WeChat 4.x keeps database keys only in the logged-in process)")
+		return nil, fmt.Errorf("weixin.exe is not running (WeChat 4.x keeps database keys only in the logged-in process)")
 	}
 	remaining := make(map[string]bool, len(refs))
 	for salt := range refs {
@@ -150,7 +150,7 @@ func wechat4ExtractKeys(roots []string) (map[string][]byte, error) {
 		return nil, err
 	}
 	if len(found) == 0 {
-		return nil, fmt.Errorf("Weixin.exe (pid %d): no verified database key among %d MiB scanned (is the account logged in?)", pid, scanned>>20)
+		return nil, fmt.Errorf("weixin.exe (pid %d): no verified database key among %d MiB scanned (is the account logged in?)", pid, scanned>>20)
 	}
 	return found, nil
 }

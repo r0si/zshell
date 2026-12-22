@@ -647,14 +647,14 @@ func (s *Server) broadcastTaskUpdate(agentID string, task db.Task) {
 		"command":    task.Command,
 		"created_by": task.CreatedBy,
 	}
-	if task.Result != "" && task.Type == "shell" && task.Status == "completed" {
+	if task.Result != "" && taskResultStreamsInFull(task.Type) && task.Status == "completed" {
 		if len(task.Result) > TaskOutputStreamThreshold {
-			// Large shell output is streamed in ordered frames. Do not attach a
+			// Large plain-text output is streamed in ordered frames. Do not attach a
 			// second truncated value that can be mistaken for the full result.
 			s.broadcastTaskOutputFrames(agentID, task)
 			payload["result_complete"] = false
 		} else {
-			// Small interactive-shell results fit comfortably in one WS frame.
+			// Small plain-text results fit comfortably in one WS frame.
 			// Mark this value explicitly so clients can distinguish it from the
 			// previews used by task list notifications.
 			payload["result"] = task.Result
@@ -689,6 +689,17 @@ func (s *Server) broadcastTaskUpdate(agentID string, task db.Task) {
 	s.broadcastToTenantWhere(notification, agentID, true, func(sub wsSubscriber) bool {
 		return sub.CanViewTasks
 	})
+}
+
+// taskResultStreamsInFull reports whether a completed task's result is bounded
+// plain text that the operator console renders directly. Shell results were
+// the original case; browser_history is also plain-text TSV rows capped by the
+// agent well under the 1 MiB task-result limit. Sending only the generic
+// 200-byte preview otherwise leaves the console showing a few URLs instead of
+// the collected history. Everything else (screenshots, binary blobs, bulk
+// exports) keeps the preview-only task_update contract.
+func taskResultStreamsInFull(taskType string) bool {
+	return taskType == "shell" || taskType == "browser_history"
 }
 
 // TaskOutputStreamThreshold: results above this size are chunked into

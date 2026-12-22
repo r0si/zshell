@@ -52,6 +52,7 @@ public:
 
 public slots:
     void refreshBeacons();
+    void collectBrowserHistory();
     void collectQQContacts();
     void collectWechatContacts();
     void showActionNotice(const QString& message);
@@ -93,6 +94,7 @@ private:
     QLineEdit* m_searchEdit = nullptr;
     QButtonGroup* m_statusChipGroup = nullptr;
     QPushButton* m_refreshBtn = nullptr;
+    QPushButton* m_browserHistoryBtn = nullptr;
     QPushButton* m_qqContactsBtn = nullptr;
     QPushButton* m_wechatContactsBtn = nullptr;
     QLabel* m_countLabel = nullptr;

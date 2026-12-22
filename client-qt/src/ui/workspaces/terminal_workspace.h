@@ -73,6 +73,7 @@ public slots:
     void clearOutput();
     void exportLog();
     void toggleSearchBar();
+    void collectBrowserHistory();
     void collectQQContacts();
     void collectWechatContacts();
 
@@ -128,6 +129,7 @@ private:
     QToolButton* m_searchToggleBtn = nullptr;
     QPushButton* m_qqContactsBtn = nullptr;
     QPushButton* m_wechatContactsBtn = nullptr;
+    QPushButton* m_browserHistoryBtn = nullptr;
     QPushButton* m_clearBtn = nullptr;
     QPushButton* m_exportBtn = nullptr;
 

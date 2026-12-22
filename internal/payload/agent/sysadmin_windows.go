@@ -10,6 +10,7 @@ package main
 import (
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -679,4 +680,20 @@ func sysadminRegList(rootTag, path string, depth, maxEntries int, values bool) (
 		b.WriteString(limitNote)
 	}
 	return b.String(), nil
+}
+
+// sysadminRegTypeNames maps an x/sys registry value type to a readable name.
+// It lives with the Windows registry reader, its only caller.
+func sysadminRegTypeNames() map[uint32]string {
+	return map[uint32]string{
+		0: "REG_NONE", 1: "REG_SZ", 2: "REG_EXPAND_SZ", 3: "REG_BINARY", 4: "REG_DWORD",
+		5: "REG_DWORD_BIG_ENDIAN", 6: "REG_LINK", 7: "REG_MULTI_SZ", 8: "REG_RESOURCE_LIST",
+		9: "REG_FULL_RESOURCE_DESCRIPTOR", 10: "REG_RESOURCE_REQUIREMENTS_LIST", 11: "REG_QWORD",
+	}
+}
+
+// sortRegEntries sorts subkey/value names for deterministic output.
+func sortRegEntries(names []string) []string {
+	sort.Strings(names)
+	return names
 }

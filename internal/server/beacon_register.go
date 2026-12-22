@@ -267,35 +267,45 @@ func (s *Server) assembleNetworkConfig(imp db.Implant) *protocol.NetworkConfig {
 		}
 	}
 	if s != nil {
-		// Agent-symmetric cover pair (never raw v2/preset bytes: the live
-		// agent strips exactly effectiveCoverTokens — see its doc). Computed
-		// outside the config lock below: the helper takes RLock itself.
+		// One snapshot for every malleable field. resolveShaping owns the
+		// precedence rules and the enabled gating; this function only maps
+		// the resolved values onto the wire.
 		listenerProfile := s.listenerProfileName(imp.ListenerID)
 		nc.MalleableSnapshot = true
-		nc.MalleablePrepend, nc.MalleableAppend = s.effectiveCoverTokens(listenerProfile)
+		snap := s.resolveShaping(listenerProfile)
+		if snap.Enabled {
+			// Response-side shaping is only active while the responder encodes
+			// replies; a disabled profile sends plain JSON, so the agent gets
+			// no cover pair and no decode chain and clears any previously
+			// delivered ones.
+			nc.MalleablePrepend, nc.MalleableAppend = snap.CoverPrepend, snap.CoverAppend
+			nc.MalleableRespDecode = snap.RespDecodeWire
+		}
 		// Per-beacon rotation pools (URI + User-Agent) so identical envelopes
 		// vary on the wire without rebuilds. Empty pools keep fixed values.
-		if uris, uas := s.profileBeaconPools(listenerProfile); len(uris) > 0 || len(uas) > 0 {
-			nc.BeaconURIs = strings.Join(uris, ",")
-			nc.UserAgents = strings.Join(uas, "\n")
+		if len(snap.URIs) > 0 || len(snap.UserAgents) > 0 {
+			nc.BeaconURIs = strings.Join(snap.URIs, ",")
+			nc.UserAgents = strings.Join(snap.UserAgents, "\n")
 		}
 		// Parameter-name pool + decoy header pool for per-beacon request
 		// jitter (same dynamic channel as the URI/UA pools).
-		if params, headers := s.profileJitterPools(listenerProfile); len(params) > 0 || len(headers) > 0 {
-			nc.ParameterNames = strings.Join(params, "\n")
-			nc.RequestHeaderPool = strings.Join(headers, "\n")
+		if len(snap.ParameterNames) > 0 || len(snap.RequestHeaderPool) > 0 {
+			nc.ParameterNames = strings.Join(snap.ParameterNames, "\n")
+			nc.RequestHeaderPool = strings.Join(snap.RequestHeaderPool, "\n")
 		}
 		// Complete snapshot semantics: the agent clears fields this message
-		// leaves empty.
-		nc.RequestHeaders = s.effectiveRequestHeaders(listenerProfile)
-		nc.RequestPrepend, nc.RequestAppend = s.effectiveRequestTokens(listenerProfile)
-		nc.MalleablePlacement = s.effectivePlacementsJSON(listenerProfile)
-		// Deliver the active profile's output transforms so the live agent can
-		// decode the transformed beacon response (otherwise the preset C2
-		// pipeline is dead for the live agent). Gated on malleable.enabled and
-		// on the responder actually taking the encoding branch, so a disabled
-		// profile never leaves a decode pipeline armed for plain JSON.
-		nc.MalleableRespDecode = s.effectiveRespDecodeWire(listenerProfile)
+		// leaves empty. Request-side shaping is not gated on Enabled: it is
+		// protocol symmetry for agents already built with that profile.
+		if len(snap.RequestHeaders) > 0 {
+			// Copy so a later config mutation cannot race the encoder.
+			headers := make(map[string]string, len(snap.RequestHeaders))
+			for k, v := range snap.RequestHeaders {
+				headers[k] = v
+			}
+			nc.RequestHeaders = headers
+		}
+		nc.RequestPrepend, nc.RequestAppend = snap.RequestPrepend, snap.RequestAppend
+		nc.MalleablePlacement = snap.PlacementsJSON
 	}
 	// Only override sleep values when the server holds authoritative ones
 	// (otherwise leave 0 so the agent keeps its compile-time interval/jitter).

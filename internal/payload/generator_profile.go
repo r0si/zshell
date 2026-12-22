@@ -148,22 +148,28 @@ func NormalizeImplantConfig(cfg *ImplantConfig, dataDir string) MalleableProfile
 	// Carry the malleable response wrapping (prepend/append) into the config
 	// blob so the agent can strip it on HTTP replies. Explicit per-build
 	// values win over the profile file.
-	if cfg.MalleablePrepend == "" {
-		cfg.MalleablePrepend = profile.Prepend
+	// The server can pass a pre-resolved shaping snapshot (same resolver the
+	// live NetworkConfig uses). Then these fields are authoritative here,
+	// including emptiness: merging the raw profile a second time is exactly
+	// how a build and its live snapshot drifted apart before.
+	if !cfg.MalleableShapingResolved {
+		if cfg.MalleablePrepend == "" {
+			cfg.MalleablePrepend = profile.Prepend
+		}
+		if cfg.MalleableAppend == "" {
+			cfg.MalleableAppend = profile.Append
+		}
+		if cfg.MalleableRequestPrepend == "" {
+			cfg.MalleableRequestPrepend = profile.RequestPrepend
+		}
+		if cfg.MalleableRequestAppend == "" {
+			cfg.MalleableRequestAppend = profile.RequestAppend
+		}
+		if cfg.MalleableRequestHeaders == nil {
+			cfg.MalleableRequestHeaders = profile.RequestHeaders
+		}
 	}
-	if cfg.MalleableAppend == "" {
-		cfg.MalleableAppend = profile.Append
-	}
-	if cfg.MalleableRequestPrepend == "" {
-		cfg.MalleableRequestPrepend = profile.RequestPrepend
-	}
-	if cfg.MalleableRequestAppend == "" {
-		cfg.MalleableRequestAppend = profile.RequestAppend
-	}
-	if cfg.MalleableRequestHeaders == nil {
-		cfg.MalleableRequestHeaders = profile.RequestHeaders
-	}
-	if len(cfg.RequestHeaderPool) == 0 {
+	if !cfg.MalleableShapingResolved && len(cfg.RequestHeaderPool) == 0 {
 		cfg.RequestHeaderPool = append([]string{}, profile.RequestHeaderPool...)
 	}
 	// v2 chains: explicit per-build wins, else profile file.
@@ -179,20 +185,17 @@ func NormalizeImplantConfig(cfg *ImplantConfig, dataDir string) MalleableProfile
 	if cfg.MalleableClientID == "" {
 		cfg.MalleableClientID = profile.ClientID
 	}
-	if cfg.Placements == "" {
+	if !cfg.MalleableShapingResolved && cfg.Placements == "" {
 		cfg.Placements = profile.Placements
 	}
-	if len(cfg.UserAgents) == 0 {
+	if !cfg.MalleableShapingResolved && len(cfg.UserAgents) == 0 {
 		cfg.UserAgents = append([]string{}, profile.UserAgents...)
 	}
 	if !cfg.JitterURI {
 		cfg.JitterURI = profile.JitterURI
 	}
-	if len(cfg.ParameterNames) == 0 {
+	if !cfg.MalleableShapingResolved && len(cfg.ParameterNames) == 0 {
 		cfg.ParameterNames = append([]string{}, profile.ParameterNames...)
-	}
-	if len(cfg.RequestHeaderPool) == 0 {
-		cfg.RequestHeaderPool = append([]string{}, profile.RequestHeaderPool...)
 	}
 	// Working-hours window: explicit per-build form > profile > server
 	// default (implant.default_working_*).
@@ -214,7 +217,7 @@ func NormalizeImplantConfig(cfg *ImplantConfig, dataDir string) MalleableProfile
 	if cfg.WorkingTZ == "" {
 		cfg.WorkingTZ = cfg.DefaultWorkingTZ
 	}
-	if len(cfg.BeaconURIs) == 0 {
+	if !cfg.MalleableShapingResolved && len(cfg.BeaconURIs) == 0 {
 		cfg.BeaconURIs = append(append([]string{}, profile.BeaconURIs...), profile.URIs...)
 	}
 	if cfg.Parameter == "" {

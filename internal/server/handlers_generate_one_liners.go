@@ -107,6 +107,10 @@ func (s *Server) handleGeneratePS1(c *gin.Context) {
 		RegSecretID:     regSecretID,
 		RegSecret:       regSecretB64,
 	}
+	// One-liner agents use the same shaping snapshot as binary builds and the
+	// live network config, so the listener's profile is baked consistently
+	// for every payload type.
+	setOneLinerShaping(&cfg, form.ListenerID, s)
 
 	ps1Code, err := payload.GeneratePowerShellSource(cfg, s.implantDataDir())
 	if err != nil {
@@ -278,6 +282,9 @@ func (s *Server) handleGenerateOneLiner(c *gin.Context) {
 		RegSecretID:   regSecretID,
 		RegSecret:     regSecretB64,
 	}
+	// Match the binary build and live network config: one shaping snapshot,
+	// resolved for the listener's profile (request shaping, pools and cover).
+	setOneLinerShaping(&cfg, form.ListenerID, s)
 
 	agentsDir := filepath.Join(s.rawDataDir(), "agents")
 	if !filepath.IsAbs(agentsDir) {

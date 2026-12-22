@@ -24,7 +24,7 @@ package main
 import (
 	"crypto/aes"
 	"crypto/hmac"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- QQ/NTQQ SQLCipher page authentication uses HMAC-SHA1 by on-disk format; verification only, not key derivation or transport.
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/subtle"
