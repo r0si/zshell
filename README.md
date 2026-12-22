@@ -1,6 +1,6 @@
 # Zshell
 
-Zshell is a self-hosted C2 framework. The server is a single Go binary with an embedded SQLite database; the operator console is a native Windows app built with Qt 6 Widgets. The build script compiles both and packages them together, and the packaged client starts its own server on loopback, so a local run needs no setup or login.
+Zshell is a self-hosted C2 framework. The server is a single Go binary with an embedded SQLite database; the operator console is a native Windows Qt 6 Widgets app. The Windows release already contains both, and the packaged client starts its own server on loopback, so a local run needs no setup or login.
 
 [![CI](https://github.com/r0si/zshell/actions/workflows/ci.yml/badge.svg)](https://github.com/r0si/zshell/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -9,16 +9,13 @@ Zshell is a self-hosted C2 framework. The server is a single Go binary with an e
 
 > Only use Zshell on systems you own or have written permission to test. See [LICENSE](LICENSE).
 
-## Build and run
+## Run
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-qt-client.ps1
-```
-
-The script builds `zshell-server.exe`, compiles the Qt client, runs its tests, and writes the result to `dist/zshell-qt/`. Start `dist/zshell-qt/zshell-qt.exe`.
+1. Download [zshell-v2.7.1-windows-amd64.zip](https://github.com/r0si/zshell/releases/latest/download/zshell-v2.7.1-windows-amd64.zip) from [GitHub Releases](https://github.com/r0si/zshell/releases/latest).
+2. Extract the archive and run `zshell-qt.exe` from the extracted folder. No build, configuration, or login is required.
 
 - The client starts the bundled `zshell-server.exe` on `127.0.0.1` with `-local-loopback-noauth` and opens the console. Local mode has no login.
-- To use a remote teamserver, build the headless server with `go build -o zshell-server ./cmd/server` and connect from the client's connection dialog. Remote servers keep the normal login flow.
+- To use a remote teamserver, run the standalone `zshell-server-windows-amd64.exe` from the release (or your own server) and connect from the client's connection dialog. Remote servers keep the normal login flow.
 - Local state lives in `%APPDATA%\Zshell\data`: the SQLite database, generated payloads and logs.
 - Loopback traffic uses a self-signed certificate. Beacon listeners follow `server.tls_enabled`. For remote servers the client pins the certificate by SHA-256 on first connection.
 
@@ -42,7 +39,7 @@ Other pieces: signed agent releases with phased rollouts and rollback ([docs/REL
 
 ## Requirements
 
-Go <!--fact:go-->1.26<!--/fact--> (pure Go, no CGO) for the server and implants. The Windows client needs Qt 6.8.3 (`win64_mingw` with `qtwebsockets`), MinGW 13.1, CMake 3.24+ and Ninja on Windows 10/11; `scripts/install-qt6.ps1` installs the Qt toolchain. `scripts/build-qt-client.ps1` builds and packages `dist/zshell-qt/`. Tests, gates and formatting rules are listed in the repository's agent instructions.
+Windows 10/11 x64. The release archive includes `zshell-qt.exe`, `zshell-server.exe`, the Qt runtime and MinGW DLLs, so there is nothing to build or install: extract it and run `zshell-qt.exe`.
 
 ## Legal
 

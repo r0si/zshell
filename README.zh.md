@@ -1,6 +1,6 @@
 # Zshell
 
-Zshell 是一个自托管的 C2 框架。服务端是单个 Go 程序，数据存在内嵌的 SQLite 里；操作端是 Windows 上的原生 Qt 6 Widgets 应用。构建脚本会把两者一起编译打包，客户端启动时自己在回环地址拉起服务端，所以本地运行不用配置，也不用登录。
+Zshell 是一个自托管的 C2 框架。服务端是单个 Go 程序，数据存在内嵌的 SQLite 里；操作端是 Windows 上的原生 Qt 6 Widgets 应用。Windows 发布包已经包含这两部分，客户端启动时自己在回环地址拉起服务端，所以本地运行不用配置，也不用登录。
 
 [![CI](https://github.com/r0si/zshell/actions/workflows/ci.yml/badge.svg)](https://github.com/r0si/zshell/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -9,16 +9,13 @@ Zshell 是一个自托管的 C2 框架。服务端是单个 Go 程序，数据�
 
 > 只在你自己拥有或已取得书面许可的系统上使用 Zshell。见 [LICENSE](LICENSE)。
 
-## 构建与运行
+## 运行
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-qt-client.ps1
-```
-
-脚本会编译 `zshell-server.exe` 和 Qt 客户端，跑一遍客户端测试，把产物放到 `dist/zshell-qt/`。启动 `dist/zshell-qt/zshell-qt.exe` 即可。
+1. 从 [GitHub Releases](https://github.com/r0si/zshell/releases/latest) 下载 [zshell-v2.7.1-windows-amd64.zip](https://github.com/r0si/zshell/releases/latest/download/zshell-v2.7.1-windows-amd64.zip)。
+2. 解压后直接运行解压目录里的 `zshell-qt.exe`。不需要构建、配置或登录。
 
 - 客户端用 `-local-loopback-noauth` 在 `127.0.0.1` 拉起同目录的 `zshell-server.exe`，然后打开控制台。本地模式没有登录。
-- 要连远程 Teamserver，用 `go build -o zshell-server ./cmd/server` 构建无头服务端，再从客户端的连接对话框接入。远程服务端仍走正常的登录流程。
+- 要连远程 Teamserver，直接运行发布包里的独立 `zshell-server-windows-amd64.exe`（或你自己的服务端），再从客户端的连接对话框接入。远程服务端仍走正常的登录流程。
 - 本地数据在 `%APPDATA%\Zshell\data`：SQLite 数据库、生成的载荷和日志。
 - 回环流量使用自签名证书。Beacon 监听器遵循 `server.tls_enabled`。连接远程服务端时，客户端首次连接会按 SHA-256 固定证书指纹。
 
@@ -42,7 +39,7 @@ AI 副驾可以接 OpenAI、DeepSeek、Anthropic（Claude）、Command Code 或�
 
 ## 环境要求
 
-服务端和植入体需要 Go <!--fact:go-->1.26<!--/fact-->（纯 Go，不用 CGO）。Windows 客户端需要 Qt 6.8.3（`win64_mingw`，带 `qtwebsockets`）、MinGW 13.1、CMake 3.24+ 和 Ninja，系统为 Windows 10/11；`scripts/install-qt6.ps1` 会装好 Qt 工具链。`scripts/build-qt-client.ps1` 负责构建并打包 `dist/zshell-qt/`。测试、门禁和格式要求写在仓库的 agent 说明里。
+Windows 10/11 x64。发布包已包含 `zshell-qt.exe`、`zshell-server.exe`、Qt 运行时和 MinGW DLL，无需构建或安装任何东西：解压后运行 `zshell-qt.exe` 即可。
 
 ## 法律声明
 
