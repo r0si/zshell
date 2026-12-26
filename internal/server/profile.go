@@ -32,9 +32,7 @@ func (s *Server) applyMalleableProfile(c *gin.Context, body []byte, listenerProf
 	for k, v := range mp.Headers {
 		c.Header(k, v)
 	}
-	// Per-beacon response decoys fill the gaps the operator left open.
 	profileName := snap.ProfileName
-	s.applyDecoyHeaders(c, profileName)
 
 	// Apply named profile preset if set
 	if profileName != "" {
@@ -49,6 +47,7 @@ func (s *Server) applyMalleableProfile(c *gin.Context, body []byte, listenerProf
 				setHeaderUnlessExplicit(c, k, v)
 			}
 			setHeaderUnlessExplicit(c, "Content-Type", ct)
+			s.applyDecoyHeaders(c, profileName)
 			c.Status(http.StatusOK)
 			c.Writer.Write(out)
 			return
@@ -77,6 +76,7 @@ func (s *Server) applyMalleableProfile(c *gin.Context, body []byte, listenerProf
 		ct = "application/json"
 	}
 	setHeaderUnlessExplicit(c, "Content-Type", ct)
+	s.applyDecoyHeaders(c, profileName)
 
 	c.Status(statusCode)
 	c.Writer.WriteString(wrapped)
@@ -496,7 +496,7 @@ func (s *Server) applyV2FileProfile(name string, body []byte) ([]byte, string, m
 			tb.Transforms = append(tb.Transforms, malleable.Transform{Type: st.Type, Value: st.Value})
 		}
 		if enc, err := tb.Apply(body, true); err == nil {
-			out = enc
+			out = wrapCover(enc)
 		} else {
 			// The agent cannot decode what was never encoded: count it and
 			// fall back to the symmetric cover pair instead of a raw body.
@@ -529,18 +529,26 @@ func (s *Server) applyProfilePreset(c *gin.Context, body []byte, profile *mallea
 			body = transformed
 		} else {
 			s.noteMalleableEvent("encode_fail", profile.Name)
-			if prepend != "" {
-				body = append([]byte(prepend), body...)
-			}
-			if appendStr != "" {
-				body = append(body, []byte(appendStr)...)
-			}
 		}
+	}
+	// Agent always strips CoverPrepend/CoverAppend before running output decode transforms.
+	if prepend != "" {
+		body = append([]byte(prepend), body...)
+	}
+	if appendStr != "" {
+		body = append(body, []byte(appendStr)...)
 	}
 
 	wrapped := string(body)
 
 	for k, v := range profile.HTTPPost.Headers {
+		// HTTPPost.Headers holds client request headers; do not echo
+		// request-only headers (e.g. User-Agent, Accept) back in responses.
+		switch strings.ToLower(k) {
+		case "user-agent", "accept", "accept-encoding", "accept-language",
+			"authorization", "proxy-authorization", "cookie", "origin", "referer", "host":
+			continue
+		}
 		setHeaderUnlessExplicit(c, k, v)
 	}
 
@@ -549,6 +557,7 @@ func (s *Server) applyProfilePreset(c *gin.Context, body []byte, profile *mallea
 		ct = "text/plain"
 	}
 	setHeaderUnlessExplicit(c, "Content-Type", ct)
+	s.applyDecoyHeaders(c, profile.Name)
 
 	c.Status(http.StatusOK)
 	c.Writer.WriteString(wrapped)

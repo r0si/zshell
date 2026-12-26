@@ -16,6 +16,7 @@
 #include "ui/views/topology_view.h"
 #include "ui/workspaces/beacon_manage_workspace.h"
 #include "ui/workspaces/file_browser_workspace.h"
+#include "ui/workspaces/media_capture_workspace.h"
 #include "ui/workspaces/process_tree_workspace.h"
 #include "ui/workspaces/remote_desktop_workspace.h"
 #include "ui/workspaces/terminal_workspace.h"
@@ -993,6 +994,14 @@ void MainWindow::openBeaconWorkspace(const QString& kind, const core::Beacon& be
         kindTitle = tr("远程桌面");
         iconName = QStringLiteral("screen");
         preferredSize = QSize(1280, 820);
+    } else if (kind == QLatin1String("camera")) {
+        kindTitle = tr("摄像头");
+        iconName = QStringLiteral("screen");
+        preferredSize = QSize(980, 720);
+    } else if (kind == QLatin1String("microphone")) {
+        kindTitle = tr("麦克风");
+        iconName = QStringLiteral("events");
+        preferredSize = QSize(900, 600);
     } else if (kind == QLatin1String("manage")) {
         kindTitle = tr("配置管理");
         iconName = QStringLiteral("settings");
@@ -1064,6 +1073,13 @@ void MainWindow::openBeaconWorkspace(const QString& kind, const core::Beacon& be
     if (kind == QLatin1String("screen")) {
         auto* screen = new RemoteDesktopWorkspace(beacon, m_state, m_api, nullptr);
         openWorkspaceWindow(key, title, screen, chrome);
+        return;
+    }
+
+    if (kind == QLatin1String("camera") || kind == QLatin1String("microphone")) {
+        auto* media = new MediaCaptureWorkspace(beacon, m_state, m_api, nullptr);
+        media->selectTab(kind);
+        openWorkspaceWindow(key, title, media, chrome);
         return;
     }
 

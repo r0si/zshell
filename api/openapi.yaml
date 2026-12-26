@@ -3787,160 +3787,6 @@ paths:
                                     count: {type: integer}
         '404':
           description: No such engagement in the caller's tenant
-  /api/engagements/{id}/bundle:
-    get:
-      tags: [Engagements]
-      summary: One zip that hands over the whole exercise
-      description: >-
-        Ending an engagement means delivering it, and collecting the evidence by hand is four downloads and a
-        spreadsheet - with the audit part the step that gets skipped, which is exactly the part an after-action
-        reviewer needs. This assembles `summary.md` (the same document the summary export renders), `timeline.md`
-        (the audited actions and task outcomes interleaved by time - the exercise as a story, for a reader who will
-        not open a spreadsheet), `agents.json`
-        (the default export columns, the engagement's hosts, rows inside its window), `audit.ndjson` (every hashed
-        field of the window, verifiable offline), `agents.json` and `plugins.json` into one archive. Refused with 413
-        rather than truncated when it would exceed the bundle cap, because a half-delivered bundle is a handover that
-        silently lacks evidence. Tenant-scoped: another tenant's engagement is a 404. The handover is audited as
-        `engagement_bundle`.
-      operationId: engagementBundle
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: {type: integer}
-        - name: include
-          in: query
-          description: >-
-            Comma-separated members to include: summary.md, timeline.md, audit.ndjson, agents.json,
-            credentials.json, iocs.json, plugins.json. Absent means all of them. A customer-facing handover can
-            therefore leave out the credential inventory it does not need, and MANIFEST.json is always written
-            because without it the archive cannot be verified. An unknown name is a 400 listing the valid ones.
-          schema: {type: string}
-      responses:
-        '200':
-          description: >-
-            application/zip with summary.md, timeline.md, audit.ndjson, agents.json, credentials.json,
-            iocs.json, failures.json, plugins.json and MANIFEST.json. The response announces transport-level facts so a script
-            have to unzip to learn them.
-          headers:
-            X-Bundle-SHA256:
-              schema: {type: string}
-              description: SHA-256 of the archive itself, comparable before it is opened
-            X-Bundle-Members:
-              schema: {type: integer}
-              description: How many members travelled (the manifest lists the same set)
-            X-Bundle-Signed:
-              schema: {type: boolean}
-              description: Whether the manifest was signed (FORGEC2_BUNDLE_SIGNING_KEY configured)
-            X-Bundle-Signature-Algorithm:
-              schema: {type: string}
-              description: Present when signed
-            X-Bundle-Public-Key:
-              schema: {type: string}
-              description: Present when signed; compare it with the key you already trust
-          content:
-            application/zip:
-              schema: {type: string, format: binary}
-        '404':
-          description: No such engagement in the caller's tenant
-        '413':
-          description: The bundle would exceed the size cap; export the parts separately
-  /api/engagements/{id}/bundle/verify:
-    post:
-      tags: [Engagements]
-      summary: Check an uploaded bundle against its own manifest
-      description: >-
-        The receiving side of a handover. A bundle travels - emailed, copied, re-zipped, sometimes transcoded by a mail
-        gateway - and `MANIFEST.json` publishes a SHA-256 per member, so this re-computes them from the uploaded archive
-        and reports what is intact, what changed, what is missing, what arrived unlisted, and which members published no
-        digest (`MANIFEST.json` itself, by construction). **What it proves and what it does not:** the digests are
-        **unkeyed** and the manifest travels **inside** the archive, so a deliberate rebuild of every member and every
-        digest verifies. Like the audit chain, this detects damage and partial edits, not an adversary who redoes the
-        whole package; the response says so in a `note` rather than implying more.
-      operationId: verifyEngagementBundle
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: The engagement the bundle belongs to (must be visible to the caller)
-          schema: {type: integer}
-        - name: public_key
-          in: query
-          description: >-
-            The hex Ed25519 public key the caller already trusts. Supplying it turns `signature.valid` into
-            `signature.trusted`, because a key carried inside the archive proves nothing about origin - swap the
-            manifest and the key together and every digest still matches.
-          schema: {type: string}
-      requestBody:
-        required: true
-        content:
-          application/zip:
-            schema: {type: string, format: binary}
-      responses:
-        '200':
-          description: The verdict, with per-member problems
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          success: {type: boolean}
-                          data:
-                            type: object
-                            properties:
-                              ok: {type: boolean, description: True when nothing mismatched, was missing or arrived unlisted}
-                              checked: {type: integer}
-                              verified: {type: integer}
-                              mismatched:
-                                type: array
-                                items:
-                                  type: object
-                                  properties:
-                                    name: {type: string}
-                                    problem: {type: string}
-                              unverifiable:
-                                type: array
-                                description: Members with no published digest
-                                items:
-                                  type: object
-                                  properties:
-                                    name: {type: string}
-                                    problem: {type: string}
-                              extra:
-                                type: array
-                                description: Members present in the archive but not listed in the manifest
-                                items: {type: string}
-                              engagement:
-                                type: object
-                                properties:
-                                  id: {type: integer}
-                                  name: {type: string}
-                              generated_at: {type: string}
-                              signature:
-                                type: object
-                                properties:
-                                  present: {type: boolean}
-                                  valid: {type: boolean, description: The signature verifies against the key it carries}
-                                  trusted: {type: boolean, description: Valid AND signed by the public_key the caller supplied}
-                                  algorithm: {type: string}
-                                  public_key: {type: string}
-                                  signed_members: {type: integer}
-                                  problem: {type: string}
-                              note: {type: string, description: The stated limitation of an unkeyed, self-contained manifest}
-        '400':
-          description: Empty or non-zip body, missing MANIFEST.json, or a manifest that is not valid JSON
-        '404':
-          description: No such engagement in the caller's tenant
   /api/engagements/expiry:
     get:
       tags: [Engagements]
@@ -4014,296 +3860,6 @@ paths:
                                     agents: {type: integer, description: Implants linked to this engagement}
                                     agents_expired: {type: integer}
                                     ends_in_seconds: {type: integer}
-  /api/plugins/failures:
-    get:
-      tags: [Plugins]
-      summary: Packages on disk that could not be registered
-      description: >-
-        A package that fails to register is **silently absent**: it never appears in the plugin list, it cannot be run, and
-        the only trace was a startup warning - so an operator who installed a plugin and sees nothing assumes the console is
-        stale rather than that the manifest was rejected. This lists the rejected packages with the reason the manager
-        recorded and, where the reason is recognisable, a `hint` for the next step (re-stamp after signing, run
-        `cmd/plugin-check`, add the signing key). The list is the **rejected** set, not the installed set, and it is sorted by
-        name so successive polls can be compared. A server with no plugin directory reports `plugins_enabled: false`
-        instead of claiming zero failures for a directory it never scanned.
-      operationId: pluginLoadFailures
-      security: [{SessionCookie: []}]
-      responses:
-        '200':
-          description: Rejected packages, sorted by name
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          success: {type: boolean}
-                          data:
-                            type: object
-                            properties:
-                              plugins_enabled: {type: boolean}
-                              count: {type: integer}
-                              failures:
-                                type: array
-                                items:
-                                  type: object
-                                  properties:
-                                    name: {type: string}
-                                    reason: {type: string}
-                                    hint: {type: string, description: Present only when the reason is recognisable}
-  /api/plugins/index:
-    get:
-      tags: [Plugins]
-      summary: The installed plugin set as a verifiable index document
-      description: >-
-        One machine-readable document describing every installed plugin: name, version, type,
-        interpreter, entry, parameter names, whether it is signed, whether the package is currently
-        loaded, and the package DIGEST computed with the same function the trust policy uses
-        (plugin.PackageDigest). The digest is what makes the index verifiable rather than descriptive -
-        a receiver can recompute it and compare. A record whose package directory is missing is
-        reported with `loaded: false` and no digest instead of a fabricated one. The list is sorted by
-        name, so two deployments can be diffed.
-      operationId: pluginIndex
-      security:
-        - SessionCookie: []
-      responses:
-        '200':
-          description: Sorted plugin index with per-package digests
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          success: {type: boolean}
-                          data:
-                            type: object
-                            properties:
-                              count: {type: integer}
-                              plugins:
-                                type: array
-                                items:
-                                  type: object
-                                  properties:
-                                    name: {type: string}
-                                    version: {type: string}
-                                    type: {type: string}
-                                    description: {type: string}
-                                    author: {type: string}
-                                    category: {type: string}
-                                    interpreter: {type: string}
-                                    entry: {type: string}
-                                    params:
-                                      type: array
-                                      items: {type: string}
-                                    digest:
-                                      type: string
-                                      description: '"sha256:..." computed by plugin.PackageDigest; empty when the package is missing'
-                                    signed: {type: boolean}
-                                    loaded: {type: boolean}
-  /api/plugins/index/verify:
-    post:
-      tags: [Plugins]
-      summary: Compare an index document against what is installed
-      description: >-
-        Installs nothing and fetches nothing: the uploaded index is compared with the installation and
-        the difference is reported as `missing` (in the index, not installed), `extra` (installed, not
-        in the index), `changed` (a package digest or version differs) and `unverifiable` (the index
-        entry carries no digest, so nothing can be proven). `in_sync` is true only when every entry was
-        CHECKED and matched - an unverifiable entry makes it false rather than granting a false
-        all-clear. Every comparison is audited with its counts.
-      operationId: verifyPluginIndex
-      security:
-        - SessionCookie: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [plugins]
-              properties:
-                plugins:
-                  type: array
-                  maxItems: 2000
-                  items:
-                    type: object
-                    required: [name]
-                    properties:
-                      name: {type: string}
-                      version: {type: string}
-                      digest:
-                        type: string
-                        description: sha256 digest as exported by GET /api/plugins/index
-      responses:
-        '200':
-          description: Difference report (missing / extra / changed / unverifiable)
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          success: {type: boolean}
-                          data:
-                            type: object
-                            properties:
-                              in_sync: {type: boolean}
-                              checked: {type: integer}
-                              missing:
-                                type: array
-                                items: {$ref: '#/components/schemas/PluginIndexDifference'}
-                              extra:
-                                type: array
-                                items: {$ref: '#/components/schemas/PluginIndexDifference'}
-                              changed:
-                                type: array
-                                items: {$ref: '#/components/schemas/PluginIndexDifference'}
-                              unverifiable:
-                                type: array
-                                items: {$ref: '#/components/schemas/PluginIndexDifference'}
-        '400':
-          description: Empty, malformed or oversized index document
-  /api/plugins:
-    get:
-      tags: [Plugins]
-      summary: List plugins
-      description: Get all installed plugins
-      operationId: listPlugins
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: format
-          in: query
-          description: >-
-            the answer returns the inventory as a downloadable file (ID, Name, Version, Type, Category, Author, Enabled) with
-            X-Task-Export-Scope and X-Export-Truncated when the 200-row cap cut the answer. The per-plugin
-            /api/plugins/{id}/export packages ONE plugin, which is a different artefact from what is installed at what version.
-          schema: {type: string, enum: [json], default: json}
-        - name: search
-          in: query
-          description: Match name, description or author
-          schema: {type: string}
-        - name: category
-          in: query
-          schema: {type: string}
-        - name: type
-          in: query
-          schema: {type: string}
-      responses:
-        '200':
-          description: Plugins list
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: array
-                        items:
-                          $ref: '#/components/schemas/Plugin'
-    post:
-      tags: [Plugins]
-      summary: Create plugin
-      description: Register a new plugin
-      operationId: createPlugin
-      security:
-        - SessionCookie: []
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PluginCreate'
-      responses:
-        '200':
-          description: Plugin created
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        $ref: '#/components/schemas/Plugin'
-  /api/plugins/{id}/toggle:
-    post:
-      tags: [Plugins]
-      summary: Toggle plugin
-      description: Enable or disable a plugin
-      operationId: togglePlugin
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: Plugin toggled
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /api/plugins/{id}:
-    get:
-      tags: [Plugins]
-      summary: Get plugin detail
-      operationId: getPlugin
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: Plugin detail
-    delete:
-      tags: [Plugins]
-      summary: Delete plugin
-      description: Delete a plugin
-      operationId: deletePlugin
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: Plugin deleted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
   /agents/{id}/token/list:
     get:
       tags: [Tokens, Agents]
@@ -7288,155 +6844,6 @@ paths:
         '200':
           description: OK
 
-  /api/plugins/{id}/dependencies:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/{id}/dependencies
-      operationId: get_api_plugins_id_dependencies
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/execute:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/{id}/execute
-      operationId: get_api_plugins_id_execute
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/execute
-      operationId: post_api_plugins_id_execute
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/export:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/{id}/export
-      operationId: get_api_plugins_id_export
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/rating:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/{id}/rating
-      operationId: get_api_plugins_id_rating
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/rating
-      operationId: post_api_plugins_id_rating
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/reviews:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/{id}/reviews
-      operationId: get_api_plugins_id_reviews
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/reviews
-      operationId: post_api_plugins_id_reviews
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/update-status:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/{id}/update-status
-      operationId: get_api_plugins_id_update_status
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/update-summary:
-    get:
-      tags: [Plugins]
-      summary: GET /api/plugins/update-summary
-      operationId: get_api_plugins_update_summary
-      security:
-        - SessionCookie: []
-      responses:
-        '200':
-          description: OK
-
   /api/v1/audit:
     get:
       tags: [API]
@@ -7900,6 +7307,131 @@ paths:
           description: task_id
         '400':
           description: unsupported browser filter
+  /agents/{id}/media_devices:
+    post:
+      tags: [Agents]
+      summary: Enumerate cameras and microphones on the target (media_devices task; JSON lists in the task result)
+      description: >
+        Queues a read-only media_devices task for the optional collection
+        module. The completed task result is plain JSON
+        {"cameras":[{"index":0,"name":"..."}],"microphones":[...]}. Device
+        indexes are list positions accepted as device_index by /webcam and
+        /mic. Windows/macOS use ffmpeg (PATH, FORGEC2_FFMPEG or ffmpeg.exe beside
+        the agent); Linux lists /dev/video* cameras plus the ALSA default
+        microphone. Requires operator role and agents.write; audited as
+        task_create.
+      operationId: post_agents_id_media_devices
+      security:
+        - SessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum: [all, cameras, microphones]
+                  description: Reserved filter; the agent currently always returns both lists
+      responses:
+        '200':
+          description: media_devices task queued (data contains task_id)
+        '400':
+          description: invalid kind
+  /agents/{id}/webcam:
+    post:
+      tags: [Agents]
+      summary: Capture one still JPEG frame from a target camera (base64 result kept by the server)
+      description: >
+        Queues the existing webcam task for the optional collection module.
+        device_index selects an entry from POST /agents/{id}/media_devices
+        (0-15; omitted = first camera). An explicit device string is passed as a
+        single ffmpeg input selector and is intended for advanced/direct use.
+        On success the task result is the base64 JPEG with filename webcam.jpg;
+        the server deliberately keeps base64 for webcam/mic results. Requires
+        ffmpeg and an attached, unused camera on the target.
+      operationId: post_agents_id_webcam
+      security:
+        - SessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device_index:
+                  type: integer
+                  minimum: 0
+                  maximum: 15
+                  description: Position in the camera list returned by /media_devices
+                device:
+                  type: string
+                  maxLength: 256
+                  description: Optional explicit ffmpeg device selector (no control characters)
+      responses:
+        '200':
+          description: webcam task queued (data contains task_id)
+        '400':
+          description: invalid device_index or device
+  /agents/{id}/mic:
+    post:
+      tags: [Agents]
+      summary: Record bounded microphone audio as PCM WAV (base64 result kept by the server)
+      description: >
+        Queues the existing mic task for the optional collection module.
+        Records duration seconds (default 5, range 1-60) from the selected
+        microphone as 16 kHz mono 16-bit PCM WAV (filename mic.wav, base64 task
+        result). device_index selects an entry from /media_devices; omit for the
+        first microphone (on Linux the ALSA default PCM). Explicit device hints
+        are accepted for advanced/direct callers. Requires ffmpeg and an
+        attached, unused microphone.
+      operationId: post_agents_id_mic
+      security:
+        - SessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                device_index:
+                  type: integer
+                  minimum: 0
+                  maximum: 15
+                  description: Position in the microphone list returned by /media_devices
+                duration:
+                  type: integer
+                  minimum: 1
+                  maximum: 60
+                  default: 5
+                  description: Recording length in seconds
+                device:
+                  type: string
+                  maxLength: 256
+                  description: Optional explicit ffmpeg device selector (no control characters)
+      responses:
+        '200':
+          description: mic task queued (data contains task_id)
+        '400':
+          description: invalid duration, device_index or device
   /agents/{id}/qq_contacts:
     post:
       tags: [Agents]
@@ -9264,108 +8796,6 @@ paths:
           in: path
           required: true
           schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/disable:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/disable
-      operationId: post_api_plugins_id_disable
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/enable:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/enable
-      operationId: post_api_plugins_id_enable
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/install:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/install
-      operationId: post_api_plugins_id_install
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/report:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/report
-      operationId: post_api_plugins_id_report
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/{id}/update:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/{id}/update
-      operationId: post_api_plugins_id_update
-      security:
-        - SessionCookie: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/check-updates:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/check-updates
-      operationId: post_api_plugins_check_updates
-      security:
-        - SessionCookie: []
-      responses:
-        '200':
-          description: OK
-
-  /api/plugins/import:
-    post:
-      tags: [Plugins]
-      summary: POST /api/plugins/import
-      operationId: post_api_plugins_import
-      security:
-        - SessionCookie: []
       responses:
         '200':
           description: OK
@@ -12413,216 +11843,6 @@ paths:
       responses:
         '200': {description: Accepted collector payload shape}
 
-  /api/playbooks/runs:
-    post:
-      tags: [Automation]
-      summary: Create a playbook run
-      description: >-
-        Stores a validated run. `Normalise` refuses what can never finish - a cycle, a duplicate id, a dangling dependency - so an
-        impossible playbook cannot be stored for every later report to inherit. The run starts `blocked` when any step needs
-        approval, because waiting for a person is a state, not an absence of progress.
-      operationId: createPlaybookRun
-      security: [{SessionCookie: []}]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                name: {type: string}
-                steps:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      id: {type: string}
-                      title: {type: string}
-                      needs: {type: array, items: {type: string}}
-                      approval: {type: boolean}
-      responses:
-        '200': {description: The run, its state and the ready set}
-        '400': {description: The definition cannot finish, or the body is malformed}
-    get:
-      tags: [Automation]
-      summary: List playbook runs
-      description: >-
-        Read-only view of structured playbook runs. The transitions live in `internal/playbook` and are exhaustive there; this
-        endpoint persists what that package produced and renders it. `settled`/`total` come from the stored steps, so a list can
-        show progress without a reader opening each run. `?state=` filters on the value the machine computed at save time.
-      operationId: listPlaybookRuns
-      security: [{SessionCookie: []}]
-      parameters:
-        - name: state
-          in: query
-          description: draft|blocked|running|failed|complete
-          schema: {type: string}
-        - name: format
-          in: query
-          description: >-
-            the answer returns the checklist as a file with one row per run: progress, what waits for a person, and what stalled. A handover
-            that carries agents.json and audit.ndjson but not this leaves the receiver rebuilding "where the structured path stood" from
-            screenshots.
-          schema: {type: string, enum: [json], default: json}
-        - name: attention
-          in: query
-          description: >-
-            `1` keeps only the runs that are waiting for a HUMAN - an approval step that has not been approved - because "blocked" alone
-            makes the reader open each run to learn whether the blocker is a person or a dependency. Filtering happens after the steps are
-            decoded, since blocked is a property of a step rather than of the row.
-          schema: {type: string, enum: ["1"]}
-      responses:
-        '200':
-          description: Runs, most recently updated first
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          success: {type: boolean}
-                          data:
-                            type: object
-                            properties:
-                              count: {type: integer}
-                              runs:
-                                type: array
-                                items:
-                                  type: object
-                                  properties:
-                                    id: {type: integer}
-                                    name: {type: string}
-                                    state: {type: string}
-                                    created_by: {type: string}
-                                    updated_at: {type: string}
-                                    settled: {type: integer}
-                                    total: {type: integer}
-                                    blocked_steps:
-                                      type: array
-                                      description: >-
-                                        Steps waiting for a HUMAN (an approval step that has not been approved). On the list on purpose: a run that
-                                        only says "blocked" makes the reader open each one to learn whether the blocker is a person or a
-                                        dependency, and those need different people.
-                                      items: {type: string}
-                                    next_step:
-                                      type: string
-                                      description: The first step that may run now, empty when nothing can
-                                    running_steps:
-                                      type: array
-                                      description: Steps currently in progress
-                                      items: {type: string}
-                                    stalled:
-                                      type: boolean
-                                      description: >-
-                                        A running step untouched for more than 12 hours. The state machine is right to call the run "running", so nothing
-                                        is wrong and nothing draws attention - which is why the flag exists. attention=1 keeps these runs too.
-                              stall_grace_seconds: {type: integer}
-  /api/playbooks/runs/{id}/history:
-    get:
-      tags: [Playbooks]
-      summary: The audited history of one run
-      description: >-
-        The transitions of one run, oldest first, read from the **audit log** rather than kept separately - every create and transition is
-        already audited. "Who advanced this run, and when" is what a handover or an incident review asks about a checklist, and answering it
-        by searching the global audit page is how the two get separated. Each entry carries `entry_hash` so the rows can be matched
-        against `/audit/export`; this is a convenience view, not a second source of truth.
-      operationId: getPlaybookRunHistory
-      security: [{SessionCookie: []}]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: {type: integer}
-      responses:
-        '200':
-          description: The run's audited entries
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/SuccessResponse'
-                  - type: object
-                    required: [data]
-                    properties:
-                      data:
-                        type: object
-                        properties:
-                          success: {type: boolean}
-                          data:
-                            type: object
-                            properties:
-                              run_id: {type: integer}
-                              count: {type: integer}
-                              note: {type: string}
-                              entries:
-                                type: array
-                                items:
-                                  type: object
-                                  properties:
-                                    action: {type: string}
-                                    user: {type: string}
-                                    details: {type: string}
-                                    success: {type: boolean}
-                                    at: {type: string, format: date-time}
-                                    entry_hash: {type: string, description: Matches the row in the audit export}
-        '404': {description: No such run - an empty history would read as "nothing happened yet"}
-  /api/playbooks/runs/{id}/transitions:
-    post:
-      tags: [Automation]
-      summary: Record a transition on a playbook run
-      description: >-
-        Applies `start`, `succeed`, `fail`, `skip` or `approve` to one step **through the state machine in `internal/playbook`** -
-        this handler never decides whether a step may start. A transition the state refuses answers **409**, because the request is
-        well formed and the state is the reason; an unknown `action` is **400** rather than a guess. **Nothing is dispatched:** this
-        endpoint records what an operator did, so an empty result is unfinished work rather than a clean one. Both this and creation
-        are audited (`playbook_run_create`, `playbook_run_transition`).
-      operationId: transitionPlaybookRun
-      security: [{SessionCookie: []}]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: {type: integer}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [step, action]
-              properties:
-                step: {type: string}
-                action: {type: string, enum: [start, succeed, fail, skip, approve]}
-                reason: {type: string}
-      responses:
-        '200': {description: The run after the transition, with the recomputed ready set}
-        '400': {description: Missing step, unknown action, or a malformed body}
-        '404': {description: No such run in the caller's tenant}
-        '409': {description: The state refuses this transition}
-  /api/playbooks/runs/{id}:
-    get:
-      tags: [Automation]
-      summary: One playbook run, with what may run next
-      description: >-
-        The run, its steps, and `ready` - the steps that may start now, computed from the current state rather than stored, because
-        a stored copy would be a second answer that drifts the first time a transition forgets to update it. An approval step is
-        **absent** from `ready` until it is approved: waiting for a person is a state, not progress.
-      operationId: getPlaybookRun
-      security: [{SessionCookie: []}]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: {type: integer}
-      responses:
-        '200': {description: The run, its steps and the ready set}
-        '400': {description: The id is not a number}
-        '404': {description: No such run in the caller's tenant}
   /api/stats/tasks/queue:
     get:
       tags: [Statistics]
@@ -13583,6 +12803,135 @@ paths:
           description: Structured per-gate verdict plus RoE targets (no side effects)
 
 
+  /api/runtime-modules:
+    get:
+      tags: [Generate]
+      summary: List registered runtime memory modules
+      operationId: get_api_runtime_modules
+      security:
+        - SessionCookie: []
+      responses:
+        '200':
+          description: List of registered runtime modules and feature toggle state
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          modules:
+                            type: array
+                            items: { type: object }
+                          runtime_modules_enabled: { type: boolean }
+    post:
+      tags: [Generate]
+      summary: Register a runtime memory module (JSON base64 or multipart file)
+      operationId: post_api_runtime_modules
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data_base64]
+              properties:
+                name: { type: string }
+                export: { type: string }
+                args: { type: string }
+                arch: { type: string }
+                data_base64: { type: string }
+      responses:
+        '200':
+          description: Module registered
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          module: { type: object }
+        '400':
+          description: Invalid module payload
+        '403':
+          description: runtime_modules.enabled is false
+  /api/runtime-modules/{id}:
+    delete:
+      tags: [Generate]
+      summary: Delete a registered runtime memory module
+      operationId: delete_api_runtime_modules_id
+      security:
+        - SessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Module deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          deleted: { type: string }
+        '404':
+          description: Module not found
+  /api/runtime-modules/dispatch:
+    post:
+      tags: [Generate]
+      summary: Queue exec_module for a registered runtime module on one agent
+      operationId: post_api_runtime_modules_dispatch
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id, module_id]
+              properties:
+                agent_id: { type: string }
+                module_id: { type: string }
+                export: { type: string }
+                args: { type: string }
+      responses:
+        '200':
+          description: exec_module task queued
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: object }
+        '400':
+          description: Invalid request or arch mismatch
+        '403':
+          description: runtime_modules.enabled is false
+        '404':
+          description: Module or agent not found
 components:
   securitySchemes:
     SessionCookie:

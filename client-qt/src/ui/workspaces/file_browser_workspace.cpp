@@ -47,7 +47,9 @@ QByteArray encodeFormUrlParams(const QList<QPair<QString, QString>>& fields) {
     for (const auto& pair : fields) {
         q.addQueryItem(pair.first, pair.second);
     }
-    return q.toString(QUrl::FullyEncoded).toUtf8();
+    QByteArray encoded = q.toString(QUrl::FullyEncoded).toUtf8();
+    encoded.replace("+", "%2B");
+    return encoded;
 }
 
 QJsonObject unwrapEnvelopeObject(const QByteArray& body) {
@@ -525,7 +527,7 @@ void FileBrowserWorkspace::navigateTo(const QString& path) {
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/files/ls").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/files/ls").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("path"), clean}}),
         QStringLiteral("application/x-www-form-urlencoded"),
         [guard, clean](const QByteArray& body, int status, const QString& err) {
@@ -550,7 +552,7 @@ void FileBrowserWorkspace::refreshDrives() {
     }
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postJson(
-        QStringLiteral("/agents/%1/drives").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/drives").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         QJsonObject{},
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard) {
@@ -771,7 +773,7 @@ void FileBrowserWorkspace::readRemoteFile(const core::FileEntry& entry) {
     clearErrorBanner();
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/files/read").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/files/read").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("path"), target}}),
         QStringLiteral("application/x-www-form-urlencoded"),
         [guard, target](const QByteArray& body, int status, const QString& err) {
@@ -860,7 +862,7 @@ void FileBrowserWorkspace::promptAndMkdir() {
     clearErrorBanner();
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/files/mkdir").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/files/mkdir").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("path"), target}}),
         QStringLiteral("application/x-www-form-urlencoded"),
         [guard](const QByteArray& body, int status, const QString& err) {
@@ -902,7 +904,7 @@ void FileBrowserWorkspace::promptAndRenameEntry(const core::FileEntry& entry) {
     clearErrorBanner();
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/files/rename").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/files/rename").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({
             {QStringLiteral("path"), src},
             {QStringLiteral("dest"), dst},
@@ -942,7 +944,7 @@ void FileBrowserWorkspace::confirmAndDeleteEntry(const core::FileEntry& entry) {
     clearErrorBanner();
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/files/delete").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/files/delete").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("path"), target}}),
         QStringLiteral("application/x-www-form-urlencoded"),
         [guard](const QByteArray& body, int status, const QString& err) {
@@ -1027,7 +1029,7 @@ void FileBrowserWorkspace::uploadFileToPath(const QString& localPath, const QStr
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postJson(
-        QStringLiteral("/agents/%1/transfers").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/transfers").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         createPayload,
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard || !guard->m_transfer.active ||
@@ -1091,7 +1093,7 @@ void FileBrowserWorkspace::sendNextUploadChunk() {
     const qint64 expectedOffset = nextOffset;
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->putJson(
-        QStringLiteral("/agents/%1/transfers/%2/chunk").arg(m_beacon.id).arg(m_transfer.transferId),
+        QStringLiteral("/agents/%1/transfers/%2/chunk").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId),
         chunkPayload,
         [guard, expectedOffset](const QByteArray& body, int status, const QString& err) {
             if (!guard || !guard->m_transfer.active ||
@@ -1183,7 +1185,7 @@ void FileBrowserWorkspace::downloadFileToPath(const QString& remotePath,
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postJson(
-        QStringLiteral("/agents/%1/transfers").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/transfers").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         createPayload,
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard || !guard->m_transfer.active ||
@@ -1216,7 +1218,7 @@ void FileBrowserWorkspace::requestNextPullChunk() {
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postJson(
-        QStringLiteral("/agents/%1/transfers/%2/resume").arg(m_beacon.id).arg(m_transfer.transferId),
+        QStringLiteral("/agents/%1/transfers/%2/resume").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId),
         QJsonObject{},
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard || !guard->m_transfer.active ||
@@ -1263,7 +1265,7 @@ void FileBrowserWorkspace::fetchCompletedPullFile() {
     }
 
     const QString filePath =
-        QStringLiteral("/agents/%1/transfers/%2/file").arg(m_beacon.id).arg(m_transfer.transferId);
+        QStringLiteral("/agents/%1/transfers/%2/file").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId);
 
     if (QNetworkReply* reply = m_api->getStream(filePath)) {
         auto outFile = std::make_unique<QFile>(m_transfer.localPath);
@@ -1399,7 +1401,7 @@ void FileBrowserWorkspace::pollActiveTransferStatus() {
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->get(
-        QStringLiteral("/agents/%1/transfers/%2").arg(m_beacon.id).arg(m_transfer.transferId),
+        QStringLiteral("/agents/%1/transfers/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId),
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard || !guard->m_transfer.active) {
                 return;
@@ -1497,7 +1499,7 @@ void FileBrowserWorkspace::cancelActiveTransfer() {
     if (tid > 0 && m_api && !m_beacon.id.isEmpty()) {
         QPointer<FileBrowserWorkspace> guard(this);
         m_api->deleteReq(
-            QStringLiteral("/agents/%1/transfers/%2").arg(m_beacon.id).arg(tid),
+            QStringLiteral("/agents/%1/transfers/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(tid),
             [guard](const QByteArray&, int, const QString&) {
                 if (!guard) {
                     return;

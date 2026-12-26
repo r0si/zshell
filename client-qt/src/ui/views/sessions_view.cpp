@@ -774,7 +774,10 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
                                             clearErrorBanner();
                                             showActionNotice(msg);
                                         },
-                                        [this](const QString& msg) { showErrorBanner(msg); })) {
+                                        [this](const QString& msg) { showErrorBanner(msg); },
+                                        [this, primary](const QString& kind) {
+                                            emit openWorkspaceRequested(kind, primary);
+                                        })) {
         return;
     } else if (chosen == sleepAct) {
         showSleepDialog(targets);

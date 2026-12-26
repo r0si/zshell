@@ -21,7 +21,7 @@ Zshell is a self-hosted C2 framework. The server is a single Go binary with an e
 
 ## What it does
 
-The server and agent share one task registry in `pkg/protocol`: <!--fact:tasks-->284<!--/fact--> specs covering shell, BOF, execute-assembly, token and credential operations, WMI/WinRM/PsExec/PTH/SOCKS5, persistence, evasion, collection and recon. `GET /api/tasks/specs` returns the list.
+The server and agent share one task registry in `pkg/protocol`: <!--fact:tasks-->285<!--/fact--> specs covering shell, BOF, execute-assembly, token and credential operations, WMI/WinRM/PsExec/PTH/SOCKS5, persistence, evasion, collection and recon. `GET /api/tasks/specs` returns the list.
 
 Beacons can talk HTTP(S), WSS, gRPC, mTLS, H2C, TCP, UDP, QUIC, DNS, ICMP, SSH and MQTT (embedded or external broker), with SMB/TCP P2P and external C2 for relays. The payload factory builds EXE, DLL, PowerShell and ELF artifacts on the server, including stagers, shellcode, Donut and one-liners.
 

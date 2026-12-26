@@ -84,6 +84,8 @@ add_library(zshell_qt_core STATIC
     src/ui/workspaces/beacon_manage_workspace.h
     src/ui/workspaces/file_browser_workspace.cpp
     src/ui/workspaces/file_browser_workspace.h
+    src/ui/workspaces/media_capture_workspace.cpp
+    src/ui/workspaces/media_capture_workspace.h
     src/ui/workspaces/process_tree_workspace.cpp
     src/ui/workspaces/process_tree_workspace.h
     src/ui/workspaces/remote_desktop_workspace.cpp
@@ -295,3 +297,15 @@ target_link_libraries(test_ai_console PRIVATE
 
 add_test(NAME test_ai_console COMMAND test_ai_console)
 zshell_configure_test(test_ai_console)
+
+add_executable(test_media_capture
+    src/tests/test_media_capture.cpp
+)
+
+target_link_libraries(test_media_capture PRIVATE
+    zshell_qt_core
+    Qt6::Test
+)
+
+add_test(NAME test_media_capture COMMAND test_media_capture)
+zshell_configure_test(test_media_capture)

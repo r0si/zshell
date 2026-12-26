@@ -72,7 +72,7 @@ func TestDiagnosticsDocPathsExist(t *testing.T) {
 		t.Fatal("the diagnostics page has no triage table")
 	}
 	for _, needle := range []string{"Is anything broken right now?", "Why do tasks fail?",
-		"Is this one problem or many?", "Which plugin is not loading?"} {
+		"Is this one problem or many?", "Which build failed, and why?"} {
 		if !strings.Contains(triage, needle) {
 			t.Fatalf("the triage table no longer answers %q", needle)
 		}

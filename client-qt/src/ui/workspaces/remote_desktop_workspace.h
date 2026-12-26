@@ -158,6 +158,7 @@ private:
     bool m_liveActive = false;
     bool m_pendingLiveStart = false;
     bool m_pollInFlight = false;
+    bool m_chatPollInFlight = false;
     QString m_controlHolder;
     QString m_lastCaptureId;
     QSize m_lastRemoteSize;

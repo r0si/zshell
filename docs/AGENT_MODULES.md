@@ -40,7 +40,7 @@ config, timing, transports, session control — `task_registry.go` plus
 | `transports_advanced` | (transport) | gRPC, QUIC and WSS beacon transports — see below |
 | `screen` | 13 | screenshots, streamed screen, on-screen triggers, remote input, window control, screen recording, hidden desktop |
 | `webrtc` | 2 | live WebRTC H.264 screen streaming (`screen_webrtc_start/stop`) with ffmpeg; adds Pion to the agent |
-| `collection` | 11 | clipboard, keylogger, webcam/mic capture, browser/WeChat history |
+| `collection` | 20 | clipboard, keylogger, webcam/mic capture, device enumeration, browser/WeChat history |
 | `creds` | 11 | LSASS/katz-style dumps, DPAPI, LSA bypass, cert store, password spray, VPN/WiFi secrets |
 | `ad` | 32 | ADCS ESC1-8, LDAP recon, DCSync, Kerberos tickets and delegation abuse, SharpHound |
 | `lateral` | 20 | WMI/WinRM/PsExec/DCOM/SCF execution, SSH/SCP, SMB scan, coercion, NTLM relay |

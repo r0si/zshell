@@ -90,7 +90,7 @@ When adding a gate, wire it into `scripts/check-backend-gates.mjs`. Never weaken
   - Validate & dry-run: `go run ./cmd/plugin-check <dir> -run` (exit code 1 on errors; warnings pass).
   - Sign: `PLUGIN_SIGNING_KEY=<seed> go run ./cmd/sign-plugin <dir>` (`-gen` to generate key). Only `wasm` is sandboxed.
 - **AI plugin tools** (`create_plugin`, `run_plugin`, `update_plugin`, `delete_plugin`): stdout ABI is one JSON object (`{"success":true,"output":"..."}` or `{"success":false,"error":"..."}`). Creating/updating never executes; AI may only modify/delete `author == "zshell-ai"` plugins; failed creation cleans up only what it created.
-- **Handover bundles** (`GET /api/engagements/{id}/bundle`): zips summary, timeline, audit, agents, metadata-only credentials, IOCs, plugins, and `MANIFEST.json` (SHA-256 per member; always included). Optional Ed25519 signing via `FORGEC2_BUNDLE_SIGNING_KEY`; `signature.valid` is distinct from `trusted` (requires `?public_key=` on `/bundle/verify`).
+- **Handover bundles** (bundle HTTP routes retired): zips summary, timeline, audit, agents, metadata-only credentials, IOCs, plugins, and `MANIFEST.json` (SHA-256 per member; always included). Optional Ed25519 signing via `FORGEC2_BUNDLE_SIGNING_KEY`; `signature.valid` is distinct from `trusted`.
 - **Utilities**:
   - Reset password: `go run ./cmd/reset-password -db data/db/zshell.db -user <user> -pass <newpass>`
   - Mint registration secret: `go run ./cmd/mint-reg-secret -config config.yaml` (`-tenant <n>` optional)

@@ -401,7 +401,10 @@ void SettingsView::refreshConnectionSummary() {
         }
     }
     m_savedProfilesLabel->setText(tr("%1 个远程连接配置").arg(profileCount));
-    m_localDataDirEdit->setText(net::ServerLauncher::defaultDataDir());
+    const QString savedLocalDataDir =
+        settings.value(QStringLiteral("LocalServer/dataDir")).toString().trimmed();
+    m_localDataDirEdit->setText(
+        savedLocalDataDir.isEmpty() ? net::ServerLauncher::defaultDataDir() : savedLocalDataDir);
 }
 
 void SettingsView::refreshSettings() {

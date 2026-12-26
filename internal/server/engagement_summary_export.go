@@ -131,8 +131,7 @@ func bundleLimitsSection() string {
 	// owners, and are simply NOT scoped to an engagement - so they cannot be selected into this archive without an invented link.
 	// Saying so is the difference between "the checklist was empty" and "the checklist is somewhere else".
 	body.WriteString("- **Structured playbook runs.** These are tenant-scoped, not engagement-scoped, so they cannot be selected into a " +
-		"package without an engagement link that does not exist. They are not empty and not lost: read them with " +
-		"`GET /api/playbooks/runs` (and `?attention=1` for the ones waiting on a person) or export them with `?format=csv`.\n")
+		"package without an engagement link that does not exist.\n")
 	return body.String()
 }
 

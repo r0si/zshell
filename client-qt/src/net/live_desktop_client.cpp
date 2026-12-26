@@ -277,7 +277,12 @@ void LiveDesktopClient::stop() {
     if (m_socketOpen) {
         sendRaw(QJsonObject{{QStringLiteral("type"), QStringLiteral("stop")}});
     }
-    closeSocket();
+    if (m_socket && m_socket->state() == QAbstractSocket::ConnectedState) {
+        m_socket->flush();
+        m_socket->close();
+    } else {
+        closeSocket();
+    }
     resetLocal();
     setStatus(QStringLiteral("idle"));
     if (m_api && !sid.isEmpty() && !m_beaconId.isEmpty()) {
@@ -443,6 +448,24 @@ void LiveDesktopClient::notifySocketClosed() {
 }
 
 void LiveDesktopClient::onSocketConnected() {
+    if (m_apiClient && buildOperatorSignalUrl(m_api->baseUrl(), m_sessionId).scheme() == QLatin1String("wss")) {
+        const QString host = m_api->baseUrl().host().trimmed().toLower();
+        const QString expectedFp = m_apiClient->lookupExpectedFingerprint(host);
+        if (!expectedFp.isEmpty()) {
+            const QString actualFp = formatCertSha256(peerCertFromSocket(m_socket));
+            if (verifyTlsFingerprint(host, actualFp, m_apiClient->trustedFingerprints()) ==
+                TlsTrustDecision::FingerprintMismatch) {
+                m_error = QStringLiteral("实时桌面 TLS 指纹不匹配");
+                setStatus(QStringLiteral("error"));
+                resetLocal();
+                m_socketOpen = false;
+                m_socket->abort();
+                m_apiClient->reportTlsMismatch(host, expectedFp, actualFp);
+                emit sessionFailed(m_error);
+                return;
+            }
+        }
+    }
     notifySocketOpened();
 }
 
@@ -461,6 +484,7 @@ void LiveDesktopClient::onSocketError() {
     if (m_status == QLatin1String("waiting")) {
         setStatus(QStringLiteral("error"));
         emit sessionFailed(m_error);
+        stop();
     }
 }
 

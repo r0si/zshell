@@ -91,7 +91,8 @@ void ListenerDialog::setupUi() {
         else if (proto == QLatin1String("quic")) m_portSpin->setValue(4433);
         else if (proto == QLatin1String("ssh")) m_portSpin->setValue(2222);
         else if (proto == QLatin1String("mqtt")) m_portSpin->setValue(1883);
-        else if (proto == QLatin1String("udp") || proto == QLatin1String("icmp")) m_portSpin->setValue(0);
+        else if (proto == QLatin1String("udp")) m_portSpin->setValue(5353);
+        else if (proto == QLatin1String("icmp")) m_portSpin->setValue(0);
     });
 }
 
@@ -144,7 +145,23 @@ QJsonObject ListenerDialog::requestPayload() const {
 }
 
 void ListenerDialog::accept() {
+    const QString proto = protocol();
     QString err;
+    if (proto == QLatin1String("icmp")) {
+        if (listenerName().isEmpty()) {
+            m_errorLabel->setText(tr("监听器名称不能为空"));
+            m_errorLabel->show();
+            return;
+        }
+        if (host().isEmpty()) {
+            m_errorLabel->setText(tr("绑定地址不能为空"));
+            m_errorLabel->show();
+            return;
+        }
+        m_errorLabel->hide();
+        QDialog::accept();
+        return;
+    }
     if (!validateListenerInput(listenerName(), host(), port(), &err)) {
         m_errorLabel->setText(err);
         m_errorLabel->show();

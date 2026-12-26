@@ -1024,7 +1024,7 @@ void PayloadDialog::generatePayload() {
 
     QPointer<PayloadDialog> self(this);
     m_api->postRaw(endpoint,
-                   form.toString(QUrl::FullyEncoded).toUtf8(),
+                   form.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
                    QStringLiteral("application/x-www-form-urlencoded"),
                    [self](const QByteArray& body, int status, const QString& err) {
                        if (!self) return;
@@ -1135,7 +1135,7 @@ void PayloadDialog::generateOneLiner() {
 
     QPointer<PayloadDialog> self(this);
     m_api->postRaw(QStringLiteral("/generate/one-liner"),
-                   form.toString(QUrl::FullyEncoded).toUtf8(),
+                   form.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
                    QStringLiteral("application/x-www-form-urlencoded"),
                    [self](const QByteArray& body, int status, const QString& err) {
                        if (!self) return;
@@ -1587,7 +1587,7 @@ void PayloadDialog::refreshLandingQR() {
     QUrlQuery q;
     q.addQueryItem(QStringLiteral("url"), landing);
     q.addQueryItem(QStringLiteral("format"), QStringLiteral("svg"));
-    const QString path = QStringLiteral("/api/payloads/qr?") + q.toString(QUrl::FullyEncoded);
+    const QString path = QStringLiteral("/api/payloads/qr?") + q.toString(QUrl::FullyEncoded).replace(QLatin1Char('+'), QStringLiteral("%2B"));
     QPointer<PayloadDialog> self(this);
     m_api->get(path, [self](const QByteArray& body, int status, const QString& err) {
         if (!self) return;

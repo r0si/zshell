@@ -21,7 +21,7 @@ Zshell 是一个自托管的 C2 框架。服务端是单个 Go 程序，数据�
 
 ## 能做什么
 
-服务端和植入体共用 `pkg/protocol` 里的一份任务注册表，目前有 <!--fact:tasks-->284<!--/fact--> 个任务规格，覆盖 shell、BOF、execute-assembly、令牌与凭据操作、WMI/WinRM/PsExec/PTH/SOCKS5、持久化、规避、采集和侦察。`GET /api/tasks/specs` 返回这份列表。
+服务端和植入体共用 `pkg/protocol` 里的一份任务注册表，目前有 <!--fact:tasks-->285<!--/fact--> 个任务规格，覆盖 shell、BOF、execute-assembly、令牌与凭据操作、WMI/WinRM/PsExec/PTH/SOCKS5、持久化、规避、采集和侦察。`GET /api/tasks/specs` 返回这份列表。
 
 Beacon 支持 HTTP(S)、WSS、gRPC、mTLS、H2C、TCP、UDP、QUIC、DNS、ICMP、SSH 和 MQTT（内嵌或外部 broker），另有 SMB/TCP P2P 和外部 C2 做中转。载荷工厂在服务端生成 EXE、DLL、PowerShell 和 ELF，包括 stager、shellcode、Donut 和单行命令。
 

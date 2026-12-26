@@ -653,7 +653,7 @@ void InfraPayloadsView::quickBuild() {
 
     QPointer<InfraPayloadsView> self(this);
     m_api->postRaw(endpoint,
-                   form.toString(QUrl::FullyEncoded).toUtf8(),
+                   form.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
                    QStringLiteral("application/x-www-form-urlencoded"),
                    [self, fmt](const QByteArray& body, int status, const QString& err) {
                        if (!self) return;

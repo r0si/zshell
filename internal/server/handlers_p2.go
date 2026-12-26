@@ -42,6 +42,8 @@ var p2FormKeys = []string{
 	"image", "shellcode_b64", "module_id", "export", "args", "data_base64",
 	// P5 stress_test form fields.
 	"mode", "host", "port", "duration", "workers", "rate", "test_id",
+	// Camera / microphone capture selectors (POST /agents/:id/webcam|mic).
+	"device_index",
 }
 
 // p2Body reads the request body once and returns a flat map. JSON bodies keep

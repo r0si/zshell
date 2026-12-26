@@ -12,7 +12,6 @@ The fastest path through this page, for the question you actually have:
 | "Is anything broken right now?" | `GET /ready` | a warning names its feature; a 503 names `database` or `listeners` |
 | "Why do tasks fail?" | `GET /api/stats/tasks/failures` | the reason table below turns a code into a cause |
 | "Is this one problem or many?" | `GET /api/stats/failures/signatures` | one row per shape; the answer carries the rerun request |
-| "Which plugin is not loading?" | `GET /api/plugins/failures` | the hint table below names the next command |
 | "Which build failed, and why?" | `GET /api/stats/builds/failures` | an environment problem or a code problem, grouped by cause |
 
 ## Preview: what would happen
@@ -29,7 +28,6 @@ It **executes nothing**. The call is audited, and costs no side effect beyond th
 |---|---|
 | `GET /api/stats/tasks/failures` | Why do tasks fail, grouped by reason, type, agent or engagement? |
 | `GET /api/stats/failures/signatures` | What **shape** of failure dominates — four 401s or one expired token? |
-| `GET /api/plugins/failures` | Which packages are on disk but were rejected at load, and why? |
 | `GET /api/exports/capabilities` | What does the download and diagnostics surface accept? |
 | `GET /ready` | Is the process healthy — and are delivery, actions, retries, plugins? |
 
@@ -57,11 +55,9 @@ than the console**, which no amount of retrying fixes.
 
 ### What a plugin rejection tells you to do
 
-`GET /api/plugins/failures` lists packages that are on disk but were **rejected at load**, with the loader's reason and a hint.
-The hint is matched on the same words the validator uses, so it points at the actual cause rather than at "the plugin is
-broken":
+Plugin HTTP routes are retired from the teamserver router. Validate packages locally before shipping them:
 
-| The reason mentions | The hint says |
+| The reason mentions | Next step |
 |---|---|
 | `signature`, `digest` | the package was modified after signing — re-stamp it with `cmd/sign-plugin` and check `plugins.trusted_keys` |
 | `manifest`, `yaml` | the manifest is invalid — run `go run ./cmd/plugin-check <dir>` and fix the error-level findings |

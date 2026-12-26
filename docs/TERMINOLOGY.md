@@ -38,7 +38,7 @@ the worst of them: it names **four** different objects in this system.
 | **signature** (bundle) | `MANIFEST.json`, `X-Bundle-Signed`, `verify-bundle` | an **Ed25519 signature** over the canonical payload |
 | **signature** (plugin) | `manifest.yaml` `signature:`, `cmd/sign-plugin` | an **Ed25519 signature** over the package digest |
 | **signature** (failure) | `/api/stats/failures/signatures` | a **normalised error shape** — no cryptography at all |
-| **reason** | `/api/stats/tasks/failures` vs `/api/plugins/failures` | a **failure classification code** versus the **loader's rejection text** |
+| **reason** | `/api/stats/tasks/failures` vs `cmd/plugin-check` | a **failure classification code** versus a **loader rejection text** |
 | **scope** | `?engagement=`, `X-Task-Export-Scope` | which rows a **report** covers; it is not authorisation |
 | **state** | `automation/health` `action_state` vs a task's `status` | whether a rule's **actions are landing** versus where a **task** is in its lifecycle |
 | **health** | `/ready` | **this process** serving traffic and its delivery/action counters, versus **a feature** doing its job |

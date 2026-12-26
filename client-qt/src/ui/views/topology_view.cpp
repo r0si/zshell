@@ -915,7 +915,10 @@ void TopologyView::showBeaconContextMenu(const core::Beacon& beacon, const QPoin
 
     if (m_api && runInteractionMenuAction(chosen, m_interactionActions, this, m_api, beacon,
                                           [this](const QString& msg) { emit interactionNotice(msg); },
-                                          [this](const QString& msg) { emit interactionError(msg); })) {
+                                          [this](const QString& msg) { emit interactionError(msg); },
+                                          [this, beacon](const QString& kind) {
+                                              emit openWorkspaceRequested(kind, beacon);
+                                          })) {
         return;
     }
 

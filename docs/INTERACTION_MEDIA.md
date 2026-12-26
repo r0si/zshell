@@ -55,7 +55,7 @@ All four live on the `agentCmd` group (`/agents/:id`, `agents:write`) and also
 call `requireOperator()` in the handler. JSON and form bodies are both
 accepted; the form whitelist is `op, session_id, text, lock, display, fps,
 max_seconds, program, args, desktop_id, executable, headless, proxy, method,
-params, format` (`params` as a JSON string in a form body).
+params, format, device_index` (`params` as a JSON string in a form body).
 
 | endpoint | body | tasks dispatched |
 |---|---|---|
@@ -64,6 +64,9 @@ params, format` (`params` as a JSON string in a form body).
 | `POST /agents/:id/hidden_desktop` | `{"op":"start","program":"explorer.exe","args":"…"}` / `{"op":"stop","desktop_id":"hd-N"}` | `hidden_desktop_start` / `_stop` |
 | `POST /agents/:id/browser_automation` | `{"op":"start","executable":"…","headless":bool,"proxy":"host:port"}` / `{"op":"cmd","session_id":"br-…","method":"Page.navigate","params":{…}}` / `{"op":"stop","session_id":"br-…"}` | `browser_automation_start` / `_cmd` / `_stop` |
 | `POST /agents/:id/browser_history` | `{"browser":"all"}` or `chrome` / `chromium` / `edge` / `brave` / `firefox` / `safari`; `command` accepted as legacy alias; unknown filter → 400 before a task is queued | `browser_history` |
+| `POST /agents/:id/media_devices` | `{"kind":"all"}` (also `cameras` / `microphones`; currently both lists are always returned) | `media_devices` (JSON result) |
+| `POST /agents/:id/webcam` | `{"device_index":0-15}` or explicit `{"device":"…"}`; omitted selector = first enumerated camera | `webcam` (base64 JPEG) |
+| `POST /agents/:id/mic` | `{"device_index":0-15,"duration":1-60}` (default 5 s) or explicit `{"device":"…"}` | `mic` (base64 16 kHz mono PCM WAV) |
 
 Validation runs before `issueAgentTask`, so malformed requests return `400`
 and queue nothing. Session ids must be `chat-…` (≤40 chars) or `br-…` (≤40
@@ -71,6 +74,20 @@ chars) with alphanumeric/hyphen/underscore bodies — pipes, spaces and path
 separators are refused. `remote_chat_send` text is checked for valid UTF-8,
 no NUL and ≤1024 bytes; pipes are allowed inside the text because the agent
 splits on the first one only.
+
+### 摄像头与麦克风采集（本轮新增）
+
+- **可用性修复**：此前 `webcam`/`mic` 在 Windows 上硬编码 `dshow video=Integrated Camera` / `audio=Microphone`，在多数机器上（包括本机 `ASUS FHD webcam` 与中文名的麦克风阵列）必定失败；`mic` 还把数字时长当成了设备名。现在 agent 先通过 `media_devices`（Windows/macOS 用 ffmpeg 的 `-list_devices true` 探测，Linux 列出 `/dev/video*` 并把 ALSA `default` 作为唯一麦克风）枚举真实设备，`device_index` 是返回列表中的**位置**（0–15），由 agent 解析为所选平台的具体选择器；macOS 内部使用该条目的原生 AVFoundation 索引。不在设备列表里的索引会被拒绝，而不会退回到“第一个摄像头”。Windows 的 `@device_pnp…` 别名行被忽略，`Stereo Mix` 等回环端点不出现在麦克风列表里。
+- **Agent 实现**：`internal/payload/agent/agent_media_capture.go`（新增，自包含，随可选 `collection` 模块一起裁剪）负责设备探测、严格 JSON 选项解析、带超时的 ffmpeg 执行和有界 stderr/输出检查；`agent_webcam.go` 的 `handleWebcam`/`handleMic` 使用它，`handleMediaDevices` 返回 `{"cameras":[{"index":0,"name":"…"}],"microphones":[…]}` 纯 JSON。旧的纯文本 `webcam` 命令（设备名）和 `mic` 命令（`<秒数>` 或 `<秒数> <设备名>`，也兼容仅设备名）仍可用。ffmpeg 查找顺序：`FORGEC2_FFMPEG` → `PATH` 的 `ffmpeg`/`ffmpeg.exe` → Windows 上 agent 同目录的 `ffmpeg.exe`。
+- **捕获参数与限制**：`webcam` 拍摄一帧 JPEG（不带 `-q:v`，保留相机原始质量）；`mic` 录制 16 kHz 单声道 16-bit PCM WAV，时长 1–60 秒（默认 5 秒，单次 60 秒约 1.92 MB 原始、约 2.56 MB base64）。拍照超时 25 秒，录音超时为时长 + 10 秒；临时文件在 `%TEMP%`（或 `$TMPDIR`）下以 0600 创建并在结束后删除；原始输出超过 4 MiB 或为空时返回明确错误。设备名作为一个 argv 元素传递，不经过 shell。识别的采集上限是 16 个设备（索引 0–15）。
+- **服务端**：三个新端点位于 `agentCmd` 组（`agents:write`），处理函数在 `internal/server/handlers_media_capture.go`。先 `requireOperator()`（当前仅 admin 角色），再校验请求并确认目标 beacon 在当前租户内可见（未知/跨租户 → 404），之后才通过 `issueAgentTask`/`dispatchTask` 入队；格式错误的 `device_index`/`device`/`duration`/`kind` 返回 400 且不创建任务，写审计沿用 `task_create`。webcam 命令编码为 `{}` / `{"device_index":0}` 等（显式 0 保留）；mic 为 `{"duration":5}` 或 `{"device_index":2,"duration":12}`。任务类型：新增 `media_devices`（`pkg/protocol/tasks.go`、`taskspec_data.go`、win7shim 镜像、agent 注册表与 collection 模块目录），总任务规格 284 → 285。三个端点已补入 `api/openapi.yaml`。
+- **结果传递**：沿用现有 `/agents/:id/tasks/:taskId`；“webcam”“mic”的 base64 结果被服务端保留，不按普通文本解码。WebSocket `task_update` 对非 shell 任务只推 200 字节预览，因此控制台轮询任务详情 REST 获取完整结果。
+- **Qt 工作区**：`client-qt/src/ui/workspaces/media_capture_workspace.{h,cpp}`（在 `zshell_qt_core` 中）。会话列表与拓扑图的「互动与媒体」区新增两个直接动作「摄像头拍照…」「麦克风录音…」，它们**只打开**该 beacon 的独立工作区（`openBeaconWorkspace("camera"/"microphone")`，标题分别为「摄像头」「麦克风」），不会自动拍照或录音。工作区打开后下发一次 `media_devices` 并轮询，把摄像头和麦克风填入各自的下拉框；「刷新设备」可重新枚举。
+  - **摄像头页**：选择设备后点「拍照」→ `POST /agents/:id/webcam {device_index}`，任务完成后从结果解码 base64（校验字符集、填充与上限 8 MiB）并用 `QImage::fromData` 校验后预览，保留原始字节供「保存图片…」（`QFileDialog`，默认 `.jpg`）；失败、空结果、非 base64、非图像都会在错误横幅和状态行说明，不显示空白预览。
+  - **麦克风页**：选择设备与 1–60 秒时长后点「开始录音」→ `POST /agents/:id/mic {device_index,duration}`，完成后解码 base64（上限 8 MiB）、校验 `RIFF…WAVE` 头，保留字节供「保存录音…」（`.wav`）与「播放录音」（写临时文件后交给系统默认播放器；不依赖 QtMultimedia，该模块未安装在本机 Qt 套件）。无录音时不会调用播放器。
+  - **任务生命周期**：每个动作同一时间只允许一个在途任务；用 `QPointer` 防回调悬空，并用任务 ID 核对轮询响应，避免切换到别的任务/会话后误用结果；`pending_approval` 在状态行明确提示等待审批并继续轮询，`failed`/`cancelled`/`timeout` 或 HTTP 错误显示横幅并恢复按钮；设备枚举超时 45 秒，拍照 60 秒，录音为时长 + 30 秒。设备列表为空时对应动作按钮禁用并提示刷新；不选设备不会发送采集请求。
+- **测试**：Qt 新增 `client-qt/src/tests/test_media_capture.cpp`（`test_media_capture`，测试目标总数 12 → 13）覆盖设备列表解析（合法/缺字段/类型错误/越界/小数索引/空列表）、设备枚举 POST 与轮询、任务错误与畸形结果、按 `device_index` 拍照并解码 JPEG 预览与保存字节一致、无摄像头/结果为空/非 base64 的失败处理、按所选麦克风与时长录音并校验保存 WAV 字节一致、非 WAV 结果拒绝、403 拒绝、`MainWindow.openBeaconWorkspace("camera"/"microphone")` 挂载独立窗口、会话右键菜单包含「摄像头拍照…」「麦克风录音…」且选择只开工作区不提前发送采集任务。`test_beacon_table.cpp` 更新为 13 个直接叶子动作（其中 2 个打开工作区、不 POST），其余 11 个操作仍直接 POST，总计仍是 13 次 POST/提示。Go 侧新增 `internal/server/handlers_media_capture_test.go` 与 `internal/payload/agent/agent_media_capture_test.go`（**未在本机运行，按 AGENTS.md 仅经 go vet 编译，待 CI**）。
+- **边界**：这是按需的单帧照片与限时录音；实时视频/音频流仍由既有 `webrtc` 可选模块负责，本轮未改。目标机需可用的 ffmpeg 与未被其他程序独占的设备；Linux 仅枚举 `/dev/video*` 与 ALSA `default`，不解析 PulseAudio/PipeWire 的具体源名；macOS 的选择器映射按 AVFoundation 列表格式实现，未在真机验证。
 
 ## Agent modules and generator
 
@@ -165,10 +182,11 @@ keep working.
 
 ### 原有 P2 右击菜单
 
-The eleven P2/collection actions live **directly on the beacon right-click menu** (both the
+The P2/collection actions live **directly on the beacon right-click menu** (both the
 sessions table and topology beacon nodes), as a labeled **互动与媒体** section
-with eleven leaf actions — no workspace window, no tab switch, no nested
-submenu is required. The shared implementation is
+with direct leaf actions (eleven POST-driven ops, two contact collectors under a
+「联系人采集」submenu, and two capture entries that open the media workspace) — no
+tab switch or nested submenu is required for the POST ops. The shared implementation is
 [`client-qt/src/ui/beacon_interaction_actions.h`](../client-qt/src/ui/beacon_interaction_actions.h)
 (`addInteractionActions` builds the menu entries, `runInteractionMenuAction`
 prompts for the op's minimal input and POSTs the same endpoint the server
@@ -181,6 +199,7 @@ documents above):
   `browserAutomationMethods()`, JSON object params validated client-side),
   停止浏览器自动化并清理 Profile… (session id).
 - **浏览器历史**: 获取浏览器历史 (`interactionActBrowserHistory`) 直接下发 `browser_history` 任务，`browser=all`，无需填写会话；会话列表工具栏 (`sessionsBrowserHistoryBtn`) 与交互终端工具栏 (`terminalBrowserHistoryBtn`) 同步提供同一按钮，前者对所选 Beacon 逐个下发并显示任务号/审批状态，后者在终端回显提示。
+- **摄像头 / 麦克风**: 「摄像头拍照…」(`interactionActCamera`) 与「麦克风录音…」(`interactionActMicrophone`) 打开所选 beacon 的 `MediaCaptureWorkspace`（`kind="camera"` / `"microphone"`）；打开时不发送 `webcam`/`mic` 任务，仅枚举设备，采集要由操作者点击「拍照」或「开始录音」触发。实现走 `runInteractionMenuAction` 的可选 `onWorkspaceRequested` 回调，会话列表与拓扑视图分别转发为各自的 `openWorkspaceRequested` 信号到 `MainWindow::openBeaconWorkspace`。
 
 ### 浏览器历史采集（`browser_history`）
 
@@ -198,9 +217,11 @@ former "流量" timeline tab was removed (its `manageTrafficTab` / `manageTraffi
 UI and the workspace's own `/api/agents/{id}/timeline` load are gone), and the
 former sixth "互动与媒体" tab (`manageP2Tab`, `manageP2Output`) was removed so the
 features are not buried behind workspace → tab navigation.
-`test_beacon_table` asserts the eleven leaf actions, that all eleven ops are posted
-directly, and that the sessions right-click menu dispatches without opening a
-workspace; `test_remote_desktop` asserts the four-tab workspace.
+`test_beacon_table` asserts the 13 direct leaf actions, that the eleven interaction
+ops are posted directly (the two capture entries only request a workspace and
+post nothing), and that the sessions right-click menu dispatches without opening a
+workspace for POST ops; `test_remote_desktop` asserts the four-tab workspace;
+`test_media_capture` covers the camera/microphone workspace and its menu entry.
 
 ## MITRE mapping
 

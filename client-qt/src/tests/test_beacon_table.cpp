@@ -545,9 +545,13 @@ private slots:
         QVERIFY(acts.hiddenDesktopStart && acts.hiddenDesktopStop);
         QVERIFY(acts.browserStart && acts.browserCmd && acts.browserStop);
         QVERIFY(acts.browserHistory);
+        QVERIFY(acts.cameraCapture);
+        QVERIFY(acts.microphoneCapture);
         QVERIFY(acts.qqContacts && acts.wechatContacts);
 
-        // The ten interaction/media actions stay direct leaves; the two
+        // The twelve direct interaction/media actions stay leaves (the two
+        // capture entries open the camera/microphone workspace rather than
+        // posting); the two
         // contact collectors are grouped under one submenu so the top-level
         // beacon context menu does not grow another pair of leaves.
         QStringList texts;
@@ -571,7 +575,7 @@ private slots:
         }
         QVERIFY(sawSection);
         QVERIFY(contactsMenu != nullptr);
-        QCOMPARE(texts.size(), 11);
+        QCOMPARE(texts.size(), 13);
         for (const QString& expected : {
                  QStringLiteral("打开远程交谈窗口…"),
                  QStringLiteral("发送交谈消息…"),
@@ -584,6 +588,8 @@ private slots:
                  QStringLiteral("执行 CDP 命令…"),
                  QStringLiteral("停止浏览器自动化并清理 Profile…"),
                  QStringLiteral("获取浏览器历史"),
+                 QStringLiteral("摄像头拍照…"),
+                 QStringLiteral("麦克风录音…"),
              }) {
             QVERIFY2(texts.contains(expected), qPrintable(expected));
         }
@@ -733,6 +739,24 @@ private slots:
         QVERIFY(!answered);
         QCOMPARE(postFor(QStringLiteral("/wechat_history")).value(QStringLiteral("filter")).toString(),
                  QStringLiteral("contacts"));
+
+        // Camera/microphone entries open the capture workspace locally and do
+        // not post a task until the operator explicitly clicks capture/record.
+        QStringList openedWorkspaces;
+        auto runWithWorkspace = [&](QAction* act, bool* handleAnswered) {
+            auto timer = answerModalDialog([](QDialog*) {}, handleAnswered);
+            return zshell::ui::runInteractionMenuAction(
+                act, acts, nullptr, &api, beacon, onOk, onErr,
+                [&openedWorkspaces](const QString& kind) { openedWorkspaces.append(kind); });
+        };
+        answered = false;
+        const int postsBeforeCaptureEntries = api.posts.size();
+        QVERIFY(runWithWorkspace(acts.cameraCapture, &answered));
+        QVERIFY(!answered);
+        QVERIFY(runWithWorkspace(acts.microphoneCapture, &answered));
+        QVERIFY(!answered);
+        QCOMPARE(openedWorkspaces, QStringList({QStringLiteral("camera"), QStringLiteral("microphone")}));
+        QCOMPARE(api.posts.size(), postsBeforeCaptureEntries);
 
         QCOMPARE(api.posts.size(), 13);
         QVERIFY(errors.isEmpty());

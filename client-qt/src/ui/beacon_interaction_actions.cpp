@@ -496,9 +496,9 @@ QStringList browserAutomationMethods() {
 
 InteractionMenuActions addInteractionActions(QMenu& menu) {
     InteractionMenuActions out;
-    // All ten actions sit directly on the right-click menu under a section
-    // header, so the operator does not have to open the workspace, switch to
-    // a tab, or drill through submenus first.
+    // The interaction actions sit directly on the right-click menu under a
+    // section header, so the operator does not have to open a workspace or
+    // drill through submenus first. Contacts remain grouped in one submenu.
     menu.addSection(QObject::tr("互动与媒体"));
 
     out.chatOpen = menu.addAction(theme::svgIcon(QStringLiteral("terminal"), theme::Tokens::textSecondary, 15),
@@ -533,6 +533,14 @@ InteractionMenuActions addInteractionActions(QMenu& menu) {
                                         QObject::tr("获取浏览器历史"));
     out.browserHistory->setObjectName(QStringLiteral("interactionActBrowserHistory"));
     out.browserHistory->setToolTip(QObject::tr("下发 browser_history 任务（browser=all），读取目标本机 Chromium/Firefox/Safari 浏览历史"));
+    out.cameraCapture = menu.addAction(theme::svgIcon(QStringLiteral("screen"), theme::Tokens::textSecondary, 15),
+                                       QObject::tr("摄像头拍照…"));
+    out.cameraCapture->setObjectName(QStringLiteral("interactionActCamera"));
+    out.cameraCapture->setToolTip(QObject::tr("打开摄像头工作区：枚举目标机摄像头、拍照并预览/保存 JPEG"));
+    out.microphoneCapture = menu.addAction(theme::svgIcon(QStringLiteral("events"), theme::Tokens::textSecondary, 15),
+                                           QObject::tr("麦克风录音…"));
+    out.microphoneCapture->setObjectName(QStringLiteral("interactionActMicrophone"));
+    out.microphoneCapture->setToolTip(QObject::tr("打开麦克风工作区：选择目标机麦克风、按 1–60 秒录音并保存/播放 WAV"));
 
     // Keep the top-level menu compact: contact collectors live in one
     // submenu instead of adding more leaves to the beacon context menu.
@@ -555,7 +563,8 @@ bool runInteractionMenuAction(QAction* chosen,
                               net::TransportIface* api,
                               const core::Beacon& beacon,
                               const InteractionNotice& onSuccess,
-                              const InteractionNotice& onError) {
+                              const InteractionNotice& onError,
+                              const std::function<void(const QString&)>& onWorkspaceRequested) {
     if (!chosen) {
         return false;
     }
@@ -683,6 +692,16 @@ bool runInteractionMenuAction(QAction* chosen,
         spec.path = QStringLiteral("/browser_history");
         spec.payload = QJsonObject{{QStringLiteral("browser"), QStringLiteral("all")}};
         spec.label = QObject::tr("获取浏览器历史");
+    } else if (chosen == actions.cameraCapture) {
+        if (onWorkspaceRequested) {
+            onWorkspaceRequested(QStringLiteral("camera"));
+        }
+        return true;
+    } else if (chosen == actions.microphoneCapture) {
+        if (onWorkspaceRequested) {
+            onWorkspaceRequested(QStringLiteral("microphone"));
+        }
+        return true;
     } else if (chosen == actions.qqContacts) {
         spec.path = QStringLiteral("/qq_contacts");
         spec.payload = QJsonObject{{QStringLiteral("filter"), QStringLiteral("contacts")}};

@@ -149,6 +149,7 @@ const (
 	TaskTypeHelp             = "help"
 	TaskTypeWebcam           = "webcam"
 	TaskTypeMic              = "mic"
+	TaskTypeMediaDevices     = "media_devices"
 	TaskTypeDCSync           = "dcsync"
 	TaskTypeGoldenTicket     = "golden_ticket"
 	TaskTypeSilverTicket     = "silver_ticket"
@@ -473,6 +474,7 @@ func AllTaskTypes() []string {
 		TaskTypeHelp,
 		TaskTypeWebcam,
 		TaskTypeMic,
+		TaskTypeMediaDevices,
 		TaskTypeWallpaper,
 		TaskTypeDCSync,
 		TaskTypeGoldenTicket,

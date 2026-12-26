@@ -1104,8 +1104,13 @@ void RemoteDesktopWorkspace::closeRemoteChat() {
 void RemoteDesktopWorkspace::pollChatTask() {
     if (!m_api || m_chatPendingTaskId.isEmpty()) {
         if (m_chatPollTimer) m_chatPollTimer->stop();
+        m_chatPollInFlight = false;
         return;
     }
+    if (m_chatPollInFlight) {
+        return;
+    }
+    m_chatPollInFlight = true;
     const QString taskId = m_chatPendingTaskId;
     const QString op = m_chatPendingOp;
     const QString pendingText = m_chatPendingText;
@@ -1115,6 +1120,10 @@ void RemoteDesktopWorkspace::pollChatTask() {
                    if (!self) {
                        return;
                    }
+                   if (self->m_chatPendingTaskId != taskId) {
+                       return;
+                   }
+                   self->m_chatPollInFlight = false;
                    if (status == 404) {
                        self->m_chatPollTimer->stop();
                        self->m_chatPendingTaskId.clear();
@@ -1172,7 +1181,9 @@ void RemoteDesktopWorkspace::pollChatTask() {
                            self->setChatStatus(tr("交谈窗口已关闭"));
                            self->updateChatControls();
                        }
-                   } else if (st == QLatin1String("failed") || st == QLatin1String("error")) {
+                   } else if (st == QLatin1String("failed") || st == QLatin1String("error") ||
+                              st == QLatin1String("cancelled") || st == QLatin1String("canceled") ||
+                              st == QLatin1String("timeout") || st == QLatin1String("rejected")) {
                        self->m_chatPollTimer->stop();
                        self->m_chatPendingTaskId.clear();
                        const QString taskErr = obj.value(QStringLiteral("error")).toString();

@@ -45,7 +45,9 @@ QByteArray encodeFormUrlParams(const QList<QPair<QString, QString>>& fields) {
     for (const auto& pair : fields) {
         q.addQueryItem(pair.first, pair.second);
     }
-    return q.toString(QUrl::FullyEncoded).toUtf8();
+    QByteArray encoded = q.toString(QUrl::FullyEncoded).toUtf8();
+    encoded.replace("+", "%2B");
+    return encoded;
 }
 
 QString formatHttpError(int status, const QString& err) {
