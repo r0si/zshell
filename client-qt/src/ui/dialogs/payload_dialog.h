@@ -214,6 +214,7 @@ private:
     QHash<QString, QCheckBox*> m_moduleChecks;
     QString m_lastBuildId;
     bool m_lastBuildReady = false;
+    bool m_pollInFlight = false;
     bool m_fetchingBuildPayload = false;
     QString m_autoPayloadContinuation;
     QTimer* m_pollTimer = nullptr;

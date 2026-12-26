@@ -647,6 +647,7 @@ void InfraPayloadsView::quickBuild() {
     // a pending tick for the old id would otherwise fire during the submit
     // round-trip and could re-enable "保存产物" for a stale artifact.
     if (m_quickPollTimer) m_quickPollTimer->stop();
+    m_quickPollInFlight = false;
     m_quickBuildId.clear();
     m_quickFilename = filename;
     setQuickStatus(tr("快速构建：正在提交 %1/%2...").arg(fmt, arch));
@@ -702,6 +703,10 @@ void InfraPayloadsView::pollQuickBuild() {
         m_quickPollTimer->stop();
         return;
     }
+    if (m_quickPollInFlight) {
+        return;
+    }
+    m_quickPollInFlight = true;
     const QString bid = m_quickBuildId;
     QPointer<InfraPayloadsView> self(this);
     m_api->get(QStringLiteral("/generate/builds/%1").arg(bid),
@@ -712,6 +717,7 @@ void InfraPayloadsView::pollQuickBuild() {
                    if (self->m_quickBuildId != bid) {
                        return;
                    }
+                   self->m_quickPollInFlight = false;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        self->m_quickPollTimer->stop();
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;

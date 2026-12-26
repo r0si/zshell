@@ -179,6 +179,14 @@ void ScreenWallView::refreshAll() {
 
 void ScreenWallView::refreshMissing() {
     if (!m_api || !m_state) return;
+    bool hasUnprobed = false;
+    for (const Tile& t : m_tiles) {
+        if (!hasThumbnail(t.beaconId) && !m_failed.value(t.beaconId, false) && !t.loading) {
+            hasUnprobed = true;
+            break;
+        }
+    }
+    if (!hasUnprobed) return;
     requestAggregate(false);
 }
 
@@ -194,10 +202,20 @@ void ScreenWallView::requestAggregate(bool forceAll) {
         refreshPerBeaconFallback(forceAll);
         return;
     }
+    if (m_aggregateInFlight) {
+        if (forceAll) {
+            m_aggregatePendingForce = true;
+        }
+        return;
+    }
+    m_aggregateInFlight = true;
     const QString path = QStringLiteral("/api/screens/latest?limit=%1").arg(kWallAggregateLimit);
     QPointer<ScreenWallView> self(this);
     m_api->get(path, [self, forceAll](const QByteArray& body, int status, const QString& err) {
         if (!self) return;
+        self->m_aggregateInFlight = false;
+        const bool pendingForce = self->m_aggregatePendingForce;
+        self->m_aggregatePendingForce = false;
         QJsonArray screens;
         bool parsed = false;
         if (status >= 200 && status < 300 && err.isEmpty()) {
@@ -212,7 +230,7 @@ void ScreenWallView::requestAggregate(bool forceAll) {
             }
         }
         if (!parsed) {
-            self->refreshPerBeaconFallback(forceAll);
+            self->refreshPerBeaconFallback(forceAll || pendingForce);
             return;
         }
         QSet<QString> covered;
@@ -244,6 +262,9 @@ void ScreenWallView::requestAggregate(bool forceAll) {
         // truncation or an older server.
         for (const Tile& t : self->m_tiles) {
             if (!covered.contains(t.beaconId)) self->requestThumbnail(t.beaconId);
+        }
+        if (pendingForce) {
+            self->requestAggregate(true);
         }
     });
 }
@@ -278,12 +299,25 @@ void ScreenWallView::reconcileTiles() {
             m_tiles.removeAt(i);
         }
     }
-    // Add tiles for new beacons.
+    // Add tiles for new beacons, or refresh caption/meta on existing tiles.
     for (const core::Beacon& b : beacons) {
         if (b.id.isEmpty()) continue;
+        const QString captionText = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString metaText = QStringLiteral("%1 · %2").arg(
+            b.os.isEmpty() ? QStringLiteral("?") : b.os,
+            b.status.isEmpty() ? QStringLiteral("?") : b.status);
         bool found = false;
-        for (const Tile& t : m_tiles) {
-            if (t.beaconId == b.id) { found = true; break; }
+        for (Tile& t : m_tiles) {
+            if (t.beaconId == b.id) {
+                found = true;
+                if (t.caption && t.caption->text() != captionText) {
+                    t.caption->setText(captionText);
+                }
+                if (t.meta && t.meta->text() != metaText) {
+                    t.meta->setText(metaText);
+                }
+                break;
+            }
         }
         if (!found) {
             auto* card = new QFrame();
@@ -301,7 +335,7 @@ void ScreenWallView::reconcileTiles() {
             t.caption = new QLabel(card);
             t.caption->setObjectName(QStringLiteral("screenWallTileCaption_%1").arg(b.id));
             t.caption->setProperty("role", QStringLiteral("sectionTitle"));
-            t.caption->setText(b.hostname.isEmpty() ? b.id : b.hostname);
+            t.caption->setText(captionText);
             t.caption->setToolTip(b.id);
             head->addWidget(t.caption, 1);
             t.refresh = new QToolButton(card);
@@ -323,8 +357,7 @@ void ScreenWallView::reconcileTiles() {
             t.meta = new QLabel(card);
             t.meta->setObjectName(QStringLiteral("screenWallTileMeta_%1").arg(b.id));
             t.meta->setProperty("role", QStringLiteral("secondary"));
-            t.meta->setText(QStringLiteral("%1 · %2").arg(b.os.isEmpty() ? QStringLiteral("?") : b.os,
-                                                          b.status.isEmpty() ? QStringLiteral("?") : b.status));
+            t.meta->setText(metaText);
             layout->addWidget(t.meta);
             t.state = new QLabel(card);
             t.state->setObjectName(QStringLiteral("screenWallTileState_%1").arg(b.id));
@@ -333,22 +366,37 @@ void ScreenWallView::reconcileTiles() {
             m_tiles.append(t);
         }
     }
+    const bool orderChanged = (m_order != want) || (m_grid->count() == 0);
     m_order = want;
-    // Re-flow every tile into the grid.
-    for (int i = m_grid->count() - 1; i >= 0; --i) {
-        QLayoutItem* item = m_grid->takeAt(i);
-        if (item) delete item;
-    }
-    if (m_emptyHint) {
-        m_emptyHint->setVisible(want.isEmpty());
-        if (want.isEmpty()) m_grid->addWidget(m_emptyHint, 0, 0);
-    }
-    for (int i = 0; i < m_tiles.size(); ++i) {
-        Tile& t = m_tiles[i];
-        QWidget* card = t.image ? t.image->parentWidget() : nullptr;
-        if (!card) continue;
-        m_grid->addWidget(card, i / kWallColumns, i % kWallColumns);
-        updateTile(t);
+    if (orderChanged) {
+        // Keep m_tiles ordered strictly alongside m_order.
+        QList<Tile> orderedTiles;
+        orderedTiles.reserve(want.size());
+        for (const QString& id : want) {
+            for (const Tile& t : m_tiles) {
+                if (t.beaconId == id) {
+                    orderedTiles.append(t);
+                    break;
+                }
+            }
+        }
+        m_tiles = std::move(orderedTiles);
+        // Re-flow every tile into the grid only when membership or order changed.
+        for (int i = m_grid->count() - 1; i >= 0; --i) {
+            QLayoutItem* item = m_grid->takeAt(i);
+            if (item) delete item;
+        }
+        if (m_emptyHint) {
+            m_emptyHint->setVisible(want.isEmpty());
+            if (want.isEmpty()) m_grid->addWidget(m_emptyHint, 0, 0);
+        }
+        for (int i = 0; i < m_tiles.size(); ++i) {
+            Tile& t = m_tiles[i];
+            QWidget* card = t.image ? t.image->parentWidget() : nullptr;
+            if (!card) continue;
+            m_grid->addWidget(card, i / kWallColumns, i % kWallColumns);
+            updateTile(t);
+        }
     }
     setStatus(want.isEmpty() ? tr("屏幕墙为空")
                              : tr("%1 个 Beacon · %2 个已有缩略图").arg(want.size()).arg(m_pix.size()));
@@ -449,6 +497,8 @@ void ScreenWallView::onScreenFrame(const QString& beaconId, const QByteArray& im
 }
 
 void ScreenWallView::onBeaconsReset() {
+    m_failed.clear();
+    m_errorText.clear();
     reconcileTiles();
     refreshMissing();
 }

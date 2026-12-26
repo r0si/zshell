@@ -177,7 +177,7 @@ void AppState::handleWsFrame(const QString& type, const QJsonObject& payload) {
         return;
     }
 
-    if (type == QLatin1String("listener_updated")) {
+    if (type == QLatin1String("listener_update") || type == QLatin1String("listener_updated")) {
         updateListenersFromJson(payload);
         return;
     }
@@ -320,6 +320,22 @@ void AppState::updateListenersFromJson(const QJsonObject& payload) {
     }
 
     const QJsonObject obj = unwrapObject(payload, {"listener", "data"});
+    QString action = obj.value(QStringLiteral("action")).toString().trimmed().toLower();
+    if (action.isEmpty()) {
+        action = payload.value(QStringLiteral("action")).toString().trimmed().toLower();
+    }
+    if (action == QLatin1String("deleted") || action == QLatin1String("removed")) {
+        QString targetId = extractId(obj, {"id", "listener_id"});
+        if (targetId.isEmpty()) {
+            targetId = extractId(payload, {"id", "listener_id"});
+        }
+        if (!targetId.isEmpty()) {
+            m_listeners.removeIf([&targetId](const Listener& l) { return l.id == targetId; });
+        }
+        emit listenersChanged();
+        return;
+    }
+
     const Listener incoming = Listener::fromJson(obj);
     if (!incoming.id.isEmpty()) {
         bool replaced = false;

@@ -114,6 +114,7 @@ func reloadGroups() []reloadGroup {
 		{Token: "ai", Mode: reloadHot},
 		{Token: "socks", Mode: reloadHot},
 		{Token: "integrations", Mode: reloadHot},
+		{Token: "malleable", Mode: reloadHot},
 		{Token: "server.tls_fingerprint", Mode: reloadHot, Apply: (*Server).syncTLSFingerprint},
 	}
 }

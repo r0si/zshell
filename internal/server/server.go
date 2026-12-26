@@ -487,7 +487,7 @@ type Server struct {
 	operatorCALoadOnce sync.Once
 
 	// OPSEC adaptive threat manager
-	stageBuildLocks   map[string]*sync.Mutex
+	stageBuildLocks   map[string]*stageTokenLock
 	stageBuildLocksMu sync.Mutex
 	opsecAdaptive     *opsec.AdaptiveManager
 

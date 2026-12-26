@@ -227,24 +227,35 @@ func (s *Server) buildStage2Blob(ctx context.Context, tok *db.StagerToken) error
 	return nil
 }
 
+type stageTokenLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // stageBuildLock returns a per-token mutex used to serialize lazy stage-2
-// builds for the same token.
+// builds for the same token. Reference counting ensures the map entry is
+// removed only after the last concurrent waiter finishes.
 func (s *Server) stageBuildLock(token string) func() {
 	s.stageBuildLocksMu.Lock()
 	if s.stageBuildLocks == nil {
-		s.stageBuildLocks = make(map[string]*sync.Mutex)
+		s.stageBuildLocks = make(map[string]*stageTokenLock)
 	}
-	m, ok := s.stageBuildLocks[token]
+	entry, ok := s.stageBuildLocks[token]
 	if !ok {
-		m = &sync.Mutex{}
-		s.stageBuildLocks[token] = m
+		entry = &stageTokenLock{}
+		s.stageBuildLocks[token] = entry
 	}
+	entry.refs++
 	s.stageBuildLocksMu.Unlock()
-	m.Lock()
+
+	entry.mu.Lock()
 	return func() {
-		m.Unlock()
+		entry.mu.Unlock()
 		s.stageBuildLocksMu.Lock()
-		delete(s.stageBuildLocks, token)
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(s.stageBuildLocks, token)
+		}
 		s.stageBuildLocksMu.Unlock()
 	}
 }

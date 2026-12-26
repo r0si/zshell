@@ -17,16 +17,15 @@ func (s *Server) renderPageOrJSON(c *gin.Context, data gin.H) {
 
 // toSnakeCase converts a PascalCase or camelCase string to snake_case.
 func toSnakeCase(s string) string {
-	var result []rune
-	for i, r := range s {
-		if i > 0 {
-			prev := rune(s[i-1])
-			if unicode.IsUpper(r) {
-				if unicode.IsLower(prev) {
-					result = append(result, '_')
-				} else if i+1 < len(s) && unicode.IsLower(rune(s[i+1])) {
-					result = append(result, '_')
-				}
+	runes := []rune(s)
+	result := make([]rune, 0, len(runes)+4)
+	for i, r := range runes {
+		if i > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			if unicode.IsLower(prev) {
+				result = append(result, '_')
+			} else if i+1 < len(runes) && unicode.IsLower(runes[i+1]) {
+				result = append(result, '_')
 			}
 		}
 		result = append(result, unicode.ToLower(r))

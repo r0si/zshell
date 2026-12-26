@@ -1018,6 +1018,7 @@ void PayloadDialog::generatePayload() {
     m_generateBtn->setEnabled(false);
     m_downloadBtn->setEnabled(false);
     m_pollTimer->stop();
+    m_pollInFlight = false;
     m_lastBuildId.clear();
     m_lastBuildReady = false;
     m_buildStatusLabel->setText(tr("状态：正在提交构建任务..."));
@@ -1077,6 +1078,10 @@ void PayloadDialog::pollBuildStatus() {
         m_pollTimer->stop();
         return;
     }
+    if (m_pollInFlight) {
+        return;
+    }
+    m_pollInFlight = true;
     const QString buildId = m_lastBuildId;
     QPointer<PayloadDialog> self(this);
     m_api->get(QStringLiteral("/generate/builds/%1").arg(buildId),
@@ -1088,6 +1093,7 @@ void PayloadDialog::pollBuildStatus() {
                    if (self->m_lastBuildId != buildId) {
                        return;
                    }
+                   self->m_pollInFlight = false;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        self->m_pollTimer->stop();
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;

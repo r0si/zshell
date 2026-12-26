@@ -406,6 +406,11 @@ func (s *Server) consumePasswordChangeSlot(userID uint) (time.Duration, bool) {
 	now := time.Now()
 	s.pwdChangeTimesMu.Lock()
 	defer s.pwdChangeTimesMu.Unlock()
+	for uid, ts := range s.pwdChangeTimes {
+		if now.Sub(ts) >= PasswordChangeCooldown {
+			delete(s.pwdChangeTimes, uid)
+		}
+	}
 	if lastChange, exists := s.pwdChangeTimes[userID]; exists {
 		if elapsed := now.Sub(lastChange); elapsed < PasswordChangeCooldown {
 			return PasswordChangeCooldown - elapsed, false

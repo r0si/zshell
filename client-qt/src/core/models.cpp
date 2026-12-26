@@ -195,8 +195,11 @@ QJsonObject Task::toJson() const {
 Listener Listener::fromJson(const QJsonObject& obj) {
     Listener l;
     l.id = jsonValueToIdString(obj.value(QStringLiteral("id")));
+    if (l.id.isEmpty()) {
+        l.id = jsonValueToIdString(obj.value(QStringLiteral("listener_id")));
+    }
     l.name = readString(obj, {"name"});
-    l.protocol = readString(obj, {"protocol", "scheme", "type"});
+    l.protocol = readString(obj, {"protocol", "scheme", "type", "listener_type"});
     l.host = readString(obj, {"host"});
     l.port = readInt(obj, {"port"});
     l.status = readString(obj, {"status"});

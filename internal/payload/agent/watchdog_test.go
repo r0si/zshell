@@ -173,7 +173,7 @@ func TestTerminateWatchdogForExitLeavesStopMarker(t *testing.T) {
 	if !watchdogStopRequested(token) {
 		t.Fatal("terminateWatchdogForExit did not leave a stop marker")
 	}
-	_, pidFile := watchdogPaths(token)
+	pidFile, _ := watchdogPaths(token)
 	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
 		t.Fatalf("watcher pid file still present after teardown (err=%v)", err)
 	}

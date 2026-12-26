@@ -1754,6 +1754,20 @@ private slots:
             refreshAll->click();
             QCOMPARE(countGets(transport, QStringLiteral("/api/screens/latest?limit=64")), 2);
             QCOMPARE(countGets(transport, QStringLiteral("/agents/b1/screenshot")), 0);
+
+            // Heartbeat / metadata check-ins on known beacons update tile labels
+            // in place without triggering another aggregate GET storm.
+            state.handleWsFrame(QStringLiteral("beacon_checkin"), QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("b1")},
+                {QStringLiteral("hostname"), QStringLiteral("WIN-DC01-RENAMED")},
+                {QStringLiteral("status"), QStringLiteral("sleep")},
+            });
+            auto* cap1 = wall.findChild<QLabel*>(QStringLiteral("screenWallTileCaption_b1"));
+            auto* meta1 = wall.findChild<QLabel*>(QStringLiteral("screenWallTileMeta_b1"));
+            QVERIFY(cap1 && meta1);
+            QCOMPARE(cap1->text(), QStringLiteral("WIN-DC01-RENAMED"));
+            QCOMPARE(meta1->text(), QStringLiteral("windows · sleep"));
+            QCOMPARE(countGets(transport, QStringLiteral("/api/screens/latest?limit=64")), 2);
         }
 
         // 2. Partial coverage: beacons missing from the aggregate response are

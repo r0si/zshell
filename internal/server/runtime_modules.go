@@ -111,9 +111,11 @@ func (s *Server) runtimeModuleRegistry() *runtimeModuleStore {
 	maxBytes := int64(0)
 	dir := ""
 	if s.cfg != nil {
+		s.configMu.RLock()
 		ttl = time.Duration(s.cfg.RuntimeModules.TokenTTLSeconds) * time.Second
 		maxBytes = s.cfg.RuntimeModules.MaxModuleBytes
 		dir = strings.TrimSpace(s.cfg.RuntimeModules.Dir)
+		s.configMu.RUnlock()
 	}
 	if dir == "" {
 		base := s.implantDataDir()

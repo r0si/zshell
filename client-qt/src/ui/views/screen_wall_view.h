@@ -114,6 +114,8 @@ private:
     QHash<QString, QPixmap> m_pix;
     QHash<QString, QString> m_errorText;
     QHash<QString, bool> m_failed;
+    bool m_aggregateInFlight = false;
+    bool m_aggregatePendingForce = false;
     int m_columns = 3;
 };
 

@@ -106,6 +106,7 @@ private:
         qint64 waitingTaskId = 0;
         bool sentAtLeastOnce = false;
         bool fetchingFile = false;
+        bool pollInFlight = false;
         QString remotePath;
         QString localPath;
         QString filename;

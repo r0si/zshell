@@ -221,9 +221,14 @@ func (s *Server) shutdown() {
 	// A restore candidate is staged while the live SQLite file is still open
 	// (Windows refuses to replace it). Once the pool is closed, install it so a
 	// restart picks up the restored database. Startup also falls back to this.
-	if s.cfg != nil && s.cfg.Database.Path != "" {
-		if err := db.ApplyPendingRestore(s.cfg.Database.Path); err != nil {
-			slog.Error("Failed to apply staged database restore", "err", err)
+	if s.cfg != nil {
+		s.configMu.RLock()
+		dbPath := s.cfg.Database.Path
+		s.configMu.RUnlock()
+		if dbPath != "" {
+			if err := db.ApplyPendingRestore(dbPath); err != nil {
+				slog.Error("Failed to apply staged database restore", "err", err)
+			}
 		}
 	}
 }

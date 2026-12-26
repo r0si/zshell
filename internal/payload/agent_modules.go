@@ -137,6 +137,7 @@ var agentModuleCatalog = []AgentModule{
 			"wechat_sqlcipher.go",
 			"wechat_sqlcipher_v4.go",
 			"wechat4_profile.go",
+			"wechat4_profile_windows.go",
 			"qq_sqlcipher4.go",
 			"messaging_contacts.go",
 			"messaging_key_windows.go",
@@ -259,8 +260,6 @@ var agentModuleCatalog = []AgentModule{
 			"defender_exclude_windows.go",
 			"defender_exclude_other.go",
 			"task_driver_control.go",
-			"driver_control_windows.go",
-			"driver_control_other.go",
 		},
 	},
 	{

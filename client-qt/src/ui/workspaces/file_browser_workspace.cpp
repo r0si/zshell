@@ -1398,14 +1398,20 @@ void FileBrowserWorkspace::pollActiveTransferStatus() {
         }
         return;
     }
+    if (m_transfer.pollInFlight) {
+        return;
+    }
+    m_transfer.pollInFlight = true;
+    const qint64 tid = m_transfer.transferId;
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->get(
-        QStringLiteral("/agents/%1/transfers/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId),
-        [guard](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active) {
+        QStringLiteral("/agents/%1/transfers/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(tid),
+        [guard, tid](const QByteArray& body, int status, const QString& err) {
+            if (!guard || !guard->m_transfer.active || guard->m_transfer.transferId != tid) {
                 return;
             }
+            guard->m_transfer.pollInFlight = false;
             if (!err.isEmpty() || status < 200 || status >= 300) {
                 return;
             }

@@ -734,8 +734,9 @@ void OpsLootView::onUploadsAgentChanged(int index) {
     }
     const QString agentId = m_uploadsAgentCombo->itemData(index).toString();
     if (agentId.isEmpty()) return;
+    const QString encodedAgentId = QString::fromLatin1(QUrl::toPercentEncoding(agentId));
     QPointer<OpsLootView> self(this);
-    m_api->get(QStringLiteral("/agents/%1/uploads").arg(agentId),
+    m_api->get(QStringLiteral("/agents/%1/uploads").arg(encodedAgentId),
                [self, agentId](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -837,7 +838,8 @@ void OpsLootView::saveSelectedUploadTo(const QString& savePath) {
     }
     QPointer<OpsLootView> self(this);
     const QString path = QStringLiteral("/agents/%1/uploads/%2")
-                             .arg(agentId, QString::fromLatin1(QUrl::toPercentEncoding(filename)));
+                             .arg(QString::fromLatin1(QUrl::toPercentEncoding(agentId)),
+                                  QString::fromLatin1(QUrl::toPercentEncoding(filename)));
     m_api->get(path, [self, savePath, filename](const QByteArray& body, int status, const QString& err) {
         if (!self) return;
         if (status < 200 || status >= 300 || !err.isEmpty()) {

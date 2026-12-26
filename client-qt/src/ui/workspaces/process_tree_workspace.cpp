@@ -33,6 +33,7 @@
 #include <QStandardItemModel>
 #include <QToolButton>
 #include <QTreeView>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
 #include <functional>
@@ -592,7 +593,7 @@ void ProcessTreeWorkspace::refreshTree() {
     clearErrorBanner();
     QPointer<ProcessTreeWorkspace> guard(this);
     m_api->get(
-        QStringLiteral("/api/agents/%1/process-tree").arg(m_beacon.id),
+        QStringLiteral("/api/agents/%1/process-tree").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard) {
                 return;
@@ -618,7 +619,7 @@ void ProcessTreeWorkspace::collectProcessTree() {
     clearErrorBanner();
     QPointer<ProcessTreeWorkspace> guard(this);
     m_api->postJson(
-        QStringLiteral("/api/agents/%1/processes").arg(m_beacon.id),
+        QStringLiteral("/api/agents/%1/processes").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         QJsonObject{},
         [guard](const QByteArray& body, int status, const QString& err) {
             if (!guard) {
@@ -720,7 +721,7 @@ void ProcessTreeWorkspace::killProcess(int pid, const QString& name) {
     clearErrorBanner();
     QPointer<ProcessTreeWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/killproc").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/killproc").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("target"), QString::number(pid)}}),
         QStringLiteral("application/x-www-form-urlencoded"),
         [guard, pid](const QByteArray&, int status, const QString& err) {
@@ -756,7 +757,7 @@ void ProcessTreeWorkspace::promptMigrateProcess(int pid, const QString& defaultP
     clearErrorBanner();
     QPointer<ProcessTreeWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/migrate").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/migrate").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("path"), path.trimmed()}}),
         QStringLiteral("application/x-www-form-urlencoded"),
         [guard](const QByteArray&, int status, const QString& err) {
@@ -845,7 +846,7 @@ void ProcessTreeWorkspace::promptInjectProcess(int pid, const QString& name) {
     clearErrorBanner();
     QPointer<ProcessTreeWorkspace> guard(this);
     m_api->postRaw(
-        QStringLiteral("/agents/%1/inject").arg(m_beacon.id),
+        QStringLiteral("/agents/%1/inject").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({
             {QStringLiteral("pid"), QString::number(pid)},
             {QStringLiteral("tech"), tech.isEmpty() ? QStringLiteral("createremotethread") : tech},

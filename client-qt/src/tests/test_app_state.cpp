@@ -99,6 +99,31 @@ private slots:
         QCOMPARE(listenerSpy.count(), 1);
         QCOMPARE(state.listeners().size(), 1);
 
+        // Live server frames use type="listener_update" with listener_id, listener_type, and action.
+        state.handleWsFrame(QStringLiteral("listener_update"), QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("created")},
+            {QStringLiteral("listener_id"), QStringLiteral("2")},
+            {QStringLiteral("name"), QStringLiteral("http-aux")},
+            {QStringLiteral("listener_type"), QStringLiteral("http")},
+            {QStringLiteral("scheme"), QStringLiteral("http")},
+            {QStringLiteral("host"), QStringLiteral("127.0.0.1")},
+            {QStringLiteral("port"), 8080},
+            {QStringLiteral("enabled"), true},
+        });
+        QCOMPARE(listenerSpy.count(), 2);
+        QCOMPARE(state.listeners().size(), 2);
+        QCOMPARE(state.listeners().last().id, QStringLiteral("2"));
+        QCOMPARE(state.listeners().last().protocol, QStringLiteral("http"));
+        QCOMPARE(state.listeners().last().status, QStringLiteral("running"));
+
+        state.handleWsFrame(QStringLiteral("listener_update"), QJsonObject{
+            {QStringLiteral("action"), QStringLiteral("deleted")},
+            {QStringLiteral("listener_id"), QStringLiteral("2")},
+        });
+        QCOMPARE(listenerSpy.count(), 3);
+        QCOMPARE(state.listeners().size(), 1);
+        QCOMPARE(state.listeners().first().id, QStringLiteral("1"));
+
         for (int i = 0; i < 2005; ++i) {
             state.handleWsFrame(QStringLiteral("log"), QJsonObject{
                 {QStringLiteral("id"), QString::number(i)},

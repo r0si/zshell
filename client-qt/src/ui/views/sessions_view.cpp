@@ -854,8 +854,9 @@ void SessionsView::showSleepDialog(const QList<core::Beacon>& targets) {
     QPointer<SessionsView> guard(this);
     for (const core::Beacon& b : targets) {
         const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
         m_api->postJson(
-            QStringLiteral("/agents/%1/set_sleep").arg(b.id),
+            QStringLiteral("/agents/%1/set_sleep").arg(encodedId),
             payload,
             [guard, host](const QByteArray&, int status, const QString& err) {
                 if (!guard) {
@@ -889,8 +890,9 @@ void SessionsView::showNoteDialog(const QList<core::Beacon>& targets) {
     QPointer<SessionsView> guard(this);
     for (const core::Beacon& b : targets) {
         const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
         m_api->postJson(
-            QStringLiteral("/agents/%1/note").arg(b.id),
+            QStringLiteral("/agents/%1/note").arg(encodedId),
             payload,
             [guard, host](const QByteArray&, int status, const QString& err) {
                 if (!guard) {
@@ -991,8 +993,9 @@ void SessionsView::showTerminateDialog(const QList<core::Beacon>& targets) {
     QPointer<SessionsView> guard(this);
     for (const core::Beacon& b : targets) {
         const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
         m_api->postJson(
-            QStringLiteral("/agents/%1/%2").arg(b.id, actionEndpoint),
+            QStringLiteral("/agents/%1/%2").arg(encodedId, actionEndpoint),
             QJsonObject{},
             [guard, host, actionLabel](const QByteArray& body, int status, const QString& err) {
                 if (!guard) {
@@ -1047,7 +1050,8 @@ void SessionsView::showDeleteAgentDialog(const QList<core::Beacon>& targets) {
     QPointer<SessionsView> guard(this);
     for (const core::Beacon& b : targets) {
         const QString host = b.hostname.isEmpty() ? b.id : b.hostname;
-        m_api->deleteReq(QStringLiteral("/agents/%1").arg(b.id),
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(b.id));
+        m_api->deleteReq(QStringLiteral("/agents/%1").arg(encodedId),
                          [guard, host, id = b.id](const QByteArray&, int status, const QString& err) {
                              if (!guard) {
                                  return;

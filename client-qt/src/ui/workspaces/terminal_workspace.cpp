@@ -634,10 +634,10 @@ void TerminalWorkspace::submitCommand(const QString& cmd) {
             {QStringLiteral("command"), trimmed},
             {QStringLiteral("shell"), defaultShell},
         };
-        const QString beaconId = m_beacon.id;
+        const QString encodedBeaconId = QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id));
         QPointer<TerminalWorkspace> guard(this);
         m_api->postJson(
-            QStringLiteral("/agents/%1/command").arg(beaconId),
+            QStringLiteral("/agents/%1/command").arg(encodedBeaconId),
             payload,
             [guard](const QByteArray&, int status, const QString& err) {
                 if (!guard) {

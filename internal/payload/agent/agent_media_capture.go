@@ -131,12 +131,13 @@ func findMediaFFmpeg() string {
 // which is ignored.
 func parseMediaDSHowDevices(output string) (cameras, microphones []string) {
 	seen := map[string]bool{}
-	for _, line := range strings.Split(output, "\n") {
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimRight(rawLine, "\r\t ")
 		kind := ""
 		switch {
-		case strings.Contains(line, "(video)"):
+		case strings.HasSuffix(line, "(video)"):
 			kind = "camera"
-		case strings.Contains(line, "(audio)"):
+		case strings.HasSuffix(line, "(audio)"):
 			kind = "microphone"
 		default:
 			continue
@@ -168,7 +169,7 @@ func parseMediaDSHowDevices(output string) (cameras, microphones []string) {
 // of the microphone list; they carry speaker output, not room audio.
 func isLikelyLoopbackMicrophone(name string) bool {
 	lower := strings.ToLower(name)
-	for _, hint := range []string{"stereo mix", "立体声混音", "what u hear", "wave out mix", "virtual-audio-capturer", "virtual audio cable", "vb-audio cable"} {
+	for _, hint := range []string{"stereo mix", "立体声混音", "what u hear", "wave out mix", "virtual-audio-capturer", "virtual audio cable", "vb-audio cable", "blackhole", "loopback"} {
 		if strings.Contains(lower, hint) {
 			return true
 		}
@@ -180,7 +181,8 @@ func isLikelyLoopbackMicrophone(name string) bool {
 // AVFoundation device listing, keeping video and audio sections separate.
 func parseMediaAVFoundationDevices(output string) (cameras, microphones []mediaDeviceInfo) {
 	section := ""
-	for _, line := range strings.Split(output, "\n") {
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(rawLine)
 		lower := strings.ToLower(line)
 		if strings.Contains(lower, "video devices") {
 			section = "video"
@@ -193,20 +195,25 @@ func parseMediaAVFoundationDevices(output string) (cameras, microphones []mediaD
 		if section == "" {
 			continue
 		}
-		lb := strings.Index(line, "[")
-		if lb < 0 {
+		// Strip optional "[AVFoundation ... @ 0x...]" logger prefix if present.
+		rest := line
+		if strings.HasPrefix(rest, "[") {
+			if closeLog := strings.Index(rest, "]"); closeLog > 0 && strings.Contains(strings.ToLower(rest[:closeLog]), "avfoundation") {
+				rest = strings.TrimSpace(rest[closeLog+1:])
+			}
+		}
+		if !strings.HasPrefix(rest, "[") {
 			continue
 		}
-		rbRel := strings.Index(line[lb+1:], "]")
-		if rbRel <= 0 {
+		rb := strings.Index(rest, "]")
+		if rb <= 1 {
 			continue
 		}
-		rb := lb + 1 + rbRel
-		n, err := strconv.Atoi(strings.TrimSpace(line[lb+1 : rb]))
+		n, err := strconv.Atoi(strings.TrimSpace(rest[1:rb]))
 		if err != nil || n < 0 {
 			continue
 		}
-		name := strings.TrimSpace(line[rb+1:])
+		name := strings.TrimSpace(rest[rb+1:])
 		if name == "" {
 			continue
 		}

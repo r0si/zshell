@@ -80,7 +80,7 @@ func TestHandleMitreNavigator(t *testing.T) {
 		t.Fatalf("versions = %v", layer.Versions)
 	}
 
-	idPattern := regexp.MustCompile(`^T[0-9]{4}$`)
+	idPattern := regexp.MustCompile(`^T[0-9]{4}(?:\.[0-9]{3})?$`)
 	seen := map[string]bool{}
 	for _, tech := range layer.Techniques {
 		if !idPattern.MatchString(tech.TechniqueID) {
