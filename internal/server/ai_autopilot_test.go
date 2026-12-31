@@ -38,7 +38,7 @@ func aiAutoSSE(t *testing.T, toolRounds []string, final string) *string {
 	bodies := make([]string, 0, len(toolRounds)+1)
 	for _, tr := range toolRounds {
 		bodies = append(bodies,
-			sseData(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":`+tr+`}}]}}]}`)+
+			sseData(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":`+tr+`}]}}]}`)+
 				sseData(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)+sseData("[DONE]"))
 	}
 	bodies = append(bodies, sseData(`{"choices":[{"delta":{"content":`+strconvQuote(final)+`},"finish_reason":"stop"}]}`)+sseData("[DONE]"))
