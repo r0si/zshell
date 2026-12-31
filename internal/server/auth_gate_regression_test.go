@@ -48,8 +48,11 @@ func TestHandleRerunTaskRequiresOperator(t *testing.T) {
 	if code := call("not-a-role", true); code != http.StatusForbidden {
 		t.Fatalf("rerun as an unknown role = %d, want 403", code)
 	}
-	if code := call(db.RoleUser, true); code == http.StatusForbidden {
-		t.Fatal("rerun as user was refused")
+	if code := call(db.RoleUser, true); code != http.StatusForbidden {
+		t.Fatalf("rerun as user = %d, want 403 in single-admin mode", code)
+	}
+	if code := call(db.RoleAdmin, true); code == http.StatusForbidden {
+		t.Fatal("rerun as admin was refused")
 	}
 }
 
@@ -82,7 +85,7 @@ func TestUserCanViewScreenGate(t *testing.T) {
 		{"watch-viewer", false},
 		{"watch-blank", false},
 		{"watch-unknown", false},
-		{"watch-custom", true},
+		{"watch-custom", false},
 		{"nobody-at-all", false},
 	}
 	for _, tc := range cases {
@@ -92,14 +95,17 @@ func TestUserCanViewScreenGate(t *testing.T) {
 	}
 }
 
-// TestRoleGrantsOperatorCustomRole pins that an existing custom role passes the
-// gate; its write permission is enforced separately by the permission checks.
+// TestRoleGrantsOperatorCustomRole pins that in single-admin mode only the
+// built-in admin role passes the operator gate.
 func TestRoleGrantsOperatorCustomRole(t *testing.T) {
 	s := mustTenantServer(t)
 	if err := s.db.Create(&db.CustomRole{Name: "read-only-custom"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !s.roleGrantsOperator("read-only-custom") {
-		t.Fatal("existing custom role refused by the operator gate")
+	if s.roleGrantsOperator("read-only-custom") {
+		t.Fatal("custom role passed the single-admin operator gate")
+	}
+	if !s.roleGrantsOperator(db.RoleAdmin) {
+		t.Fatal("admin role refused by the operator gate")
 	}
 }

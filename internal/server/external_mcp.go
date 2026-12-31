@@ -423,6 +423,24 @@ func (l *mcpLimiter) allow(key string, perMin int, window time.Duration) bool {
 	cutoff := now.Add(-window)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.hits) > 64 {
+		for k, times := range l.hits {
+			if k == key {
+				continue
+			}
+			alive := times[:0]
+			for _, t := range times {
+				if t.After(cutoff) {
+					alive = append(alive, t)
+				}
+			}
+			if len(alive) == 0 {
+				delete(l.hits, k)
+			} else {
+				l.hits[k] = alive
+			}
+		}
+	}
 	kept := l.hits[key][:0]
 	for _, t := range l.hits[key] {
 		if t.After(cutoff) {

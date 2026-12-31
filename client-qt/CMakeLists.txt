@@ -138,7 +138,7 @@ endif()
 get_filename_component(_cxx_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
 
 function(zshell_configure_test test_name)
-    set(_env "QT_FORCE_STDERR_LOGGING=1" "QT_ASSUME_STDERR_HAS_CONSOLE=1")
+    set(_env "QT_QPA_PLATFORM=offscreen" "QT_FORCE_STDERR_LOGGING=1" "QT_ASSUME_STDERR_HAS_CONSOLE=1")
     if(WIN32)
         set(_path_mods "")
         if(_cxx_bin_dir)

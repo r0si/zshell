@@ -5,7 +5,7 @@ ROOT=$(git rev-parse --show-toplevel)
 echo "==> backend static gates"
 node "$ROOT/scripts/check-backend-gates.mjs"
 if [ -d "$ROOT/client-qt/build/windows-mingw-release" ]; then
-  echo "==> Qt 6 client build + tests (cmake --build && ctest)"
+  echo "==> Qt 6 client build + tests (headless offscreen)"
   cmake --build "$ROOT/client-qt/build/windows-mingw-release"
-  ctest --test-dir "$ROOT/client-qt/build/windows-mingw-release" --output-on-failure
+  QT_QPA_PLATFORM=offscreen ctest --test-dir "$ROOT/client-qt/build/windows-mingw-release" --output-on-failure
 fi

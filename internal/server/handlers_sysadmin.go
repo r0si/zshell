@@ -204,7 +204,7 @@ func (s *Server) handleSysadminProxy(c *gin.Context) {
 	if server == "" {
 		server = strings.TrimSpace(body["command"])
 	}
-	if len(server) > 512 || strings.ContainsAny(server, " |") {
+	if len(server) > 512 || strings.ContainsAny(server, " |\x00\r\n\\") {
 		respondError(c, http.StatusBadRequest, "proxy server must be host:port with a numeric port")
 		return
 	}
@@ -215,7 +215,7 @@ func (s *Server) handleSysadminProxy(c *gin.Context) {
 		hostPort = hostPort[i+3:]
 	}
 	host, port, splitErr := net.SplitHostPort(hostPort)
-	if splitErr != nil || host == "" {
+	if splitErr != nil || host == "" || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
 		respondError(c, http.StatusBadRequest, "proxy server must be host:port, e.g. 10.0.0.5:8080")
 		return
 	}

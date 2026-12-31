@@ -571,6 +571,7 @@ func (s *Server) handleUpdateListener(c *gin.Context) {
 	switch {
 	case !l.Enabled:
 		s.stopExtraListener(oldKey)
+		lhTracker.remove(l.ID)
 	case changed:
 		if !s.startListenerForRecord(&l, "updated") {
 			l.Status = "stopped"

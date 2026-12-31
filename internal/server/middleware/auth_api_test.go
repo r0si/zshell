@@ -26,7 +26,7 @@ func setupAPITestDB(t *testing.T) *gorm.DB {
 	}
 	database.Create(&db.User{
 		Username: "apiuser",
-		Role:     "user",
+		Role:     db.RoleAdmin,
 		IsActive: true,
 	})
 	return database

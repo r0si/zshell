@@ -316,7 +316,11 @@ func TestP2ApprovalPosture(t *testing.T) {
 			t.Errorf("task %q spec claims RequiresApproval", tt)
 		}
 		seedAgent(t, s, "agent-p2-"+tt)
-		task, err := s.createTask("agent-p2-"+tt, tt, "op", "", "", "", 0, 0)
+		data := ""
+		if tt == protocol.TaskTypeBrowserAutomationCmd {
+			data = "{}"
+		}
+		task, err := s.createTask("agent-p2-"+tt, tt, "op", "", data, "", 0, 0)
 		if err != nil {
 			t.Fatalf("createTask(%s): %v", tt, err)
 		}

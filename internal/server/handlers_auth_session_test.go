@@ -114,7 +114,7 @@ func TestHandleGetCurrentUser_Active(t *testing.T) {
 
 	user := db.User{
 		Username: "current-user",
-		Role:     "user",
+		Role:     db.RoleAdmin,
 		IsActive: true,
 	}
 	if err := database.Create(&user).Error; err != nil {
@@ -156,7 +156,7 @@ func TestHandleGetCurrentUser_ReturnsSessionExp(t *testing.T) {
 
 	user := db.User{
 		Username: "exp-user",
-		Role:     "user",
+		Role:     db.RoleAdmin,
 		IsActive: true,
 	}
 	if err := database.Create(&user).Error; err != nil {
@@ -198,7 +198,6 @@ func TestHandleGetCurrentUser_ReturnsPermissions(t *testing.T) {
 		role string
 		want []string
 	}{
-		{"built-in user role", db.RoleUser, db.GetPermissionsForRole(db.RoleUser)},
 		{"admin gets every permission", db.RoleAdmin, db.GetAllPermissions()},
 	}
 	for _, tc := range cases {
@@ -267,26 +266,8 @@ func TestHandleGetCurrentUser_CustomRolePermissions(t *testing.T) {
 
 	s.handleGetCurrentUser(c)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d; body=%s", w.Code, w.Body.String())
-	}
-	var resp struct {
-		Role        string   `json:"role"`
-		Permissions []string `json:"permissions"`
-	}
-	unmarshalData(t, w.Body.Bytes(), &resp)
-	if resp.Role != "blue-team" {
-		t.Errorf("expected role=blue-team, got %s", resp.Role)
-	}
-	want := []string{"agents.read", "audit.read"}
-	if len(resp.Permissions) != len(want) {
-		t.Fatalf("expected permissions %v, got %v", want, resp.Permissions)
-	}
-	for i := range want {
-		if resp.Permissions[i] != want[i] {
-			t.Errorf("expected permissions %v, got %v", want, resp.Permissions)
-			break
-		}
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for custom role in single-admin mode, got %d; body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -307,16 +288,8 @@ func TestHandleGetCurrentUser_UnknownRoleNoPermissions(t *testing.T) {
 
 	s.handleGetCurrentUser(c)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d; body=%s", w.Code, w.Body.String())
-	}
-	var resp struct {
-		Role        string   `json:"role"`
-		Permissions []string `json:"permissions"`
-	}
-	unmarshalData(t, w.Body.Bytes(), &resp)
-	if len(resp.Permissions) != 0 {
-		t.Errorf("expected no permissions for unknown role, got %v", resp.Permissions)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for unknown role in single-admin mode, got %d; body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -694,7 +667,7 @@ func TestHandleGetCurrentUser_SingleEnvelope(t *testing.T) {
 	database := newContractDB(t)
 	s := &Server{db: database}
 
-	user := db.User{Username: "envelope-user", Role: db.RoleUser, IsActive: true}
+	user := db.User{Username: "envelope-user", Role: db.RoleAdmin, IsActive: true}
 	if err := database.Create(&user).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}

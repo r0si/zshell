@@ -134,10 +134,11 @@ func TestKillAgentReportsApprovalStateHonestly(t *testing.T) {
 	if second.Message == "Kill command is waiting for a second operator's approval." {
 		t.Fatal("local-mode pending kill was reported as waiting for approval")
 	}
-	if err := s.db.First(&stored, second.TaskID).Error; err != nil {
+	var localStored db.Task
+	if err := s.db.First(&localStored, second.TaskID).Error; err != nil {
 		t.Fatalf("reload local kill task: %v", err)
 	}
-	if stored.Status != "pending" {
-		t.Fatalf("local-mode stored kill status = %q, want pending", stored.Status)
+	if localStored.Status != "pending" {
+		t.Fatalf("local-mode stored kill status = %q, want pending", localStored.Status)
 	}
 }

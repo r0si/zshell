@@ -895,14 +895,16 @@ bool MainWindow::isTrayActive() const {
 }
 
 void MainWindow::saveLayoutSettings() {
-    QSettings settings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope,
+                       QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     settings.setValue(QStringLiteral("MainWindow/geometry"), saveGeometry());
     settings.setValue(QStringLiteral("MainWindow/navExpanded"), m_navExpanded);
     settings.setValue(QStringLiteral("MainWindow/currentDomainV4"), static_cast<int>(m_currentDomain));
 }
 
 void MainWindow::restoreLayoutSettings() {
-    QSettings settings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope,
+                       QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     const QByteArray geom = settings.value(QStringLiteral("MainWindow/geometry")).toByteArray();
     if (!geom.isEmpty()) {
         restoreGeometry(geom);

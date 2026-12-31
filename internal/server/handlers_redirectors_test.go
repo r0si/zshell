@@ -110,7 +110,7 @@ func TestRedirectorListNeverReturnsSSHCredentials(t *testing.T) {
 	seedRedirector(t, s, 1, "mine", "10.0.0.5")
 	seedRedirector(t, s, 2, "theirs", "10.0.0.6")
 
-	c, w := redirectorCtx(s, t, "rd-list", "user", 1)
+	c, w := redirectorCtx(s, t, "rd-list", "admin", 1)
 	s.handleRedirectorList(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
@@ -193,7 +193,7 @@ func TestRedirectorListIsTenantScoped(t *testing.T) {
 	seedRedirector(t, s, 2, "theirs", "10.0.0.6")
 	seedRedirector(t, s, 0, "legacy", "10.0.0.7")
 
-	c, w := redirectorCtx(s, t, "rd-scope", "user", 1)
+	c, w := redirectorCtx(s, t, "rd-scope", "admin", 1)
 	s.handleRedirectorList(c)
 	if strings.Contains(w.Body.String(), "theirs") || strings.Contains(w.Body.String(), "10.0.0.6") {
 		t.Fatalf("another tenant's redirector leaked: %s", w.Body.String())
@@ -206,7 +206,7 @@ func TestRedirectorListIsTenantScoped(t *testing.T) {
 	}
 
 	// Unscoped operators keep the fleet-wide view.
-	c2, w2 := redirectorCtx(s, t, "rd-global", "user", 0)
+	c2, w2 := redirectorCtx(s, t, "rd-global", "admin", 0)
 	s.handleRedirectorList(c2)
 	var global struct {
 		Total int `json:"total"`
@@ -223,7 +223,7 @@ func TestRedirectorCreateStampsCallerTenant(t *testing.T) {
 	s := mustTenantServer(t)
 
 	body := `{"name":"front","host":"203.0.113.9","type":"nginx","ssh_user":"deploy","ssh_key":"KEY"}`
-	c, w := redirectorJSONCtx(s, t, "rd-create", "user", 8, body)
+	c, w := redirectorJSONCtx(s, t, "rd-create", "admin", 8, body)
 	s.handleRedirectorCreate(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
@@ -251,7 +251,7 @@ func TestRedirectorCreateStampsCallerTenant(t *testing.T) {
 func TestRedirectorCreateRejectsIncompleteBody(t *testing.T) {
 	s := mustTenantServer(t)
 	for _, body := range []string{`{}`, `{"name":"x"}`, `{"host":"h"}`, `{"name":"","host":""}`, `{"name":`} {
-		c, w := redirectorJSONCtx(s, t, "rd-create", "user", 1, body)
+		c, w := redirectorJSONCtx(s, t, "rd-create", "admin", 1, body)
 		s.handleRedirectorCreate(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body %s: status = %d, want 400", body, w.Code)
@@ -272,14 +272,14 @@ func TestRedirectorMutationsAreTenantScoped(t *testing.T) {
 	s := mustTenantServer(t)
 	foreign := seedRedirector(t, s, 2, "theirs", "10.0.0.6")
 
-	c, w := redirectorIDCtx(s, t, "rd-op", "user", 1, foreign.ID, http.MethodPut,
+	c, w := redirectorIDCtx(s, t, "rd-op", "admin", 1, foreign.ID, http.MethodPut,
 		`{"name":"pwned","ssh_user":"root","ssh_key":"ATTACKER-KEY"}`)
 	s.handleRedirectorUpdate(c)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("update: status = %d, want 404", w.Code)
 	}
 
-	c2, w2 := redirectorIDCtx(s, t, "rd-op", "user", 1, foreign.ID, http.MethodDelete, "")
+	c2, w2 := redirectorIDCtx(s, t, "rd-op", "admin", 1, foreign.ID, http.MethodDelete, "")
 	s.handleRedirectorDelete(c2)
 	if w2.Code != http.StatusNotFound {
 		t.Fatalf("delete: status = %d, want 404", w2.Code)
@@ -302,7 +302,7 @@ func TestRedirectorMutationsAreTenantScoped(t *testing.T) {
 func TestRedirectorDeleteReportsGhostID(t *testing.T) {
 	s := mustTenantServer(t)
 
-	c, w := redirectorIDCtx(s, t, "rd-op", "user", 1, 999999, http.MethodDelete, "")
+	c, w := redirectorIDCtx(s, t, "rd-op", "admin", 1, 999999, http.MethodDelete, "")
 	s.handleRedirectorDelete(c)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404 (%s)", w.Code, w.Body.String())
@@ -314,7 +314,7 @@ func TestRedirectorUpdateAppliesWithinTenant(t *testing.T) {
 	s := mustTenantServer(t)
 	rd := seedRedirector(t, s, 4, "front", "10.0.0.5")
 
-	c, w := redirectorIDCtx(s, t, "rd-op", "user", 4, rd.ID, http.MethodPut,
+	c, w := redirectorIDCtx(s, t, "rd-op", "admin", 4, rd.ID, http.MethodPut,
 		`{"name":"front-eu","type":"haproxy","config":"backend {}","ssh_user":"ops","ssh_port":2222,"status":"active"}`)
 	s.handleRedirectorUpdate(c)
 	if w.Code != http.StatusOK {
@@ -333,7 +333,7 @@ func TestRedirectorUpdateAppliesWithinTenant(t *testing.T) {
 	}
 
 	// Empty fields keep the stored values.
-	c2, w2 := redirectorIDCtx(s, t, "rd-op", "user", 4, rd.ID, http.MethodPut,
+	c2, w2 := redirectorIDCtx(s, t, "rd-op", "admin", 4, rd.ID, http.MethodPut,
 		`{"name":"","type":"","config":"","ssh_user":"","ssh_port":0,"status":""}`)
 	s.handleRedirectorUpdate(c2)
 	if w2.Code != http.StatusOK {
@@ -349,7 +349,7 @@ func TestRedirectorUpdateAppliesWithinTenant(t *testing.T) {
 	// A failing credential encryption must refuse the whole update rather than
 	// erase the stored one; the test server has no crypto.totp_key.
 	kept := stored.SSHPassword
-	c3, w3 := redirectorIDCtx(s, t, "rd-op", "user", 4, rd.ID, http.MethodPut,
+	c3, w3 := redirectorIDCtx(s, t, "rd-op", "admin", 4, rd.ID, http.MethodPut,
 		`{"ssh_password":"rotated-secret"}`)
 	s.handleRedirectorUpdate(c3)
 	if w3.Code != http.StatusInternalServerError {
@@ -370,7 +370,7 @@ func TestRedirectorUpdateRotatesSSHPasswordWithKey(t *testing.T) {
 	s.cfg.Crypto.TotpKey = strings.Repeat("ab", 32)
 	rd := seedRedirector(t, s, 4, "front", "10.0.0.5")
 
-	c, w := redirectorIDCtx(s, t, "rd-op", "user", 4, rd.ID, http.MethodPut,
+	c, w := redirectorIDCtx(s, t, "rd-op", "admin", 4, rd.ID, http.MethodPut,
 		`{"ssh_password":"rotated-secret"}`)
 	s.handleRedirectorUpdate(c)
 	if w.Code != http.StatusOK {
@@ -393,7 +393,7 @@ func TestRedirectorUpdateRotatesSSHPasswordWithKey(t *testing.T) {
 	}
 
 	// An update that omits the password keeps it.
-	c2, w2 := redirectorIDCtx(s, t, "rd-op", "user", 4, rd.ID, http.MethodPut,
+	c2, w2 := redirectorIDCtx(s, t, "rd-op", "admin", 4, rd.ID, http.MethodPut,
 		`{"name":"front-eu"}`)
 	s.handleRedirectorUpdate(c2)
 	if w2.Code != http.StatusOK {
@@ -414,7 +414,7 @@ func TestRedirectorCreateRefusesUnencryptablePassword(t *testing.T) {
 	s := mustTenantServer(t)
 	s.cfg.Crypto.TotpKey = "not-a-hex-key"
 
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1,
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1,
 		`{"name":"front","host":"203.0.113.9","ssh_password":"hunter2"}`)
 	s.handleRedirectorCreate(c)
 	if w.Code != http.StatusInternalServerError {
@@ -429,7 +429,7 @@ func TestRedirectorCreateRefusesUnencryptablePassword(t *testing.T) {
 	}
 
 	// The same body without a password is accepted with no credential stored.
-	c2, w2 := redirectorJSONCtx(s, t, "rd-op", "user", 1,
+	c2, w2 := redirectorJSONCtx(s, t, "rd-op", "admin", 1,
 		`{"name":"front","host":"203.0.113.9"}`)
 	s.handleRedirectorCreate(c2)
 	if w2.Code != http.StatusOK {
@@ -447,14 +447,14 @@ func TestRedirectorTestSSHRequiresOwnedRedirector(t *testing.T) {
 	foreign := seedRedirector(t, s, 2, "theirs", "198.51.100.7")
 
 	// An unregistered host is refused without dialling.
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, `{"host":"203.0.113.1","port":22}`)
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, `{"host":"203.0.113.1","port":22}`)
 	s.handleRedirectorTestSSH(c)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("unregistered host: status = %d, want 404 (%s)", w.Code, w.Body.String())
 	}
 
 	// Another tenant's redirector host is equally invisible.
-	c2, w2 := redirectorJSONCtx(s, t, "rd-op", "user", 1,
+	c2, w2 := redirectorJSONCtx(s, t, "rd-op", "admin", 1,
 		fmt.Sprintf(`{"host":%q,"port":%d}`, foreign.Host, foreign.SSHPort))
 	s.handleRedirectorTestSSH(c2)
 	if w2.Code != http.StatusNotFound {
@@ -462,7 +462,7 @@ func TestRedirectorTestSSHRequiresOwnedRedirector(t *testing.T) {
 	}
 
 	// A port that does not match the stored redirector does not resolve either.
-	c3, w3 := redirectorJSONCtx(s, t, "rd-op", "user", 1, `{"host":"198.51.100.7","port":2222}`)
+	c3, w3 := redirectorJSONCtx(s, t, "rd-op", "admin", 1, `{"host":"198.51.100.7","port":2222}`)
 	s.handleRedirectorTestSSH(c3)
 	if w3.Code != http.StatusNotFound {
 		t.Fatalf("mismatched port: status = %d, want 404 (%s)", w3.Code, w3.Body.String())
@@ -489,7 +489,7 @@ func TestRedirectorTestSSHProbesOwnedRedirector(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, fmt.Sprintf(`{"host":%q,"port":%d}`, host, port))
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, fmt.Sprintf(`{"host":%q,"port":%d}`, host, port))
 	s.handleRedirectorTestSSH(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
@@ -517,7 +517,7 @@ func TestRedirectorTestSSHReportsUnreachable(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, `{"host":"127.0.0.1","port":1}`)
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, `{"host":"127.0.0.1","port":1}`)
 	s.handleRedirectorTestSSH(c)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503 (%s)", w.Code, w.Body.String())
@@ -541,7 +541,7 @@ func TestRedirectorDeploySSHScopesActivation(t *testing.T) {
 		t.Fatalf("seed foreign: %v", err)
 	}
 
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, fmt.Sprintf(`{"host":%q,"port":%d,"type":"nginx"}`, host, port))
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, fmt.Sprintf(`{"host":%q,"port":%d,"type":"nginx"}`, host, port))
 	s.handleRedirectorDeploySSH(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
@@ -577,7 +577,7 @@ func TestRedirectorDeploySSHRequiresOwnedRedirector(t *testing.T) {
 	s := mustTenantServer(t)
 	foreign := seedRedirector(t, s, 2, "theirs", "198.51.100.7")
 
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1,
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1,
 		fmt.Sprintf(`{"host":%q,"port":%d}`, foreign.Host, foreign.SSHPort))
 	s.handleRedirectorDeploySSH(c)
 	if w.Code != http.StatusNotFound {
@@ -596,7 +596,7 @@ func TestRedirectorDeploySSHRequiresOwnedRedirector(t *testing.T) {
 // reaches the dial.
 func TestRedirectorDeploySSHMalformedBody(t *testing.T) {
 	s := mustTenantServer(t)
-	c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, `{"host":`)
+	c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, `{"host":`)
 	s.handleRedirectorDeploySSH(c)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (%s)", w.Code, w.Body.String())
@@ -631,7 +631,7 @@ func TestRedirectorGenerateRejectsInjection(t *testing.T) {
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
-			c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, tc.body)
+			c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, tc.body)
 			c.Params = gin.Params{{Key: "type", Value: "nginx"}}
 			s.handleRedirectorGenerate(c)
 			if w.Code != http.StatusBadRequest {
@@ -661,7 +661,7 @@ func TestRedirectorGenerateAcceptsValidInput(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.rdType+"/"+tc.body, func(t *testing.T) {
-			c, w := redirectorJSONCtx(s, t, "rd-op", "user", 1, tc.body)
+			c, w := redirectorJSONCtx(s, t, "rd-op", "admin", 1, tc.body)
 			c.Params = gin.Params{{Key: "type", Value: tc.rdType}}
 			s.handleRedirectorGenerate(c)
 			if w.Code != http.StatusOK {

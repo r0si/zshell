@@ -250,7 +250,19 @@ func (s *Server) converse(model, systemPrompt string, userMessages []chatMessage
 					} else if !send(sseEvent{"tool_start", tc.Function.Name}) {
 						return
 					}
-					if !send(sseEvent{"tool", fmt.Sprintf(`{"id":"%s","name":"%s","result":%s}`,
+					var toolResult interface{} = result
+					if json.Valid([]byte(result)) {
+						toolResult = json.RawMessage(result)
+					}
+					if payload, ok := marshalJSONSafe(map[string]interface{}{
+						"id":     tc.ID,
+						"name":   tc.Function.Name,
+						"result": toolResult,
+					}); ok {
+						if !send(sseEvent{"tool", string(payload)}) {
+							return
+						}
+					} else if !send(sseEvent{"tool", fmt.Sprintf(`{"id":%q,"name":%q,"result":%s}`,
 						tc.ID, tc.Function.Name, result)}) {
 						return
 					}

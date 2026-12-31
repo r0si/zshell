@@ -21,6 +21,7 @@ func TestProfileRotateCrossTenant404(t *testing.T) {
 	seedTenantAgent(t, s, "rot-x", 2)
 
 	c, w := privescCtx(s, t, "rot-viewer", `{"user_agent":"UA","c2_url":"https://x.invalid"}`)
+	c.Set("user_role", db.RoleAdmin)
 	c.Params = gin.Params{{Key: "id", Value: "rot-x"}}
 	s.handleProfileRotate(c)
 
@@ -38,6 +39,7 @@ func TestProfileRotateDispatchAndAttribution(t *testing.T) {
 	seedTenantAgent(t, s, "rot-ok", 1)
 
 	c, w := privescCtx(s, t, "rot-op", `{"user_agent":"UA","c2_url":"https://x.invalid"}`)
+	c.Set("user_role", db.RoleAdmin)
 	c.Params = gin.Params{{Key: "id", Value: "rot-ok"}}
 	s.handleProfileRotate(c)
 
@@ -85,6 +87,7 @@ func TestPushAgentConfigCrossTenant404(t *testing.T) {
 	seedTenantAgent(t, s, "cfg-x", 2)
 
 	c, w := privescCtx(s, t, "cfg-viewer", `{"sleep":30}`)
+	c.Set("user_role", db.RoleAdmin)
 	c.Params = gin.Params{{Key: "id", Value: "cfg-x"}}
 	s.handlePushAgentConfig(c)
 
@@ -101,6 +104,7 @@ func TestPushAgentConfigDispatchAndAttribution(t *testing.T) {
 	seedTenantAgent(t, s, "cfg-ok", 1)
 
 	c, w := privescCtx(s, t, "cfg-op", `{"sleep":42,"user_agent":"UA"}`)
+	c.Set("user_role", db.RoleAdmin)
 	c.Params = gin.Params{{Key: "id", Value: "cfg-ok"}}
 	s.handlePushAgentConfig(c)
 

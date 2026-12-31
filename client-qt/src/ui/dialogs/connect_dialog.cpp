@@ -112,7 +112,8 @@ void ConnectDialog::reject() {
 }
 
 QList<zshell::core::ConnectionProfile> ConnectDialog::loadSavedProfiles() {
-    QSettings settings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope,
+                       QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     const QByteArray raw = settings.value(QString::fromLatin1(kProfilesKey)).toByteArray();
     if (raw.isEmpty()) {
         return {};
@@ -142,7 +143,8 @@ void ConnectDialog::saveProfiles(const QList<zshell::core::ConnectionProfile>& p
             arr.append(p.toJson());
         }
     }
-    QSettings settings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope,
+                       QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     settings.setValue(QString::fromLatin1(kProfilesKey),
                       QJsonDocument(arr).toJson(QJsonDocument::Compact));
 }
@@ -199,7 +201,8 @@ void ConnectDialog::setupUi() {
     auto* localForm = new QFormLayout();
     localForm->setSpacing(10);
 
-    QSettings localSettings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+    QSettings localSettings(QSettings::defaultFormat(), QSettings::UserScope,
+                            QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     const QString savedDataDir =
         localSettings.value(QString::fromLatin1(kLocalDataDirKey)).toString().trimmed();
     const QString initialDataDir =
@@ -493,7 +496,8 @@ void ConnectDialog::onStartLocalClicked() {
 
     const QString dataDir = m_dataDirEdit->text().trimmed();
     if (!dataDir.isEmpty()) {
-        QSettings localSettings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+        QSettings localSettings(QSettings::defaultFormat(), QSettings::UserScope,
+                                QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
         localSettings.setValue(QString::fromLatin1(kLocalDataDirKey), dataDir);
     }
 

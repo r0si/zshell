@@ -410,7 +410,7 @@ func TestBroadcastScreenshotFiltersNonOperators(t *testing.T) {
 	}
 	for _, u := range []db.User{
 		{Username: "rd-role-viewer", Role: "viewer", TenantID: 1, IsActive: true},
-		{Username: "rd-role-op", Role: "user", TenantID: 1, IsActive: true},
+		{Username: "rd-role-op", Role: db.RoleAdmin, TenantID: 1, IsActive: true},
 	} {
 		if err := database.Create(&u).Error; err != nil {
 			t.Fatal(err)

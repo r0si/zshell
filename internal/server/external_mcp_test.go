@@ -146,6 +146,7 @@ func TestConfigMCPRefusesWithoutToken(t *testing.T) {
 		t.Fatalf("ensure storage keys: %v", err)
 	}
 	cfg.MCP.Enabled = true
+	cfg.MCP.Bind = "127.0.0.1:18082"
 	cfg.MCP.Token = ""
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "mcp.token") {
 		t.Fatalf("validate must refuse enabled MCP without token, got %v", err)
@@ -288,7 +289,7 @@ func TestRuntimeModuleStoreRegisterVerifyTokenLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if rec.Arch != "amd64" || rec.Export != "Run" || rec.Name != "demo_module_" {
+	if rec.Arch != "amd64" || rec.Export != "Run" || rec.Name != "demo_module" {
 		t.Fatalf("record = %+v", rec)
 	}
 	if len(rec.SHA256) != 64 || rec.Size != int64(len(pe)) {

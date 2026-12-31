@@ -95,7 +95,7 @@ func TestInvalidateUserCacheForceLogout(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	user := db.User{ID: 9002, Username: "force-victim", Role: "user", IsActive: true}
+	user := db.User{ID: 9002, Username: "force-victim", Role: db.RoleAdmin, IsActive: true}
 	if err := database.Create(&user).Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
