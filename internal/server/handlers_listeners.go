@@ -635,6 +635,7 @@ func (s *Server) handleDeleteListener(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "listener not found")
 		return
 	}
+	lhTracker.remove(l.ID)
 	s.broadcastListenerUpdate("deleted", &l)
 	s.LogAuditRecord(c, "listener_delete", "listener", id, l.Name+" "+l.Scheme, true, nil)
 	respond(c, gin.H{})
@@ -690,6 +691,7 @@ func (s *Server) handleDisableListener(c *gin.Context) {
 		return
 	}
 	s.stopExtraListener(listenerKey(&l))
+	lhTracker.remove(l.ID)
 	s.syncListenerProbe(&l)
 	s.broadcastListenerUpdate("disabled", &l)
 	s.LogAuditRecord(c, "listener_disable", "listener", id, l.Name+" "+l.Scheme, true, nil)

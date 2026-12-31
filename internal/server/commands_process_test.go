@@ -18,7 +18,7 @@ func procCtx(username, agentID, form string) (*gin.Context, *httptest.ResponseRe
 	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form))
 	c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	c.Set("user", username)
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	c.Params = gin.Params{{Key: "id", Value: agentID}}
 	return c, w
 }
@@ -68,7 +68,7 @@ func TestSimpleTaskHandlersDispatch(t *testing.T) {
 		t.Run(tc.name+"/cross-tenant", func(t *testing.T) {
 			s := mustTenantServer(t)
 			seedTenantAgent(t, s, "sp-x", 2)
-			if err := s.db.Create(&db.User{Username: "sp-op", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+			if err := s.db.Create(&db.User{Username: "sp-op", TenantID: 1, Role: "admin", IsActive: true}).Error; err != nil {
 				t.Fatalf("seed caller: %v", err)
 			}
 
@@ -83,7 +83,7 @@ func TestSimpleTaskHandlersDispatch(t *testing.T) {
 		t.Run(tc.name+"/same-tenant", func(t *testing.T) {
 			s := mustTenantServer(t)
 			seedTenantAgent(t, s, "sp-ok", 1)
-			if err := s.db.Create(&db.User{Username: "sp-op2", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+			if err := s.db.Create(&db.User{Username: "sp-op2", TenantID: 1, Role: "admin", IsActive: true}).Error; err != nil {
 				t.Fatalf("seed caller: %v", err)
 			}
 
@@ -163,7 +163,7 @@ func TestParamTaskHandlersDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := mustTenantServer(t)
 			seedTenantAgent(t, s, "pp-ok", 1)
-			if err := s.db.Create(&db.User{Username: "pp-op", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+			if err := s.db.Create(&db.User{Username: "pp-op", TenantID: 1, Role: "admin", IsActive: true}).Error; err != nil {
 				t.Fatalf("seed caller: %v", err)
 			}
 
@@ -196,7 +196,7 @@ func TestParamTaskHandlersDispatch(t *testing.T) {
 func TestParamTaskHandlersCrossTenant(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "pp-x", 2)
-	if err := s.db.Create(&db.User{Username: "pp-o", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+	if err := s.db.Create(&db.User{Username: "pp-o", TenantID: 1, Role: "admin", IsActive: true}).Error; err != nil {
 		t.Fatalf("seed caller: %v", err)
 	}
 
@@ -213,7 +213,7 @@ func TestParamTaskHandlersCrossTenant(t *testing.T) {
 func TestRegSetCarriesPathAndData(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "rs-ok", 1)
-	if err := s.db.Create(&db.User{Username: "rs-op", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+	if err := s.db.Create(&db.User{Username: "rs-op", TenantID: 1, Role: "admin", IsActive: true}).Error; err != nil {
 		t.Fatalf("seed caller: %v", err)
 	}
 
@@ -237,7 +237,7 @@ func TestRegSetCarriesPathAndData(t *testing.T) {
 func TestDownloadURLValidationPreserved(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "dl-ok", 1)
-	if err := s.db.Create(&db.User{Username: "dl-op", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+	if err := s.db.Create(&db.User{Username: "dl-op", TenantID: 1, Role: "admin", IsActive: true}).Error; err != nil {
 		t.Fatalf("seed caller: %v", err)
 	}
 

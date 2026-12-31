@@ -142,6 +142,9 @@ func TestPayloadHostTokenIsStableAndKeyBound(t *testing.T) {
 
 func TestConfigMCPRefusesWithoutToken(t *testing.T) {
 	cfg := config.DefaultConfig()
+	if err := cfg.EnsureStorageKeys(); err != nil {
+		t.Fatalf("ensure storage keys: %v", err)
+	}
 	cfg.MCP.Enabled = true
 	cfg.MCP.Token = ""
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "mcp.token") {
@@ -232,7 +235,8 @@ func TestMCPHTTPRequiresTokenOriginAndRejectsInvalidJSON(t *testing.T) {
 }
 
 func TestMCPCallToolNeedsExplicitConfirmForWriteTier(t *testing.T) {
-	m := &mcpServer{
+	// Without an explicit allowed_tools entry, write-tier tools are refused with -32602.
+	mUnlisted := &mcpServer{
 		token:   []byte("t"),
 		rate:    100,
 		maxConc: 2,
@@ -240,8 +244,22 @@ func TestMCPCallToolNeedsExplicitConfirmForWriteTier(t *testing.T) {
 	}
 	req := &mcpRequest{JSONRPC: "2.0", ID: []byte(`1`), Method: "tools/call", Params: []byte(`{"name":"execute_command","arguments":{"command":"whoami"}}`)}
 	rec := httptest.NewRecorder()
-	m.callTool(rec, req)
+	mUnlisted.callTool(rec, req)
 	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "-32602") || !strings.Contains(body, "allowed_tools") {
+		t.Fatalf("unlisted write-tier call must be refused, got %d %q", rec.Code, body)
+	}
+	// Even when explicitly allowlisted, write-tier tools require arguments.confirm=true (-32002).
+	m := &mcpServer{
+		token:   []byte("t"),
+		rate:    100,
+		maxConc: 2,
+		allowed: map[string]bool{"execute_command": true},
+		server:  &Server{},
+	}
+	rec = httptest.NewRecorder()
+	m.callTool(rec, req)
+	body = rec.Body.String()
 	if rec.Code != http.StatusOK || !strings.Contains(body, "-32002") || !strings.Contains(body, "confirm=true") {
 		t.Fatalf("write-tier call without confirm must be refused, got %d %q", rec.Code, body)
 	}

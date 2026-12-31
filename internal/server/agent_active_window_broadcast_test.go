@@ -40,7 +40,7 @@ func TestSteadyStateBeaconBroadcastsForegroundWindowOnlyWhenItChanges(t *testing
 	}
 	if err := s.db.Create(&db.Implant{
 		ID: "aw-live", TenantID: 1, Hostname: "h", Status: "online",
-		ActiveWindow: "Zshell Console 2.7.1", LastSeen: time.Now().Add(-time.Minute),
+		ActiveWindow: "Zshell Console 2.7.1", LastSeen: time.Now(),
 	}).Error; err != nil {
 		t.Fatalf("seed agent: %v", err)
 	}

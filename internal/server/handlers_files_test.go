@@ -67,7 +67,7 @@ func newFormContext(method, urlPath string, form *url.Values) (*httptest.Respons
 		req, _ = http.NewRequest(method, urlPath, nil)
 	}
 	c.Request = req
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	return w, c
 }
 

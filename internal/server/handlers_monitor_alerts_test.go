@@ -83,7 +83,7 @@ func TestAlertRuleListIsTenantScoped(t *testing.T) {
 	seedAlertRule(t, s, 2, "theirs", "agent_offline", true)
 	seedAlertRule(t, s, 0, "legacy", "memory_high", false)
 
-	c, w := alertCtx(s, t, "al-op", "operator", 1)
+	c, w := alertCtx(s, t, "al-op", "admin", 1)
 	s.handleGetAlertRules(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
@@ -98,7 +98,7 @@ func TestAlertRuleListIsTenantScoped(t *testing.T) {
 	}
 
 	// An unscoped operator keeps the fleet-wide view.
-	c2, w2 := alertCtx(s, t, "al-global", "operator", 0)
+	c2, w2 := alertCtx(s, t, "al-global", "admin", 0)
 	s.handleGetAlertRules(c2)
 	var global struct {
 		Total int64 `json:"total"`
@@ -117,7 +117,7 @@ func TestAlertRuleCreateStampsCallerTenant(t *testing.T) {
 	// A body smuggling id/tenant_id must not stick: the allowlist bind drops
 	// both and the tenant comes from the authenticated operator.
 	body := `{"id":4242,"tenant_id":99,"name":"cpu","type":"cpu_high","threshold":85}`
-	c, w := alertJSONCtx(s, t, "al-op", "operator", 7, body)
+	c, w := alertJSONCtx(s, t, "al-op", "admin", 7, body)
 	s.handleCreateAlertRule(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
@@ -150,7 +150,7 @@ func TestAlertRuleCreateStampsCallerTenant(t *testing.T) {
 func TestAlertRuleCreateHonoursExplicitEnabled(t *testing.T) {
 	s := mustTenantServer(t)
 
-	c, w := alertJSONCtx(s, t, "al-op", "operator", 1, `{"name":"m","type":"memory_high","enabled":false}`)
+	c, w := alertJSONCtx(s, t, "al-op", "admin", 1, `{"name":"m","type":"memory_high","enabled":false}`)
 	s.handleCreateAlertRule(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", w.Code, w.Body.String())
@@ -169,7 +169,7 @@ func TestAlertRuleCreateHonoursExplicitEnabled(t *testing.T) {
 func TestAlertRuleCreateRejectsIncompleteBody(t *testing.T) {
 	s := mustTenantServer(t)
 	for _, body := range []string{`{}`, `{"name":"x"}`, `{"type":"cpu_high"}`, `{"name":"","type":""}`, `{"name":`} {
-		c, w := alertJSONCtx(s, t, "al-op", "operator", 1, body)
+		c, w := alertJSONCtx(s, t, "al-op", "admin", 1, body)
 		s.handleCreateAlertRule(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body %s: status = %d, want 400", body, w.Code)
@@ -190,7 +190,7 @@ func TestAlertRuleMutationsAreTenantScoped(t *testing.T) {
 	s := mustTenantServer(t)
 	foreign := seedAlertRule(t, s, 2, "theirs", "agent_offline", true)
 
-	c, w := alertCtxFor(s, t, "al-op", "operator", 1, foreign.ID)
+	c, w := alertCtxFor(s, t, "al-op", "admin", 1, foreign.ID)
 	c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"name":"pwned","threshold":1}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	s.handleUpdateAlertRule(c)
@@ -198,7 +198,7 @@ func TestAlertRuleMutationsAreTenantScoped(t *testing.T) {
 		t.Fatalf("update: status = %d, want 404", w.Code)
 	}
 
-	c2, w2 := alertCtxFor(s, t, "al-op", "operator", 1, foreign.ID)
+	c2, w2 := alertCtxFor(s, t, "al-op", "admin", 1, foreign.ID)
 	c2.Request = httptest.NewRequest(http.MethodDelete, "/", nil)
 	s.handleDeleteAlertRule(c2)
 	if w2.Code != http.StatusNotFound {
@@ -221,7 +221,7 @@ func TestAlertRuleDeleteReportsPhantomSuccess(t *testing.T) {
 	s := mustTenantServer(t)
 
 	for _, id := range []uint{999999} {
-		c, w := alertCtxFor(s, t, "al-op", "operator", 1, id)
+		c, w := alertCtxFor(s, t, "al-op", "admin", 1, id)
 		c.Request = httptest.NewRequest(http.MethodDelete, "/", nil)
 		s.handleDeleteAlertRule(c)
 		if w.Code != http.StatusNotFound {
@@ -236,7 +236,7 @@ func TestAlertRuleUpdateAppliesWithinTenant(t *testing.T) {
 	s := mustTenantServer(t)
 	rule := seedAlertRule(t, s, 4, "cpu", "cpu_high", true)
 
-	c, w := alertCtxFor(s, t, "al-op", "operator", 4, rule.ID)
+	c, w := alertCtxFor(s, t, "al-op", "admin", 4, rule.ID)
 	c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"name":"cpu tuned","threshold":42.5,"enabled":false,"description":"d"}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	s.handleUpdateAlertRule(c)
@@ -255,7 +255,7 @@ func TestAlertRuleUpdateAppliesWithinTenant(t *testing.T) {
 	}
 
 	// An empty name/description keeps the existing values.
-	c2, w2 := alertCtxFor(s, t, "al-op", "operator", 4, rule.ID)
+	c2, w2 := alertCtxFor(s, t, "al-op", "admin", 4, rule.ID)
 	c2.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"name":"","description":"","threshold":50,"enabled":true}`))
 	c2.Request.Header.Set("Content-Type", "application/json")
 	s.handleUpdateAlertRule(c2)
@@ -281,7 +281,7 @@ func TestAlertListIsTenantScoped(t *testing.T) {
 	seedAlert(t, s, 1, rule.ID, "critical", "mine-agent", "victim-pc-1")
 	seedAlert(t, s, 2, rule.ID, "critical", "their-agent", "victim-pc-2")
 
-	c, w := alertCtx(s, t, "al-op", "operator", 1)
+	c, w := alertCtx(s, t, "al-op", "admin", 1)
 	s.handleGetAlerts(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
@@ -306,7 +306,7 @@ func TestAlertListFiltersCombine(t *testing.T) {
 		t.Fatalf("resolve foreign alert: %v", err)
 	}
 
-	c, w := alertCtx(s, t, "al-op", "operator", 1)
+	c, w := alertCtx(s, t, "al-op", "admin", 1)
 	c.Request = httptest.NewRequest(http.MethodGet, "/?status=active&severity=critical", nil)
 	s.handleGetAlerts(c)
 	if w.Code != http.StatusOK {
@@ -334,7 +334,7 @@ func TestAlertStatusMutationsAreTenantScoped(t *testing.T) {
 		"acknowledge": (*Server).handleAcknowledgeAlert,
 		"resolve":     (*Server).handleResolveAlert,
 	} {
-		c, w := alertCtxFor(s, t, "al-op", "operator", 1, foreign.ID)
+		c, w := alertCtxFor(s, t, "al-op", "admin", 1, foreign.ID)
 		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 		invoke(s, c)
 		if w.Code != http.StatusNotFound {
@@ -359,7 +359,7 @@ func TestAlertStatusMutationsApplyWithinTenant(t *testing.T) {
 	rule := seedAlertRule(t, s, 1, "offline", "agent_offline", true)
 	alert := seedAlert(t, s, 1, rule.ID, "critical", "a1", "host-a")
 
-	c, w := alertCtxFor(s, t, "al-op", "operator", 1, alert.ID)
+	c, w := alertCtxFor(s, t, "al-op", "admin", 1, alert.ID)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	s.handleAcknowledgeAlert(c)
 	if w.Code != http.StatusOK {
@@ -373,7 +373,7 @@ func TestAlertStatusMutationsApplyWithinTenant(t *testing.T) {
 		t.Fatalf("status = %q, want acknowledged", stored.Status)
 	}
 
-	c2, w2 := alertCtxFor(s, t, "al-op", "operator", 1, alert.ID)
+	c2, w2 := alertCtxFor(s, t, "al-op", "admin", 1, alert.ID)
 	c2.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	s.handleResolveAlert(c2)
 	if w2.Code != http.StatusOK {
@@ -404,7 +404,7 @@ func TestAlertStatsAreTenantScoped(t *testing.T) {
 	seedAlert(t, s, 2, rule.ID, "critical", "b1", "host-x")
 	seedAlert(t, s, 2, rule.ID, "critical", "b2", "host-y")
 
-	c, w := alertCtx(s, t, "al-op", "operator", 1)
+	c, w := alertCtx(s, t, "al-op", "admin", 1)
 	s.handleGetAlertStats(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
@@ -423,7 +423,7 @@ func TestAlertStatsAreTenantScoped(t *testing.T) {
 	}
 
 	// The unscoped operator keeps the fleet-wide numbers.
-	c2, w2 := alertCtx(s, t, "al-global", "operator", 0)
+	c2, w2 := alertCtx(s, t, "al-global", "admin", 0)
 	s.handleGetAlertStats(c2)
 	var global struct {
 		Active int64 `json:"active"`
@@ -441,7 +441,7 @@ func TestAlertStatsFailClosedWithoutTenant(t *testing.T) {
 	rule := seedAlertRule(t, s, 1, "offline", "agent_offline", true)
 	seedAlert(t, s, 1, rule.ID, "critical", "a1", "host-a")
 
-	c, w := alertCtx(s, t, "al-ghost", "operator", 1)
+	c, w := alertCtx(s, t, "al-ghost", "admin", 1)
 	// Poison the cached resolution so resolveTenant reports a failed lookup,
 	// exactly as a deleted/stale identity row would.
 	c.Set(tenantIDContextKey, tenantResolution{ok: false})

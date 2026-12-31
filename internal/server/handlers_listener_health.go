@@ -78,6 +78,13 @@ func (t *listenerHealthTracker) observe(h *listenerHealth) {
 	t.state[h.ListenerID] = h
 }
 
+// remove immediately drops a deleted or disabled listener from the API snapshot.
+func (t *listenerHealthTracker) remove(id uint) {
+	t.mu.Lock()
+	delete(t.state, id)
+	t.mu.Unlock()
+}
+
 // prune removes disabled or deleted listeners from the API snapshot.
 func (t *listenerHealthTracker) prune(active map[uint]struct{}) {
 	t.mu.Lock()

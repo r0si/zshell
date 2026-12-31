@@ -35,7 +35,7 @@ func jwtPostContext() (*httptest.ResponseRecorder, *gin.Context) {
 	c, _ := gin.CreateTestContext(w)
 	req, _ := http.NewRequest(http.MethodPost, "/api/settings/jwt/regenerate", strings.NewReader(""))
 	c.Request = req
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	return w, c
 }
 

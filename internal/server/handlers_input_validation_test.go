@@ -19,7 +19,7 @@ func TestHandleSocks_RejectsInvalidPort(t *testing.T) {
 		c.Request, _ = http.NewRequest(http.MethodPost, "/agents/a1/socks",
 			strings.NewReader("port="+port))
 		c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		c.Set("user_role", "operator")
+		c.Set("user_role", "admin")
 		c.Params = gin.Params{{Key: "id", Value: "a1"}}
 		s.handleSocks(c)
 		if w.Code != http.StatusBadRequest {

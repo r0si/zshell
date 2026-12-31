@@ -355,7 +355,7 @@ func TestCookieProxyHandlersAreTenantScoped(t *testing.T) {
 			seedTenantAgent(t, s, "cp-foreign", 2)
 			seedCookieJar(t, s, "cp-foreign", sampleJarOutput)
 
-			c, w := cookieProxyCtx(s, t, "cp-op", "operator", 1, "cp-foreign")
+			c, w := cookieProxyCtx(s, t, "cp-op", "admin", 1, "cp-foreign")
 			tc.invoke(s, c)
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("status = %d body = %s, want 404 for another tenant's agent", w.Code, w.Body.String())
@@ -398,7 +398,7 @@ func TestCookieProxyStatusAndJarForOwnAgent(t *testing.T) {
 	seedTenantAgent(t, s, "cp-own", 1)
 	seedCookieJar(t, s, "cp-own", sampleJarOutput)
 
-	c, w := cookieProxyCtx(s, t, "cp-op", "operator", 1, "cp-own")
+	c, w := cookieProxyCtx(s, t, "cp-op", "admin", 1, "cp-own")
 	s.handleCookieProxyStatus(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status endpoint: %d %s", w.Code, w.Body.String())
@@ -416,7 +416,7 @@ func TestCookieProxyStatusAndJarForOwnAgent(t *testing.T) {
 		t.Fatalf("cookies = %d, want the seeded jar's single entry", statusBody.Cookies)
 	}
 
-	c2, w2 := cookieProxyCtx(s, t, "cp-op", "operator", 1, "cp-own")
+	c2, w2 := cookieProxyCtx(s, t, "cp-op", "admin", 1, "cp-own")
 	s.handleCookieProxyJar(c2)
 	if w2.Code != http.StatusOK {
 		t.Fatalf("jar endpoint: %d %s", w2.Code, w2.Body.String())
@@ -431,7 +431,7 @@ func TestCookieProxyStatusAndJarForOwnAgent(t *testing.T) {
 	}
 
 	// The Netscape export is a file download of the same material.
-	c3, w3 := cookieProxyCtx(s, t, "cp-op", "operator", 1, "cp-own")
+	c3, w3 := cookieProxyCtx(s, t, "cp-op", "admin", 1, "cp-own")
 	s.handleCookieProxyNetscape(c3)
 	if w3.Code != http.StatusOK {
 		t.Fatalf("netscape endpoint: %d", w3.Code)
@@ -448,7 +448,7 @@ func TestCookieProxyStopWithoutProxyEngine(t *testing.T) {
 	seedTenantAgent(t, s, "cp-none", 1)
 	s.cookieProxy = nil
 
-	c, w := cookieProxyCtx(s, t, "cp-op", "operator", 1, "cp-none")
+	c, w := cookieProxyCtx(s, t, "cp-op", "admin", 1, "cp-none")
 	s.handleCookieProxyStop(c)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
@@ -462,7 +462,7 @@ func TestCookieProxyStartRejectsInvalidPort(t *testing.T) {
 	seedTenantAgent(t, s, "cp-port", 1)
 
 	for _, form := range []string{"port=notanumber", "port=-1", "port=70000"} {
-		c, w := cookieProxyCtx(s, t, "cp-op", "operator", 1, "cp-port")
+		c, w := cookieProxyCtx(s, t, "cp-op", "admin", 1, "cp-port")
 		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form))
 		c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		s.handleCookieProxyStart(c)

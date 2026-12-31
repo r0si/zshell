@@ -138,6 +138,7 @@ endif()
 get_filename_component(_cxx_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
 
 function(zshell_configure_test test_name)
+    set(_env "QT_FORCE_STDERR_LOGGING=1" "QT_ASSUME_STDERR_HAS_CONSOLE=1")
     if(WIN32)
         set(_path_mods "")
         if(_cxx_bin_dir)
@@ -148,10 +149,13 @@ function(zshell_configure_test test_name)
         endif()
         if(_path_mods)
             set_tests_properties(${test_name} PROPERTIES
+                ENVIRONMENT "${_env}"
                 ENVIRONMENT_MODIFICATION "${_path_mods}"
             )
+            return()
         endif()
     endif()
+    set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "${_env}")
 endfunction()
 
 add_executable(test_smoke

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/r0si/zshell/internal/config"
 	"github.com/r0si/zshell/internal/crypto"
 	"github.com/r0si/zshell/internal/server/middleware"
 )
@@ -144,14 +145,32 @@ func (s *Server) syncCryptoKeys() error {
 }
 
 func (s *Server) syncCSRFSecret() error {
-	return middleware.InitCSRFSecret(s.cfg)
+	s.configMu.RLock()
+	cryptoSnap := s.cfg.Crypto
+	s.configMu.RUnlock()
+	cfgSnap := config.Config{Crypto: cryptoSnap}
+	return middleware.InitCSRFSecret(&cfgSnap)
 }
 
 // syncJWTSecret reinstalls the signing key (with rotation grace) and the
 // cookie/TLS flags derived from it. Callers: server.jwt_secret,
 // server.cookie_domain, server.require_tls_for_auth.
 func (s *Server) syncJWTSecret() error {
-	return middleware.InitJWTSecret(s.cfg, "")
+	s.configMu.RLock()
+	serverSnap := s.cfg.Server
+	s.configMu.RUnlock()
+	cfgSnap := config.Config{Server: serverSnap}
+	if err := middleware.InitJWTSecret(&cfgSnap, ""); err != nil {
+		return err
+	}
+	if cfgSnap.Server.JWTSecret != serverSnap.JWTSecret {
+		s.configMu.Lock()
+		if s.cfg != nil && s.cfg.Server.JWTSecret == serverSnap.JWTSecret {
+			s.cfg.Server.JWTSecret = cfgSnap.Server.JWTSecret
+		}
+		s.configMu.Unlock()
+	}
+	return nil
 }
 
 // syncRegSecrets rebuilds the v3 registration-secret store from a rotated

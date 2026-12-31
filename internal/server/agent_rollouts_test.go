@@ -197,17 +197,19 @@ func TestRolloutWaveAdvanceRequiresVersionConfirmation(t *testing.T) {
 	if err := s.advanceRolloutLocked(&ro2, now); err != nil {
 		t.Fatalf("advance2: %v", err)
 	}
-	if err := s.db.First(&got, ro2.ID).Error; err != nil {
+	var got2 db.AgentRollout
+	if err := s.db.First(&got2, ro2.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != rolloutStatusCompleted {
-		t.Fatalf("confirmed rollout status = %q, want completed (reason=%s)", got.Status, got.Reason)
+	if got2.Status != rolloutStatusCompleted {
+		t.Fatalf("confirmed rollout status = %q, want completed (reason=%s)", got2.Status, got2.Reason)
 	}
-	if err := s.db.First(&ga, asg2.ID).Error; err != nil {
+	var ga2 db.AgentRolloutAssignment
+	if err := s.db.First(&ga2, asg2.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if ga.Status != assignmentSucceeded {
-		t.Fatalf("confirmed assignment status = %q, want succeeded", ga.Status)
+	if ga2.Status != assignmentSucceeded {
+		t.Fatalf("confirmed assignment status = %q, want succeeded", ga2.Status)
 	}
 }
 

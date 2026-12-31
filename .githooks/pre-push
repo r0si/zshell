@@ -1,10 +1,11 @@
 #!/bin/sh
-# Pre-push gate: Go backend static gates + Qt 6 Widgets client tests when configured.
+# Pre-push gate: Go backend static gates + Qt 6 Widgets client build/tests when configured.
 set -e
 ROOT=$(git rev-parse --show-toplevel)
 echo "==> backend static gates"
 node "$ROOT/scripts/check-backend-gates.mjs"
 if [ -d "$ROOT/client-qt/build/windows-mingw-release" ]; then
-  echo "==> Qt 6 client tests (ctest)"
+  echo "==> Qt 6 client build + tests (cmake --build && ctest)"
+  cmake --build "$ROOT/client-qt/build/windows-mingw-release"
   ctest --test-dir "$ROOT/client-qt/build/windows-mingw-release" --output-on-failure
 fi

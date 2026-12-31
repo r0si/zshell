@@ -391,7 +391,8 @@ void SettingsView::refreshConnectionSummary() {
         m_connWsLabel->setText(tr("离线"));
     }
 
-    QSettings settings(QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope,
+                       QString::fromLatin1(kSettingsOrg), QString::fromLatin1(kSettingsApp));
     const QByteArray raw = settings.value(QString::fromLatin1(kProfilesKey)).toByteArray();
     int profileCount = 0;
     if (!raw.isEmpty()) {

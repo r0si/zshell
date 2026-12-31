@@ -85,6 +85,7 @@ private:
 
     void setupUi();
     void reconcileTiles();
+    void rebuildTileIndex();
     void updateTile(Tile& tile);
     void onThumbnail(const QString& beaconId, const QPixmap& pixmap);
     void markTileFailed(const QString& beaconId, const QString& error);
@@ -110,6 +111,7 @@ private:
     PageHeader* m_header = nullptr;
 
     QList<Tile> m_tiles;
+    QHash<QString, qsizetype> m_tileIndex;
     QStringList m_order;
     QHash<QString, QPixmap> m_pix;
     QHash<QString, QString> m_errorText;

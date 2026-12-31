@@ -67,14 +67,14 @@ func TestRPortFwdRelayLifecycle(t *testing.T) {
 	form := url.Values{}
 	form.Set("lport", fmt.Sprint(port))
 	form.Set("target", "127.0.0.1:9")
-	c, w := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-agent", form)
+	c, w := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-agent", form)
 	s.handleRPortFwdRelayStart(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("start: status = %d body = %s", w.Code, w.Body.String())
 	}
 
 	// Status reports the relay for this agent.
-	c2, w2 := p0Ctx(s, t, "p0-op", "operator", 1, http.MethodGet, "p0-agent")
+	c2, w2 := p0Ctx(s, t, "p0-op", "admin", 1, http.MethodGet, "p0-agent")
 	c2.Params = gin.Params{{Key: "id", Value: "p0-agent"}}
 	s.handleRPortFwdStatus(c2)
 	if w2.Code != http.StatusOK {
@@ -85,7 +85,7 @@ func TestRPortFwdRelayLifecycle(t *testing.T) {
 	}
 
 	// The global feed includes it ...
-	c3, w3 := p0Ctx(s, t, "p0-op", "operator", 1, http.MethodGet, "")
+	c3, w3 := p0Ctx(s, t, "p0-op", "admin", 1, http.MethodGet, "")
 	s.handleRPortFwdGlobalStatus(c3)
 	if !strings.Contains(w3.Body.String(), "p0-agent") {
 		t.Fatalf("global status = %s, want the agent listed", w3.Body.String())
@@ -94,12 +94,12 @@ func TestRPortFwdRelayLifecycle(t *testing.T) {
 	// ... and it disappears after the stop.
 	stopForm := url.Values{}
 	stopForm.Set("lport", fmt.Sprint(port))
-	c4, w4 := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-agent", stopForm)
+	c4, w4 := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-agent", stopForm)
 	s.handleRPortFwdRelayStop(c4)
 	if w4.Code != http.StatusOK {
 		t.Fatalf("stop: %d %s", w4.Code, w4.Body.String())
 	}
-	c5, w5 := p0Ctx(s, t, "p0-op", "operator", 1, http.MethodGet, "")
+	c5, w5 := p0Ctx(s, t, "p0-op", "admin", 1, http.MethodGet, "")
 	s.handleRPortFwdGlobalStatus(c5)
 	if strings.Contains(w5.Body.String(), "p0-agent") {
 		t.Fatalf("global status = %s, want the relay gone", w5.Body.String())
@@ -147,7 +147,7 @@ func TestRPortFwdRelayGuards(t *testing.T) {
 			if tc.target != "" {
 				form.Set("target", tc.target)
 			}
-			c, w := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-guard", form)
+			c, w := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-guard", form)
 			s.handleRPortFwdRelayStart(c)
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400 (%s)", w.Code, w.Body.String())
@@ -173,14 +173,14 @@ func TestRPortFwdRelayDuplicateAndCeiling(t *testing.T) {
 	form := url.Values{}
 	form.Set("lport", fmt.Sprint(port))
 	form.Set("target", "127.0.0.1:9")
-	c, w := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-dup", form)
+	c, w := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-dup", form)
 	s.handleRPortFwdRelayStart(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("first start: %d %s", w.Code, w.Body.String())
 	}
 
 	// A second relay on the same port is refused.
-	c2, w2 := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-dup", form)
+	c2, w2 := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-dup", form)
 	s.handleRPortFwdRelayStart(c2)
 	if w2.Code != http.StatusBadRequest {
 		t.Fatalf("duplicate status = %d, want 400 (%s)", w2.Code, w2.Body.String())
@@ -195,7 +195,7 @@ func TestRPortFwdRelayDuplicateAndCeiling(t *testing.T) {
 	form2 := url.Values{}
 	form2.Set("lport", fmt.Sprint(other))
 	form2.Set("target", "127.0.0.1:9")
-	c3, w3 := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-dup", form2)
+	c3, w3 := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-dup", form2)
 	s.handleRPortFwdRelayStart(c3)
 	if w3.Code != http.StatusTooManyRequests {
 		t.Fatalf("ceiling status = %d, want 429 (%s)", w3.Code, w3.Body.String())
@@ -217,7 +217,7 @@ func TestRPortFwdStopReportsUnknownKey(t *testing.T) {
 
 	form := url.Values{}
 	form.Set("lport", "1081")
-	c, w := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-stop", form)
+	c, w := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-stop", form)
 	s.handleRPortFwdRelayStop(c)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404 (%s)", w.Code, w.Body.String())
@@ -247,7 +247,7 @@ func TestRPortFwdHandlersAreTenantScoped(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, w := p0FormCtx(s, t, "p0-op", "operator", 1, "p0-foreign", form)
+			c, w := p0FormCtx(s, t, "p0-op", "admin", 1, "p0-foreign", form)
 			tc.invoke(s, c)
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404 for another tenant's agent (%s)", w.Code, w.Body.String())
@@ -336,7 +336,7 @@ func TestNTLMRelayStatusHidesForeignAgents(t *testing.T) {
 	st.add(&ntlmRelaySession{ID: "s-2", AgentID: "ntlm-theirs", Target: "10.0.0.2:445"})
 
 	c, w := tenantScopedAdminContext(s, t, "ntlm-op", 1)
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 	s.ntlmRelays = st
 	s.handleNTLMRelayStatus(c)
@@ -374,7 +374,7 @@ func TestHandleCoerceRejectsBadInput(t *testing.T) {
 
 	for _, body := range []string{`{}`, `{"target":""}`, `not json`} {
 		c, w := tenantScopedAdminContext(s, t, "ntlm-op", 1)
-		c.Set("user_role", "operator")
+		c.Set("user_role", "admin")
 		c.Params = gin.Params{{Key: "id", Value: "ntlm-own"}}
 		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
@@ -474,14 +474,14 @@ func TestConcurrentRPortFwdLifecycle(t *testing.T) {
 				form := url.Values{}
 				form.Set("lport", fmt.Sprint(port))
 				form.Set("target", "127.0.0.1:9")
-				c, _ := p0FormCtx(s, t, operator, "operator", 1, agent, form)
+				c, _ := p0FormCtx(s, t, operator, "admin", 1, agent, form)
 				s.handleRPortFwdRelayStart(c)
 
 				c2, _ := tenantScopedAdminContext(s, t, operator, 1)
 				s.handleRPortFwdGlobalStatus(c2)
 				stop := url.Values{}
 				stop.Set("lport", fmt.Sprint(port))
-				c3, _ := p0FormCtx(s, t, operator, "operator", 1, agent, stop)
+				c3, _ := p0FormCtx(s, t, operator, "admin", 1, agent, stop)
 				s.handleRPortFwdRelayStop(c3)
 			}
 		}(worker)

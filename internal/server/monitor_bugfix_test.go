@@ -149,7 +149,7 @@ func TestResolvedAlertIsTerminal(t *testing.T) {
 	rule := seedAlertRule(t, s, 1, "offline", "agent_offline", true)
 	alert := seedAlert(t, s, 1, rule.ID, "critical", "term-a", "host-a")
 
-	c, w := alertCtxFor(s, t, "al-op", "operator", 1, alert.ID)
+	c, w := alertCtxFor(s, t, "al-op", "admin", 1, alert.ID)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	s.handleResolveAlert(c)
 	if w.Code != http.StatusOK {
@@ -157,7 +157,7 @@ func TestResolvedAlertIsTerminal(t *testing.T) {
 	}
 
 	// Acknowledging a resolved alert is refused instead of lying.
-	c, w = alertCtxFor(s, t, "al-op", "operator", 1, alert.ID)
+	c, w = alertCtxFor(s, t, "al-op", "admin", 1, alert.ID)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	s.handleAcknowledgeAlert(c)
 	if w.Code != http.StatusConflict {
@@ -172,7 +172,7 @@ func TestResolvedAlertIsTerminal(t *testing.T) {
 	}
 
 	// Repeating the current state succeeds quietly.
-	c, w = alertCtxFor(s, t, "al-op", "operator", 1, alert.ID)
+	c, w = alertCtxFor(s, t, "al-op", "admin", 1, alert.ID)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	s.handleResolveAlert(c)
 	if w.Code != http.StatusOK {

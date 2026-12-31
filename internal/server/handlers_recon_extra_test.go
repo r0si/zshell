@@ -37,7 +37,7 @@ func TestHandleUSBDropCreatesTask(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
 	c.Params = gin.Params{{Key: "id", Value: agent.ID}}
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	s.handleUSBDrop(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
@@ -66,7 +66,7 @@ func TestHandleFileHuntJSON(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
 	c.Params = gin.Params{{Key: "id", Value: agent.ID}}
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	s.handleFileHunt(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
@@ -95,7 +95,7 @@ func TestHandleWeChatHistoryEncodesContactJSON(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
 	c.Params = gin.Params{{Key: "id", Value: agent.ID}}
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	s.handleWeChatHistory(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
@@ -195,7 +195,7 @@ func TestHandleBrowserHistoryDefaultsAndRejectsUnknownFilter(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		c.Request = req
 		c.Params = gin.Params{{Key: "id", Value: agent.ID}}
-		c.Set("user_role", "operator")
+		c.Set("user_role", "admin")
 		s.handleBrowserHistory(c)
 		return w
 	}

@@ -157,7 +157,7 @@ func TestSIEMRuleMutationsRequireOperator(t *testing.T) {
 func TestSIEMRuleLifecycle(t *testing.T) {
 	s := mustTenantServer(t)
 
-	c, w := siemJSONCtx(s, t, "siem-op", "operator", http.MethodPost,
+	c, w := siemJSONCtx(s, t, "siem-op", "admin", http.MethodPost,
 		`{"name":"password spray","action":"login_failed","window_sec":300,"threshold":5,"alert_action":"siem_alert"}`, "")
 	s.handleCreateSIEMRule(c)
 	if w.Code != http.StatusOK {
@@ -172,7 +172,7 @@ func TestSIEMRuleLifecycle(t *testing.T) {
 		t.Fatalf("stored rule = %+v", created)
 	}
 
-	c2, w2 := siemCtx(s, t, "siem-op", "operator")
+	c2, w2 := siemCtx(s, t, "siem-op", "admin")
 	c2.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 	s.handleListSIEMRules(c2)
 	if w2.Code != http.StatusOK {
@@ -187,7 +187,7 @@ func TestSIEMRuleLifecycle(t *testing.T) {
 	}
 
 	id := strconvOf(created.ID)
-	c3, w3 := siemJSONCtx(s, t, "siem-op", "operator", http.MethodPut,
+	c3, w3 := siemJSONCtx(s, t, "siem-op", "admin", http.MethodPut,
 		`{"name":"spray tuned","action":"login_failed","window_sec":600,"threshold":9,"enabled":false,"alert_action":"siem_alert"}`, id)
 	s.handleUpdateSIEMRule(c3)
 	if w3.Code != http.StatusOK {
@@ -201,7 +201,7 @@ func TestSIEMRuleLifecycle(t *testing.T) {
 		t.Fatalf("stored rule after update = %+v", updated)
 	}
 
-	c4, w4 := siemJSONCtx(s, t, "siem-op", "operator", http.MethodPost, `{}`, id)
+	c4, w4 := siemJSONCtx(s, t, "siem-op", "admin", http.MethodPost, `{}`, id)
 	s.handleToggleSIEMRule(c4)
 	if w4.Code != http.StatusOK {
 		t.Fatalf("toggle: %d %s", w4.Code, w4.Body.String())
@@ -210,7 +210,7 @@ func TestSIEMRuleLifecycle(t *testing.T) {
 		t.Fatalf("body = %s, want the toggle re-enabled", w4.Body.String())
 	}
 
-	c5, w5 := siemJSONCtx(s, t, "siem-op", "operator", http.MethodDelete, "", id)
+	c5, w5 := siemJSONCtx(s, t, "siem-op", "admin", http.MethodDelete, "", id)
 	s.handleDeleteSIEMRule(c5)
 	if w5.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", w5.Code, w5.Body.String())
@@ -251,7 +251,7 @@ func TestSIEMRuleHandlersGhostID404(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, w := siemJSONCtx(s, t, "siem-op", "operator", tc.method, tc.body, "999999")
+			c, w := siemJSONCtx(s, t, "siem-op", "admin", tc.method, tc.body, "999999")
 			tc.invoke(s, c)
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404 (%s)", w.Code, w.Body.String())
@@ -275,7 +275,7 @@ func TestSIEMRuleCreateRejectsInvalidBody(t *testing.T) {
 		`{"name":`,
 		`not json`,
 	} {
-		c, w := siemJSONCtx(s, t, "siem-op", "operator", http.MethodPost, body, "")
+		c, w := siemJSONCtx(s, t, "siem-op", "admin", http.MethodPost, body, "")
 		s.handleCreateSIEMRule(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body %s: status = %d, want 400 (%s)", body, w.Code, w.Body.String())
@@ -295,7 +295,7 @@ func TestSIEMRuleCreateRejectsInvalidBody(t *testing.T) {
 func TestSIEMRuleCreateHonoursExplicitEnabled(t *testing.T) {
 	s := mustTenantServer(t)
 
-	c, w := siemJSONCtx(s, t, "siem-op", "operator", http.MethodPost,
+	c, w := siemJSONCtx(s, t, "siem-op", "admin", http.MethodPost,
 		`{"name":"disabled","action":"a","window_sec":60,"threshold":2,"enabled":false,"alert_action":"siem_alert"}`, "")
 	s.handleCreateSIEMRule(c)
 	if w.Code != http.StatusOK {
@@ -309,7 +309,7 @@ func TestSIEMRuleCreateHonoursExplicitEnabled(t *testing.T) {
 		t.Fatal("explicit enabled=false was ignored")
 	}
 
-	c2, w2 := siemJSONCtx(s, t, "siem-op", "operator", http.MethodPost,
+	c2, w2 := siemJSONCtx(s, t, "siem-op", "admin", http.MethodPost,
 		`{"name":"defaulted","action":"a","window_sec":60,"threshold":2,"alert_action":"siem_alert"}`, "")
 	s.handleCreateSIEMRule(c2)
 	if w2.Code != http.StatusOK {

@@ -133,7 +133,6 @@ func tagCreateContext(body string) (*httptest.ResponseRecorder, *gin.Context) {
 	c, _ := gin.CreateTestContext(w)
 	c.Set("user_role", db.RoleAdmin)
 	c.Request, _ = http.NewRequest(http.MethodPost, "/api/tags", bytes.NewReader([]byte(body)))
-	c.Set("user_role", "operator")
 	return w, c
 }
 

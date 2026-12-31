@@ -264,6 +264,10 @@ func (ph *payloadHost) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		ph.serveDecoy(w, r, http.StatusNotFound)
 		return
 	}
+	if r.URL.RawQuery != "" {
+		ph.serveDecoy(w, r, http.StatusNotFound)
+		return
+	}
 	trimmed := strings.TrimPrefix(r.URL.Path, "/")
 	if trimmed == "" || trimmed == ph.prefix || trimmed == ph.prefix+"/" {
 		if r.Method == http.MethodGet {

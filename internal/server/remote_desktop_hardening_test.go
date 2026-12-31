@@ -257,7 +257,7 @@ func newRemoteInputContext(agentID, body string) (*httptest.ResponseRecorder, *g
 	c, _ := gin.CreateTestContext(w)
 	c.Request, _ = http.NewRequest(http.MethodPost, "/api/agents/"+agentID+"/input", strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	c.Set("user_id", uint(1))
 	c.Params = gin.Params{{Key: "id", Value: agentID}}
 	return w, c

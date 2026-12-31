@@ -391,7 +391,7 @@ func TestHandleLogin_ClearTextPasswordAttempt(t *testing.T) {
 	s.db.Create(&db.User{
 		Username:     "cleartext-test",
 		PasswordHash: hash,
-		Role:         "user",
+		Role:         db.RoleAdmin,
 		IsActive:     true,
 	})
 

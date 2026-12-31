@@ -31,14 +31,14 @@ func (s *Server) handleGenerateDelivery(c *gin.Context) {
 	}
 	format := strings.ToLower(strings.TrimSpace(req.Format))
 	filename := strings.TrimSpace(req.Filename)
-	if filename != "" {
-		filename = filepath.Base(filename)
-	}
 	// A newline in a filename reaches the HTML download attribute and the ISO directory entry;
 	// keep these fields single-line and free of path separators before any builder sees them.
-	if strings.ContainsAny(filename, "\r\n\x00") || strings.ContainsAny(req.Command, "\x00") {
-		respondError(c, http.StatusBadRequest, "filename and command must be single-line text")
+	if strings.ContainsAny(filename, "\r\n\x00/\\") || strings.ContainsAny(req.Command, "\x00") {
+		respondError(c, http.StatusBadRequest, "filename and command must be single-line text without path separators")
 		return
+	}
+	if filename != "" {
+		filename = filepath.Base(filename)
 	}
 
 	var (

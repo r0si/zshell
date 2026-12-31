@@ -73,9 +73,9 @@ func TestTokenTaskHandlersDispatch(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				s := mustTenantServer(t)
 				seedTenantAgent(t, s, "tk-x", 2)
-				seedTokenOperator(t, s, "tk-op", 1, "operator")
+				seedTokenOperator(t, s, "tk-op", 1, "admin")
 
-				c, w := tenantTokenCtx(t, s, "tk-op", "operator", 1, "tk-x", "", forms[tc.name])
+				c, w := tenantTokenCtx(t, s, "tk-op", "admin", 1, "tk-x", "", forms[tc.name])
 				tc.invoke(s, c)
 
 				if w.Code != http.StatusNotFound {
@@ -112,9 +112,9 @@ func TestTokenTaskHandlersDispatch(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				s := mustTenantServer(t)
 				seedTenantAgent(t, s, "tk-ok", 1)
-				seedTokenOperator(t, s, "tk-op2", 1, "operator")
+				seedTokenOperator(t, s, "tk-op2", 1, "admin")
 
-				c, w := tenantTokenCtx(t, s, "tk-op2", "operator", 1, "tk-ok", "", forms[tc.name])
+				c, w := tenantTokenCtx(t, s, "tk-op2", "admin", 1, "tk-ok", "", forms[tc.name])
 				tc.invoke(s, c)
 
 				if w.Code != http.StatusOK {
@@ -156,9 +156,9 @@ func TestTokenStealValidatesPID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := mustTenantServer(t)
 			seedTenantAgent(t, s, "tk-pid", 1)
-			seedTokenOperator(t, s, "tk-op3", 1, "operator")
+			seedTokenOperator(t, s, "tk-op3", 1, "admin")
 
-			c, w := tenantTokenCtx(t, s, "tk-op3", "operator", 1, "tk-pid", "", tc.form)
+			c, w := tenantTokenCtx(t, s, "tk-op3", "admin", 1, "tk-pid", "", tc.form)
 			s.handleTokenSteal(c)
 
 			if w.Code != tc.code {
@@ -176,9 +176,9 @@ func TestTokenStealValidatesPID(t *testing.T) {
 func TestTokenStealCarriesPIDAndProcessName(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "tk-f", 1)
-	seedTokenOperator(t, s, "tk-op4", 1, "operator")
+	seedTokenOperator(t, s, "tk-op4", 1, "admin")
 
-	c, w := tenantTokenCtx(t, s, "tk-op4", "operator", 1, "tk-f", "", `pid=4242&process_name=lsass.exe`)
+	c, w := tenantTokenCtx(t, s, "tk-op4", "admin", 1, "tk-f", "", `pid=4242&process_name=lsass.exe`)
 	s.handleTokenSteal(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -199,8 +199,8 @@ func TestTokenMakeRequiresUserAndDefaultsLogonType(t *testing.T) {
 	t.Run("missing user", func(t *testing.T) {
 		s := mustTenantServer(t)
 		seedTenantAgent(t, s, "tk-m0", 1)
-		seedTokenOperator(t, s, "tk-op5", 1, "operator")
-		c, w := tenantTokenCtx(t, s, "tk-op5", "operator", 1, "tk-m0", "", `password=x`)
+		seedTokenOperator(t, s, "tk-op5", 1, "admin")
+		c, w := tenantTokenCtx(t, s, "tk-op5", "admin", 1, "tk-m0", "", `password=x`)
 		s.handleTokenMake(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status=%d body=%s, want 400", w.Code, w.Body.String())
@@ -214,9 +214,9 @@ func TestTokenMakeRequiresUserAndDefaultsLogonType(t *testing.T) {
 		forgecrypto.InitLootEncryption(tenantVisibilityMasterHex)
 		s := mustTenantServer(t)
 		seedTenantAgent(t, s, "tk-m1", 1)
-		seedTokenOperator(t, s, "tk-op6", 1, "operator")
+		seedTokenOperator(t, s, "tk-op6", 1, "admin")
 
-		c, w := tenantTokenCtx(t, s, "tk-op6", "operator", 1, "tk-m1", "", `user=DOMAIN%5Cadmin&password=hunter2`)
+		c, w := tenantTokenCtx(t, s, "tk-op6", "admin", 1, "tk-m1", "", `user=DOMAIN%5Cadmin&password=hunter2`)
 		s.handleTokenMake(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -255,7 +255,7 @@ func TestTokenMakeRequiresUserAndDefaultsLogonType(t *testing.T) {
 func TestTokenRevertDeactivatesEntries(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "tk-rv", 1)
-	seedTokenOperator(t, s, "tk-op7", 1, "operator")
+	seedTokenOperator(t, s, "tk-op7", 1, "admin")
 	for i := 0; i < 3; i++ {
 		if err := s.db.Create(&db.TokenEntry{AgentID: "tk-rv", Username: "u", Active: true}).Error; err != nil {
 			t.Fatalf("seed token: %v", err)
@@ -265,7 +265,7 @@ func TestTokenRevertDeactivatesEntries(t *testing.T) {
 		t.Fatalf("seed foreign token: %v", err)
 	}
 
-	c, w := tenantTokenCtx(t, s, "tk-op7", "operator", 1, "tk-rv", "", "")
+	c, w := tenantTokenCtx(t, s, "tk-op7", "admin", 1, "tk-rv", "", "")
 	s.handleTokenRevert(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -308,12 +308,12 @@ func TestHandleTokenDropGuards(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "tk-d", 1)
 	seedTenantAgent(t, s, "tk-x", 2)
-	seedTokenOperator(t, s, "tk-op9", 1, "operator")
+	seedTokenOperator(t, s, "tk-op9", 1, "admin")
 	entry := seedTokenEntry(t, s, "tk-d", "victim")
 	foreign := seedTokenEntry(t, s, "tk-x", "theirs")
 
 	// Cross-tenant agent: 404 and the row survives.
-	c, w := tenantTokenCtx(t, s, "tk-op9", "operator", 1, "tk-x", uintToStr(entry.ID), "")
+	c, w := tenantTokenCtx(t, s, "tk-op9", "admin", 1, "tk-x", uintToStr(entry.ID), "")
 	s.handleTokenDrop(c)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("foreign agent: status=%d, want 404", w.Code)
@@ -327,21 +327,21 @@ func TestHandleTokenDropGuards(t *testing.T) {
 	}
 
 	// Unparsable id.
-	c2, w2 := tenantTokenCtx(t, s, "tk-op9", "operator", 1, "tk-d", "abc", "")
+	c2, w2 := tenantTokenCtx(t, s, "tk-op9", "admin", 1, "tk-d", "abc", "")
 	s.handleTokenDrop(c2)
 	if w2.Code != http.StatusBadRequest {
 		t.Fatalf("bad id: status=%d, want 400", w2.Code)
 	}
 
 	// Token id belonging to a different agent of the same tenant.
-	c3, w3 := tenantTokenCtx(t, s, "tk-op9", "operator", 1, "tk-d", uintToStr(foreign.ID), "")
+	c3, w3 := tenantTokenCtx(t, s, "tk-op9", "admin", 1, "tk-d", uintToStr(foreign.ID), "")
 	s.handleTokenDrop(c3)
 	if w3.Code != http.StatusNotFound {
 		t.Fatalf("other agent's token: status=%d, want 404", w3.Code)
 	}
 
 	// The real delete.
-	c4, w4 := tenantTokenCtx(t, s, "tk-op9", "operator", 1, "tk-d", uintToStr(entry.ID), "")
+	c4, w4 := tenantTokenCtx(t, s, "tk-op9", "admin", 1, "tk-d", uintToStr(entry.ID), "")
 	s.handleTokenDrop(c4)
 	if w4.Code != http.StatusOK {
 		t.Fatalf("delete: status=%d body=%s", w4.Code, w4.Body.String())
@@ -367,10 +367,10 @@ func TestHandleTokenDropGuards(t *testing.T) {
 func TestHandleTokenImpersonateReStealsSavedPID(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "tk-i", 1)
-	seedTokenOperator(t, s, "tk-opA", 1, "operator")
+	seedTokenOperator(t, s, "tk-opA", 1, "admin")
 	entry := seedTokenEntryWithPID(t, s, "tk-i", "svc-backup", 8888)
 
-	c, w := tenantTokenCtx(t, s, "tk-opA", "operator", 1, "tk-i", uintToStr(entry.ID), "")
+	c, w := tenantTokenCtx(t, s, "tk-opA", "admin", 1, "tk-i", uintToStr(entry.ID), "")
 	s.handleTokenImpersonate(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -384,13 +384,13 @@ func TestHandleTokenImpersonateReStealsSavedPID(t *testing.T) {
 	}
 
 	// Unknown token id.
-	c2, w2 := tenantTokenCtx(t, s, "tk-opA", "operator", 1, "tk-i", "999999", "")
+	c2, w2 := tenantTokenCtx(t, s, "tk-opA", "admin", 1, "tk-i", "999999", "")
 	s.handleTokenImpersonate(c2)
 	if w2.Code != http.StatusNotFound {
 		t.Fatalf("unknown token: status=%d, want 404", w2.Code)
 	}
 	// Unparsable id is a 400 before any DB work.
-	c3, w3 := tenantTokenCtx(t, s, "tk-opA", "operator", 1, "tk-i", "xyz", "")
+	c3, w3 := tenantTokenCtx(t, s, "tk-opA", "admin", 1, "tk-i", "xyz", "")
 	s.handleTokenImpersonate(c3)
 	if w3.Code != http.StatusBadRequest {
 		t.Fatalf("bad id: status=%d, want 400", w3.Code)
@@ -405,40 +405,40 @@ func TestHandleTokenNoteUpdateIsTenantScopedAndHonest(t *testing.T) {
 	s := mustTenantServer(t)
 	seedTenantAgent(t, s, "tk-n", 1)
 	seedTenantAgent(t, s, "tk-nx", 2)
-	seedTokenOperator(t, s, "tk-opB", 1, "operator")
+	seedTokenOperator(t, s, "tk-opB", 1, "admin")
 	entry := seedTokenEntry(t, s, "tk-n", "victim")
 	foreign := seedTokenEntry(t, s, "tk-nx", "theirs")
 
 	// Another tenant's agent is invisible.
-	c, w := tenantTokenCtx(t, s, "tk-opB", "operator", 1, "tk-nx", uintToStr(entry.ID), `notes=hijack`)
+	c, w := tenantTokenCtx(t, s, "tk-opB", "admin", 1, "tk-nx", uintToStr(entry.ID), `notes=hijack`)
 	s.handleTokenNoteUpdate(c)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("foreign agent: status=%d body=%s, want 404", w.Code, w.Body.String())
 	}
 
 	// A token that does not exist must not be reported as updated.
-	c2, w2 := tenantTokenCtx(t, s, "tk-opB", "operator", 1, "tk-n", "424242", `notes=nope`)
+	c2, w2 := tenantTokenCtx(t, s, "tk-opB", "admin", 1, "tk-n", "424242", `notes=nope`)
 	s.handleTokenNoteUpdate(c2)
 	if w2.Code != http.StatusNotFound {
 		t.Fatalf("unknown token: status=%d body=%s, want 404", w2.Code, w2.Body.String())
 	}
 
 	// Another agent's token inside the caller's tenant is equally invisible.
-	c3, w3 := tenantTokenCtx(t, s, "tk-opB", "operator", 1, "tk-n", uintToStr(foreign.ID), `notes=hijack`)
+	c3, w3 := tenantTokenCtx(t, s, "tk-opB", "admin", 1, "tk-n", uintToStr(foreign.ID), `notes=hijack`)
 	s.handleTokenNoteUpdate(c3)
 	if w3.Code != http.StatusNotFound {
 		t.Fatalf("foreign token: status=%d, want 404", w3.Code)
 	}
 
 	// Unparsable id is a 400.
-	c4, w4 := tenantTokenCtx(t, s, "tk-opB", "operator", 1, "tk-n", "not-a-number", `notes=x`)
+	c4, w4 := tenantTokenCtx(t, s, "tk-opB", "admin", 1, "tk-n", "not-a-number", `notes=x`)
 	s.handleTokenNoteUpdate(c4)
 	if w4.Code != http.StatusBadRequest {
 		t.Fatalf("bad id: status=%d, want 400", w4.Code)
 	}
 
 	// The real update sticks and nothing else was touched.
-	c5, w5 := tenantTokenCtx(t, s, "tk-opB", "operator", 1, "tk-n", uintToStr(entry.ID), `notes=stolen+via+lsass`)
+	c5, w5 := tenantTokenCtx(t, s, "tk-opB", "admin", 1, "tk-n", uintToStr(entry.ID), `notes=stolen+via+lsass`)
 	s.handleTokenNoteUpdate(c5)
 	if w5.Code != http.StatusOK {
 		t.Fatalf("update: status=%d body=%s", w5.Code, w5.Body.String())

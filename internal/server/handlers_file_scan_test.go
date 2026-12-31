@@ -19,7 +19,7 @@ func newJSONFileScanContext(t *testing.T, body string) (*httptest.ResponseRecord
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	return w, c
 }
 

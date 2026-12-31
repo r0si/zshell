@@ -237,7 +237,6 @@ func ValidateSideloadPair(hostEXE, proxyDLL []byte, hostName, dllName string) (S
 		}
 		dllName = suggested
 	}
-	dllName = path.Base(strings.ReplaceAll(dllName, "\\", "/"))
 	if !strings.HasSuffix(strings.ToLower(dllName), ".dll") || strings.ContainsAny(dllName, `/\:*?"<>|`) || dllName == ".dll" {
 		return info, fmt.Errorf("dll_name must be a plain .dll file name")
 	}

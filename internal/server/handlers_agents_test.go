@@ -230,7 +230,7 @@ func TestAgentListEnvelopeShared(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		req, _ := http.NewRequest(http.MethodGet, "/api/agents?page=1&page_size=10", nil)
 		c.Request = req
-		c.Set("user_role", "operator")
+		c.Set("user_role", "admin")
 		fn(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status %d body=%s", w.Code, w.Body.String())

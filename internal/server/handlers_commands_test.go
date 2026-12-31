@@ -199,7 +199,7 @@ func doInjectRequest(s *Server, t *testing.T, form url.Values) *httptest.Respons
 	c.Params = gin.Params{{Key: "id", Value: "a1"}}
 	c.Request, _ = http.NewRequest(http.MethodPost, "/api/agents/a1/inject", strings.NewReader(form.Encode()))
 	c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	s.handleInject(c)
 	return w
 }
@@ -300,7 +300,7 @@ func TestHandleSpawn_RejectsInvalidArgs(t *testing.T) {
 		c.Params = gin.Params{{Key: "id", Value: "a1"}}
 		c.Request, _ = http.NewRequest(http.MethodPost, "/api/agents/a1/spawn", strings.NewReader(url.Values{"target": {"rundll32|evil"}}.Encode()))
 		c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		c.Set("user_role", "operator")
+		c.Set("user_role", "admin")
 		s.handleSpawn(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400, got %d", w.Code)
@@ -315,7 +315,7 @@ func TestHandleSpawn_RejectsInvalidArgs(t *testing.T) {
 		c.Params = gin.Params{{Key: "id", Value: "a1"}}
 		c.Request, _ = http.NewRequest(http.MethodPost, "/api/agents/a1/spawn", strings.NewReader(url.Values{"technique": {"CreateRemoteThread\npwn"}}.Encode()))
 		c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		c.Set("user_role", "operator")
+		c.Set("user_role", "admin")
 		s.handleSpawn(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400, got %d", w.Code)
@@ -341,7 +341,7 @@ func doSendCommandRequest(s *Server, t *testing.T, form url.Values) *httptest.Re
 	c.Params = gin.Params{{Key: "id", Value: "a1"}}
 	c.Request, _ = http.NewRequest(http.MethodPost, "/api/agents/a1/send_command", strings.NewReader(form.Encode()))
 	c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	s.handleSendCommand(c)
 	return w
 }
@@ -439,7 +439,7 @@ func TestHandleSendCommand_JSONBodyCreatesTask(t *testing.T) {
 	c.Params = gin.Params{{Key: "id", Value: "a1"}}
 	c.Request, _ = http.NewRequest(http.MethodPost, "/agents/a1/command", strings.NewReader(`{"command":"whoami","shell":"cmd.exe"}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	s.handleSendCommand(c)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())

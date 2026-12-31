@@ -85,7 +85,7 @@ func TestHandleModulesDeploy_JSON(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
 	c.Params = gin.Params{{Key: "id", Value: agent.ID}}
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 	c.Set("user", "tester")
 
 	s.handleModulesDeploy(c)
@@ -122,7 +122,7 @@ func TestHandleModulesDeploy_MissingModule(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
 	c.Params = gin.Params{{Key: "id", Value: agent.ID}}
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 
 	s.handleModulesDeploy(c)
 	if w.Code != http.StatusNotFound {
@@ -140,7 +140,7 @@ func TestHandleModulesDeploy_MissingAgent(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	c.Request = req
 	c.Params = gin.Params{{Key: "id", Value: id}}
-	c.Set("user_role", "operator")
+	c.Set("user_role", "admin")
 
 	s.handleModulesDeploy(c)
 	if w.Code != http.StatusNotFound {

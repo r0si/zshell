@@ -268,7 +268,9 @@ func (s *Server) handleBOFRepoImport(c *gin.Context) {
 	})
 }
 
-// bofRatings stores in-memory ratings for BOF repo items
+const maxBOFRatings = 1000
+
+// bofRatings stores bounded in-memory ratings for BOF repo items
 var (
 	bofRatings   = map[string]int{}
 	bofRatingsMu sync.RWMutex
@@ -295,6 +297,12 @@ func (s *Server) handleBOFRepoRate(c *gin.Context) {
 	}
 
 	bofRatingsMu.Lock()
+	if _, exists := bofRatings[itemID]; !exists && len(bofRatings) >= maxBOFRatings {
+		for k := range bofRatings {
+			delete(bofRatings, k)
+			break
+		}
+	}
 	bofRatings[itemID] = req.Rating
 	bofRatingsMu.Unlock()
 	respond(c, gin.H{})
