@@ -21,6 +21,8 @@ func TestSignatureFieldsCarryTheirKind(t *testing.T) {
 	//   - the test files assert on these fields rather than exposing them.
 	allowed := map[string]string{
 		"internal/db/models.go":                       "the audit row carries the signature it is about, not a verdict",
+		"internal/db/agent_rollout.go":                "carries the Ed25519 release signature itself, not a verdict",
+		"internal/hardening/hardening.go":             "Authenticode signing outcome for a built artifact, not an audit-chain verdict",
 		"internal/payload/agent/agent_lifecycle.go":   "implant wire struct, not an operator response",
 		"internal/server/tasks_rerun_by_signature.go": "request body: the caller supplies the shape",
 	}

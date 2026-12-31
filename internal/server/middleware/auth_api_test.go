@@ -65,8 +65,8 @@ func TestAuthRequired_APIKeyValid(t *testing.T) {
 			t.Error("user_id should be set in context")
 		}
 		role, _ := c.Get("user_role")
-		if role != "user" {
-			t.Errorf("expected role=user, got %v", role)
+		if role != db.RoleAdmin {
+			t.Errorf("expected role=%s, got %v", db.RoleAdmin, role)
 		}
 	}
 }

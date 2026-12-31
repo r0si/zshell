@@ -126,8 +126,8 @@ func TestSysadminProxyValidation(t *testing.T) {
 		`{"enable":true,"server":"host:notaport"}`,
 		`{"enable":true,"server":"host:99999"}`,
 		`{"enable":true,"server":"evil|cut:8080"}`,
-		`{"enable":true,"server":"host:80\\n127.0.0.1:9"}`,
-		`{"enable":true,"server":"127.0.0.1:8080","override":"bad\\u0000value"}`,
+		`{"enable":true,"server":"host:80\n127.0.0.1:9"}`,
+		`{"enable":true,"server":"127.0.0.1:8080","override":"bad\u0000value"}`,
 	} {
 		c, _ := sysadminCtx("sa-2", "/proxy", body)
 		s.handleSysadminProxy(c)

@@ -102,7 +102,7 @@ func TestLoginSessionCapAndNewIP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bcrypt: %v", err)
 	}
-	user := db.User{Username: "cap-login", PasswordHash: string(hash), Role: "user", TenantID: 1, IsActive: true}
+	user := db.User{Username: "cap-login", PasswordHash: string(hash), Role: db.RoleAdmin, TenantID: 1, IsActive: true}
 	if err := s.db.Create(&user).Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}

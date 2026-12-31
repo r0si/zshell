@@ -320,7 +320,7 @@ func TestP2ApprovalPosture(t *testing.T) {
 		if tt == protocol.TaskTypeBrowserAutomationCmd {
 			data = "{}"
 		}
-		task, err := s.createTask("agent-p2-"+tt, tt, "op", "", data, "", 0, 0)
+		task, err := s.createTask("agent-p2-"+tt, tt, "op", "", "", data, 0, 0)
 		if err != nil {
 			t.Fatalf("createTask(%s): %v", tt, err)
 		}

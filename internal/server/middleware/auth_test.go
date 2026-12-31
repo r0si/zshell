@@ -391,27 +391,27 @@ func TestRequirePermission(t *testing.T) {
 		}
 	})
 
-	t.Run("user has agents.write permission", func(t *testing.T) {
+	t.Run("user role denied agents.write in single-admin mode", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("user_role", "user")
 
 		RequirePermission("agents.write")(c)
 
-		if w.Code == http.StatusForbidden {
-			t.Error("user should have agents.write permission")
+		if w.Code != http.StatusForbidden {
+			t.Errorf("expected 403 for user role in single-admin mode, got %d", w.Code)
 		}
 	})
 
-	t.Run("user has any matching agent permission (OR logic)", func(t *testing.T) {
+	t.Run("user role denied matching agent permissions in single-admin mode", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("user_role", "user")
 
 		RequirePermission("agents.read", "agents.write", "agents.delete")(c)
 
-		if w.Code == http.StatusForbidden {
-			t.Error("user should have at least one agent permission (agents.read or agents.write)")
+		if w.Code != http.StatusForbidden {
+			t.Errorf("expected 403 for user role in single-admin mode, got %d", w.Code)
 		}
 	})
 
