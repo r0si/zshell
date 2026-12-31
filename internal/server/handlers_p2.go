@@ -54,7 +54,7 @@ func p2Body(c *gin.Context) map[string]any {
 	if strings.Contains(c.ContentType(), "application/json") {
 		var rawBytes []byte
 		if c.Request != nil && c.Request.Body != nil {
-			rawBytes, _ = io.ReadAll(c.Request.Body)
+			rawBytes, _ = io.ReadAll(io.LimitReader(c.Request.Body, MaxJSONBodySize))
 			c.Request.Body = io.NopCloser(bytes.NewReader(rawBytes))
 		}
 		var top map[string]any

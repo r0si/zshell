@@ -396,7 +396,7 @@ func (d *DiscordExternalC2) sendRESTMessage(content string) {
 		}
 
 		if resp.StatusCode != 200 && resp.StatusCode != 201 {
-			bodyBytes, _ := io.ReadAll(resp.Body)
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			slog.Error("Discord REST error", "status", resp.StatusCode, "body", string(bodyBytes))
 		}
 		resp.Body.Close()

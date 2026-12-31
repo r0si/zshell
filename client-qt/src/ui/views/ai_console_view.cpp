@@ -23,6 +23,7 @@
 #include <QScrollBar>
 #include <QTextBrowser>
 #include <QToolButton>
+#include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -486,7 +487,7 @@ void AiConsoleView::selectSession(const QString& sessionId) {
     m_activeSessionId = sessionId;
 
     QPointer<AiConsoleView> self(this);
-    m_api->get(QStringLiteral("/ai/sessions/%1/messages").arg(sessionId),
+    m_api->get(QStringLiteral("/ai/sessions/%1/messages").arg(QString::fromLatin1(QUrl::toPercentEncoding(sessionId))),
                [self, sessionId](const QByteArray& body, int status, const QString& err) {
                    if (!self || self->m_activeSessionId != sessionId) return;
                    if (!err.isEmpty() || status < 200 || status >= 300) {
@@ -523,7 +524,7 @@ void AiConsoleView::deleteSession(const QString& sessionId) {
         stopGeneration();
     }
     QPointer<AiConsoleView> self(this);
-    m_api->deleteReq(QStringLiteral("/ai/sessions/%1").arg(sessionId),
+    m_api->deleteReq(QStringLiteral("/ai/sessions/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(sessionId))),
                      [self, sessionId](const QByteArray& body, int status, const QString& err) {
                          if (!self) return;
                          if (!err.isEmpty() || status < 200 || status >= 300) {

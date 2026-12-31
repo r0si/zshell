@@ -78,7 +78,7 @@ func sysadminBody(c *gin.Context) map[string]string {
 		// the form fallback below (and any later reader) still sees it.
 		var rawBytes []byte
 		if c.Request != nil && c.Request.Body != nil {
-			rawBytes, _ = io.ReadAll(c.Request.Body)
+			rawBytes, _ = io.ReadAll(io.LimitReader(c.Request.Body, MaxJSONBodySize))
 			c.Request.Body = io.NopCloser(bytes.NewReader(rawBytes))
 		}
 		var raw map[string]any

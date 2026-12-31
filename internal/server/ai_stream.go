@@ -705,7 +705,7 @@ func (s *Server) aiDoRequestWithConfig(ctx context.Context, payload []byte, snap
 			return nil, lastErr
 		}
 		if resp.StatusCode != 200 {
-			body, readErr := io.ReadAll(resp.Body)
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if readErr != nil {
 				slog.Warn("Failed to read AI error response body", "status", resp.StatusCode, "read_error", readErr)
@@ -721,8 +721,9 @@ func (s *Server) aiDoRequestWithConfig(ctx context.Context, payload []byte, snap
 				}
 				continue
 			}
-			slog.Error("AI API error", "status", resp.StatusCode, "url", redactURLForLog(urlStr), "body", bodyStr)
-			return nil, fmt.Errorf("API %d from %s: %s", resp.StatusCode, urlStr, bodyStr)
+			safeURL := redactURLForLog(urlStr)
+			slog.Error("AI API error", "status", resp.StatusCode, "url", safeURL, "body", bodyStr)
+			return nil, fmt.Errorf("API %d from %s: %s", resp.StatusCode, safeURL, bodyStr)
 		}
 		return resp, nil
 	}

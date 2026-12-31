@@ -418,7 +418,7 @@ void ScreenWallView::reconcileTiles() {
 void ScreenWallView::updateTile(Tile& tile) {
     if (!tile.image || !tile.state) return;
     if (hasThumbnail(tile.beaconId)) {
-        tile.image->setPixmap(m_pix.value(tile.beaconId).scaled(kThumbWidth, kThumbHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        tile.image->setPixmap(m_pix.value(tile.beaconId));
         tile.state->setText(tr("已更新"));
         theme::setStyleProperty(tile.state, "role", QStringLiteral("success"));
     } else if (m_failed.value(tile.beaconId, false)) {
@@ -478,7 +478,11 @@ void ScreenWallView::requestThumbnail(const QString& beaconId) {
 
 void ScreenWallView::onThumbnail(const QString& beaconId, const QPixmap& pixmap) {
     if (pixmap.isNull()) return;
-    m_pix.insert(beaconId, pixmap);
+    // Scale once on arrival instead of re-running SmoothTransformation on every updateTile().
+    const QPixmap scaled = (pixmap.width() > kThumbWidth || pixmap.height() > kThumbHeight)
+        ? pixmap.scaled(kThumbWidth, kThumbHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+        : pixmap;
+    m_pix.insert(beaconId, scaled);
     m_failed.remove(beaconId);
     m_errorText.remove(beaconId);
     const auto it = m_tileIndex.constFind(beaconId);

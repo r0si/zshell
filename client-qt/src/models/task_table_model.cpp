@@ -149,14 +149,21 @@ void TaskTableModel::upsertTask(const core::Task& task) {
     }
 
     if (m_tasks.size() >= kMaxTasks) {
+        const QString droppedId = m_tasks.last().id;
         beginRemoveRows(QModelIndex(), static_cast<int>(m_tasks.size()) - 1, static_cast<int>(m_tasks.size()) - 1);
         m_tasks.removeLast();
         endRemoveRows();
+        if (!droppedId.isEmpty()) {
+            m_rowById.remove(droppedId);
+        }
     }
 
     beginInsertRows(QModelIndex(), 0, 0);
     m_tasks.prepend(task);
-    rebuildIndex();
+    for (auto it = m_rowById.begin(); it != m_rowById.end(); ++it) {
+        ++it.value();
+    }
+    m_rowById.insert(task.id, 0);
     endInsertRows();
 }
 

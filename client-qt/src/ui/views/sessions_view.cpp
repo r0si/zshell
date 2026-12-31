@@ -654,7 +654,7 @@ void SessionsView::rebuildPendingTasksPanel() {
             clearErrorBanner();
             const QString tid = task.id;
             QPointer<SessionsView> guard(this);
-            m_api->postJson(QStringLiteral("/tasks/%1/approve").arg(tid), QJsonObject{},
+            m_api->postJson(QStringLiteral("/tasks/%1/approve").arg(QString::fromLatin1(QUrl::toPercentEncoding(tid))), QJsonObject{},
                             [guard, tid](const QByteArray&, int status, const QString& err) {
                                 if (!guard) {
                                     return;
@@ -673,7 +673,7 @@ void SessionsView::rebuildPendingTasksPanel() {
             clearErrorBanner();
             const QString tid = task.id;
             QPointer<SessionsView> guard(this);
-            m_api->postJson(QStringLiteral("/tasks/%1/reject").arg(tid), QJsonObject{},
+            m_api->postJson(QStringLiteral("/tasks/%1/reject").arg(QString::fromLatin1(QUrl::toPercentEncoding(tid))), QJsonObject{},
                             [guard, tid](const QByteArray&, int status, const QString& err) {
                                 if (!guard) {
                                     return;

@@ -33,6 +33,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
 
@@ -854,7 +855,8 @@ void PayloadDialog::postRolloutAction(const QString& verb, const QString& doneLa
     updateRolloutControls();
     if (m_rolloutStatusLabel) m_rolloutStatusLabel->setText(tr("正在%1 Rollout %2...").arg(doneLabel, id));
     QPointer<PayloadDialog> self(this);
-    m_api->postJson(QStringLiteral("/api/rollouts/%1/%2").arg(id, verb), QJsonObject{},
+    m_api->postJson(QStringLiteral("/api/rollouts/%1/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(id)),
+                                                              QString::fromLatin1(QUrl::toPercentEncoding(verb))), QJsonObject{},
                     [self, verb, doneLabel, id](const QByteArray& body, int status, const QString& err) {
                         if (!self) return;
                         self->m_rolloutActionBusy = false;
@@ -905,7 +907,7 @@ void PayloadDialog::loadRolloutDetail() {
     const QString id = m_rolloutSelectedId;
     if (m_rolloutAssignmentsLabel) m_rolloutAssignmentsLabel->setText(tr("正在读取 Rollout %1 的分配...").arg(id));
     QPointer<PayloadDialog> self(this);
-    m_api->get(QStringLiteral("/api/rollouts/%1").arg(id),
+    m_api->get(QStringLiteral("/api/rollouts/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
                [self, id](const QByteArray& body, int status, const QString& err) {
                    if (!self || !self->m_rolloutAssignmentsTable) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -1084,7 +1086,7 @@ void PayloadDialog::pollBuildStatus() {
     m_pollInFlight = true;
     const QString buildId = m_lastBuildId;
     QPointer<PayloadDialog> self(this);
-    m_api->get(QStringLiteral("/generate/builds/%1").arg(buildId),
+    m_api->get(QStringLiteral("/generate/builds/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(buildId))),
                [self, buildId](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    // A poll response for an older build must never update the
@@ -1216,7 +1218,7 @@ void PayloadDialog::downloadCurrentBuild() {
     if (savePath.isEmpty()) return;
 
     QPointer<PayloadDialog> self(this);
-    m_api->get(QStringLiteral("/generate/builds/%1/download").arg(m_lastBuildId),
+    m_api->get(QStringLiteral("/generate/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_lastBuildId))),
                [self, savePath](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -1319,7 +1321,7 @@ void PayloadDialog::requestBuildPayload(const QString& continuation) {
     if (continuation == QLatin1String("kit") && m_kitGenerateBtn) m_kitGenerateBtn->setEnabled(false);
     if (continuation.startsWith(QLatin1String("export:")) && m_kitExportSaveBtn) m_kitExportSaveBtn->setEnabled(false);
     QPointer<PayloadDialog> self(this);
-    m_api->get(QStringLiteral("/generate/builds/%1/download").arg(buildId),
+    m_api->get(QStringLiteral("/generate/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(buildId))),
                [self, buildId, continuation](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    self->m_fetchingBuildPayload = false;

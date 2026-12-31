@@ -202,7 +202,7 @@ func (t *TelegramExternalC2) getUpdates() ([]telegramUpdate, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +235,7 @@ func (t *TelegramExternalC2) sendMessage(text string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("telegram sendMessage failed (%d): %s", resp.StatusCode, string(data))
 	}

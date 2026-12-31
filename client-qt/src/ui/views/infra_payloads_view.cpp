@@ -502,7 +502,7 @@ void InfraPayloadsView::onStartListenerClicked() {
     const QString id = selectedListenerId();
     if (id.isEmpty() || !m_api) return;
     QPointer<InfraPayloadsView> self(this);
-    m_api->postJson(QStringLiteral("/api/listeners/%1/enable").arg(id), QJsonObject{},
+    m_api->postJson(QStringLiteral("/api/listeners/%1/enable").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))), QJsonObject{},
                     [self](const QByteArray&, int status, const QString& err) {
                         if (!self) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -519,7 +519,7 @@ void InfraPayloadsView::onStopListenerClicked() {
     const QString id = selectedListenerId();
     if (id.isEmpty() || !m_api) return;
     QPointer<InfraPayloadsView> self(this);
-    m_api->postJson(QStringLiteral("/api/listeners/%1/disable").arg(id), QJsonObject{},
+    m_api->postJson(QStringLiteral("/api/listeners/%1/disable").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))), QJsonObject{},
                     [self](const QByteArray&, int status, const QString& err) {
                         if (!self) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -539,7 +539,7 @@ void InfraPayloadsView::onDeleteListenerClicked() {
         return;
     }
     QPointer<InfraPayloadsView> self(this);
-    m_api->deleteReq(QStringLiteral("/api/listeners/%1").arg(id),
+    m_api->deleteReq(QStringLiteral("/api/listeners/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
                      [self](const QByteArray&, int status, const QString& err) {
                          if (!self) return;
                          if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -590,7 +590,7 @@ void InfraPayloadsView::onDownloadBuildClicked() {
     if (savePath.isEmpty()) return;
 
     QPointer<InfraPayloadsView> self(this);
-    m_api->get(QStringLiteral("/builds/%1/download").arg(id),
+    m_api->get(QStringLiteral("/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
                [self, savePath](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -709,7 +709,7 @@ void InfraPayloadsView::pollQuickBuild() {
     m_quickPollInFlight = true;
     const QString bid = m_quickBuildId;
     QPointer<InfraPayloadsView> self(this);
-    m_api->get(QStringLiteral("/generate/builds/%1").arg(bid),
+    m_api->get(QStringLiteral("/generate/builds/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(bid))),
                [self, bid](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    // Ignore a late poll response for a build that has since
@@ -758,7 +758,7 @@ void InfraPayloadsView::saveQuickBuildTo(const QString& savePath) {
     if (!m_api || m_quickBuildId.isEmpty() || savePath.isEmpty()) return;
     const QString bid = m_quickBuildId;
     QPointer<InfraPayloadsView> self(this);
-    m_api->get(QStringLiteral("/generate/builds/%1/download").arg(bid),
+    m_api->get(QStringLiteral("/generate/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(bid))),
                [self, savePath, bid](const QByteArray& body, int status, const QString& err) {
                    if (!self) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {

@@ -1216,7 +1216,7 @@ void OpsLootView::onConfirmCredentialClicked() {
     const QString id = selectedRowId(m_credsTable, m_credsModel);
     if (id.isEmpty() || !m_api) return;
     QPointer<OpsLootView> self(this);
-    m_api->postJson(QStringLiteral("/credentials/%1/confirm").arg(id), QJsonObject{},
+    m_api->postJson(QStringLiteral("/credentials/%1/confirm").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))), QJsonObject{},
                     [self](const QByteArray&, int status, const QString& err) {
                         if (!self) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
@@ -1233,7 +1233,7 @@ void OpsLootView::onDeleteCredentialClicked() {
     const QString id = selectedRowId(m_credsTable, m_credsModel);
     if (id.isEmpty() || !m_api) return;
     QPointer<OpsLootView> self(this);
-    m_api->deleteReq(QStringLiteral("/credentials/%1").arg(id),
+    m_api->deleteReq(QStringLiteral("/credentials/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
                      [self](const QByteArray&, int status, const QString& err) {
                          if (!self) return;
                          if (status < 200 || status >= 300 || !err.isEmpty()) {
