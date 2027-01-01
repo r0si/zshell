@@ -958,3 +958,35 @@ func throwawayCert(t *testing.T) tls.Certificate {
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
+
+func TestCircuitBreakerStartStopIdempotentAndIPv6Safe(t *testing.T) {
+	cb := newTestCircuitBreaker()
+	// Repeated Start and Stop calls must be race-free and idempotent.
+	cb.Start()
+	cb.Start()
+	cb.Stop()
+	cb.Stop()
+	// Starting after Stop must be a no-op rather than spawning an orphaned loop.
+	cb.Start()
+	var nilCB *CircuitBreaker
+	nilCB.Stop()
+
+	// IPv6 host literals must be formatted via net.JoinHostPort rather than
+	// host:port concatenation (which yields invalid URLs like http://::1:80).
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable in this environment: %v", err)
+	}
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	res := cb.probeTarget(ProbeTarget{ID: "v6", Scheme: "http", Host: "::1", Port: port})
+	if !res.TCPOK || res.HTTPStatus != http.StatusOK || res.Error != "" {
+		t.Fatalf("IPv6 HTTP probe failed: %+v", res)
+	}
+}

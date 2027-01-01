@@ -78,6 +78,10 @@ public:
             }
             return;
         }
+        if (path.contains(QLatin1String("/process-tree")) && deferProcessTreeGet && cb) {
+            deferredProcessTreeCallbacks.append(std::move(cb));
+            return;
+        }
         if (path.contains(QLatin1String("/process-tree")) && !processTreeResponse.isEmpty()) {
             if (cb) {
                 cb(processTreeResponse, 200, {});
@@ -252,8 +256,10 @@ public:
     bool deferChunkCompletion = false;
     bool resumeReturnsCompleted = true;
     bool deferLsResponse = false;
+    bool deferProcessTreeGet = false;
     qint64 nextLsTaskId = 0;
     QList<std::function<void()>> deferredLsCallbacks;
+    QList<zshell::net::ApiCallback> deferredProcessTreeCallbacks;
     zshell::net::ApiClient* streamClient = nullptr;
     int nextGetErrorStatus = 0;
     qint64 transferCommittedOffset = 0;
@@ -772,6 +778,53 @@ private slots:
         QVERIFY(banner->isHidden());
         QCOMPARE(tree->model()->rowCount(), 1);
         QCOMPARE(tree->model()->index(0, 0).data().toString(), QStringLiteral("fresh_fast.txt"));
+    }
+
+    // Regression: an older in-flight GET /process-tree response or error must
+    // not overwrite a newer refreshTree() or live taskUpdated() process snapshot.
+    void processTreeIgnoresStaleRefreshResponse() {
+        zshell::core::AppState state;
+        MockFileProcessTransport transport;
+        transport.deferProcessTreeGet = true;
+
+        zshell::ui::ProcessTreeWorkspace procWs(makeBeacon(QStringLiteral("b-proc-race")), &state, &transport);
+        // Constructor fired refresh #1; click refresh again for refresh #2.
+        procWs.refreshTree();
+        QCOMPARE(transport.deferredProcessTreeCallbacks.size(), 2);
+
+        const QByteArray freshResp = QByteArrayLiteral(
+            R"({"success":true,"data":{"processes":"PID\tPPID\tUSER\tNAME\n900\t0\tSYSTEM\tfresh_proc.exe\n"}})");
+        const QByteArray staleResp = QByteArrayLiteral(
+            R"({"success":true,"data":{"processes":"PID\tPPID\tUSER\tNAME\n100\t0\tSYSTEM\tstale_proc.exe\n"}})");
+
+        // Refresh #2 completes first, then stale refresh #1 arrives with old data
+        // (and test an error on an even older refresh after live taskUpdated).
+        transport.deferredProcessTreeCallbacks[1](freshResp, 200, {});
+        transport.deferredProcessTreeCallbacks[0](staleResp, 200, {});
+
+        auto* treeView = procWs.findChild<QTreeView*>(QStringLiteral("processTreeView"));
+        auto* errorBanner = procWs.findChild<QWidget*>(QStringLiteral("processErrorBanner"));
+        QVERIFY(treeView && errorBanner);
+        QCOMPARE(treeView->model()->rowCount(), 1);
+        QCOMPARE(treeView->model()->index(0, 0).data().toString(), QStringLiteral("900"));
+        QVERIFY(errorBanner->isHidden());
+
+        // Start refresh #3, then supersede it with a live taskUpdated() result.
+        procWs.refreshTree();
+        QCOMPARE(transport.deferredProcessTreeCallbacks.size(), 3);
+        zshell::core::Task liveTask;
+        liveTask.id = QStringLiteral("500");
+        liveTask.beaconId = QStringLiteral("b-proc-race");
+        liveTask.type = QStringLiteral("process_tree");
+        liveTask.status = QStringLiteral("completed");
+        liveTask.output = QStringLiteral("PID\tPPID\tUSER\tNAME\n777\t0\tSYSTEM\tlive_proc.exe\n");
+        emit state.taskUpdated(liveTask);
+
+        // Stale refresh #3 fails with 503 after live data arrived -> must be ignored.
+        transport.deferredProcessTreeCallbacks[2](QByteArrayLiteral("{\"error\":\"timeout\"}"), 503, QStringLiteral("timeout"));
+        QCOMPARE(treeView->model()->rowCount(), 1);
+        QCOMPARE(treeView->model()->index(0, 0).data().toString(), QStringLiteral("777"));
+        QVERIFY(errorBanner->isHidden());
     }
 };
 

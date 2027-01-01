@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -57,8 +58,9 @@ type EventManager struct {
 
 	// dropCounter, when set, counts silently-dropped internal events by
 	// reason (queue_full, handler_saturated). Wired by the server after
-	// metrics init; nil in unit tests.
-	dropCounter *prometheus.CounterVec
+	// metrics init; nil in unit tests. Stored atomically so startup wiring
+	// never races concurrent Emit/queueReader reads.
+	dropCounter atomic.Pointer[prometheus.CounterVec]
 }
 
 func NewEventManager(database *gorm.DB) *EventManager {
@@ -76,17 +78,23 @@ func NewEventManager(database *gorm.DB) *EventManager {
 }
 
 func (em *EventManager) Shutdown() {
+	if em == nil || em.cancel == nil {
+		return
+	}
 	em.cancel()
 }
 
-// SetDropCounter wires the drop metric. Safe to call once at startup.
+// SetDropCounter wires the drop metric. Safe to call concurrently with Emit.
 func (em *EventManager) SetDropCounter(c *prometheus.CounterVec) {
-	em.dropCounter = c
+	if em == nil {
+		return
+	}
+	em.dropCounter.Store(c)
 }
 
 func (em *EventManager) noteDrop(reason string) {
-	if em.dropCounter != nil {
-		em.dropCounter.WithLabelValues(reason).Inc()
+	if c := em.dropCounter.Load(); c != nil {
+		c.WithLabelValues(reason).Inc()
 	}
 }
 

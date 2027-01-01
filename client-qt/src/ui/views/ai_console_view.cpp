@@ -449,6 +449,7 @@ void AiConsoleView::createSession(const QString& title) {
                             return;
                         }
                         self->stopGeneration();
+                        ++self->m_sessionGen;
                         self->clearPendingApprovals();
                         self->m_activeSessionId = created.id;
                         self->m_sessions.prepend(created);
@@ -483,6 +484,7 @@ void AiConsoleView::selectSession(const QString& sessionId) {
         return;
     }
     stopGeneration();
+    ++m_sessionGen;
     clearPendingApprovals();
     m_activeSessionId = sessionId;
 
@@ -549,6 +551,7 @@ void AiConsoleView::deleteSession(const QString& sessionId) {
                              self->m_sessionList->blockSignals(false);
                          }
                          if (self->m_activeSessionId == sessionId) {
+                             ++self->m_sessionGen;
                              self->clearPendingApprovals();
                              self->m_activeSessionId.clear();
                              self->m_messages.clear();
@@ -583,6 +586,7 @@ void AiConsoleView::sendPrompt() {
     }
 
     setStreamingState(true);
+    const quint64 runGen = ++m_sessionGen;
     if (m_activeSessionId.isEmpty()) {
         const QString title = prompt.left(48);
         QJsonObject sessionReq{{QStringLiteral("title"), title}};
@@ -595,8 +599,8 @@ void AiConsoleView::sendPrompt() {
         QPointer<AiConsoleView> self(this);
         m_api->postJson(QStringLiteral("/ai/sessions"),
                         sessionReq,
-                        [self, prompt](const QByteArray& body, int status, const QString& err) {
-                            if (!self) return;
+                        [self, prompt, runGen](const QByteArray& body, int status, const QString& err) {
+                            if (!self || !self->m_streaming || runGen != self->m_sessionGen) return;
                             if (!err.isEmpty() || status < 200 || status >= 300) {
                                 self->setStreamingState(false);
                                 self->rollbackOptimisticUserMessage(prompt);
@@ -622,9 +626,6 @@ void AiConsoleView::sendPrompt() {
                                 self->m_sessionList->setCurrentItem(item);
                                 self->m_sessionList->blockSignals(false);
                             }
-                            if (!self->m_streaming) {
-                                return;
-                            }
                             self->startRunWithSession(created.id, prompt);
                         });
         return;
@@ -639,6 +640,7 @@ void AiConsoleView::startRunWithSession(const QString& sessionId, const QString&
         return;
     }
 
+    const quint64 runGen = m_sessionGen;
     QJsonArray msgArray;
     for (const core::AiMessage& m : m_messages) {
         if (m.role != QLatin1String("user") && m.role != QLatin1String("assistant")) {
@@ -672,9 +674,12 @@ void AiConsoleView::startRunWithSession(const QString& sessionId, const QString&
     QPointer<AiConsoleView> self(this);
     m_api->postJson(QStringLiteral("/api/ai/runs"),
                     runBody,
-                    [self, prompt](const QByteArray& body, int status, const QString& err) {
+                    [self, sessionId, prompt, runGen](const QByteArray& body, int status, const QString& err) {
                         if (!self) return;
-                        if (!self->m_streaming) return;
+                        if (!self->m_streaming || runGen != self->m_sessionGen ||
+                            self->m_activeSessionId != sessionId) {
+                            return;
+                        }
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->setStreamingState(false);
                             self->rollbackOptimisticUserMessage(prompt);
@@ -704,7 +709,8 @@ void AiConsoleView::openRunEventStream(const QString& runId) {
     cleanupActiveReply();
     m_sseParser.reset();
 
-    QNetworkReply* reply = m_api->getStream(QStringLiteral("/api/ai/runs/%1/events").arg(runId));
+    const QString encodedRunId = QString::fromLatin1(QUrl::toPercentEncoding(runId));
+    QNetworkReply* reply = m_api->getStream(QStringLiteral("/api/ai/runs/%1/events").arg(encodedRunId));
     if (!reply) {
         setStreamingState(false);
         return;
@@ -723,7 +729,7 @@ void AiConsoleView::openRunEventStream(const QString& runId) {
     });
 
     connect(reply, &QNetworkReply::finished, this, [self, reply]() {
-        if (!self) {
+        if (!self || self->m_activeReply != reply) {
             reply->deleteLater();
             return;
         }
@@ -741,9 +747,7 @@ void AiConsoleView::openRunEventStream(const QString& runId) {
         const QString errStr = reply->errorString();
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
-        if (self->m_activeReply == reply) {
-            self->m_activeReply = nullptr;
-        }
+        self->m_activeReply = nullptr;
         reply->deleteLater();
 
         if (self->m_streaming) {
@@ -779,10 +783,14 @@ void AiConsoleView::cleanupActiveReply() {
 
 void AiConsoleView::stopGeneration() {
     const bool wasStreaming = m_streaming || m_activeReply != nullptr;
+    if (wasStreaming) {
+        ++m_sessionGen;
+    }
     cleanupActiveReply();
 
     if (!m_activeRunId.isEmpty() && m_api) {
-        const QString cancelPath = QStringLiteral("/api/ai/runs/%1/cancel").arg(m_activeRunId);
+        const QString encodedRunId = QString::fromLatin1(QUrl::toPercentEncoding(m_activeRunId));
+        const QString cancelPath = QStringLiteral("/api/ai/runs/%1/cancel").arg(encodedRunId);
         m_activeRunId.clear();
         m_api->postJson(cancelPath, QJsonObject{}, [](const QByteArray&, int, const QString&) {});
     } else {
@@ -1133,9 +1141,10 @@ void AiConsoleView::approvePendingTool(bool approved) {
     m_approveToolBtn->setEnabled(false);
     m_rejectToolBtn->setEnabled(false);
 
+    const QString encodedCallId = QString::fromLatin1(QUrl::toPercentEncoding(callId));
     const QString path = approved
-        ? QStringLiteral("/api/ai/intents/%1/approve").arg(callId)
-        : QStringLiteral("/api/ai/intents/%1/reject").arg(callId);
+        ? QStringLiteral("/api/ai/intents/%1/approve").arg(encodedCallId)
+        : QStringLiteral("/api/ai/intents/%1/reject").arg(encodedCallId);
 
     QPointer<AiConsoleView> self(this);
     m_api->postJson(path,

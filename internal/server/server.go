@@ -679,7 +679,11 @@ func New(cfg *config.Config, database *gorm.DB) *Server { // config-lock: constr
 
 	// Warn an operator a day before an engagement deadline stops work (see engagement_warnings.go).
 	s.engagementWarns = newEngagementWarnTracker()
-	go s.runEngagementWarnings(s.ctx)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.runEngagementWarnings(s.ctx)
+	}()
 
 	// Beacon payload encryption via ECDH session (cfg.Crypto.Key = "ecdh:")
 	if strings.HasPrefix(cfg.Crypto.Key, "ecdh:") {

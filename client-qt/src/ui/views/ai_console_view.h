@@ -120,6 +120,7 @@ private:
     QString m_streamingAssistant;
     QString m_streamingReasoning;
     QString m_activeRunId;
+    quint64 m_sessionGen = 0;
     bool m_streaming = false;
     bool m_approvalInFlight = false;
 

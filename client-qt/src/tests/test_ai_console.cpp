@@ -11,6 +11,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -21,6 +22,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUrl>
+#include <functional>
 #include <memory>
 
 #include "core/app_state.h"
@@ -67,6 +69,13 @@ public:
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST_JSON"), path, body});
         if (cb) {
+            if (deferPostPaths.contains(path)) {
+                const auto resp = routes.value(path, RouteResponse{QByteArrayLiteral("{\"success\":true,\"data\":{}}"), 200, {}});
+                deferredPosts.append([cb = std::move(cb), resp]() mutable {
+                    cb(resp.body, resp.status, resp.error);
+                });
+                return;
+            }
             if (routes.contains(path)) {
                 const auto& r = routes[path];
                 cb(r.body, r.status, r.error);
@@ -104,6 +113,8 @@ public:
     };
 
     QHash<QString, RouteResponse> routes;
+    QSet<QString> deferPostPaths;
+    QList<std::function<void()>> deferredPosts;
     QList<RecordedRequest> requests;
 
 private:
@@ -557,6 +568,65 @@ private slots:
         QVERIFY(!errorBanner->isHidden());
         QCOMPARE(promptEdit->toPlainText(), QStringLiteral("列出所有在线会话"));
         QVERIFY(!view.renderedConversationText().contains(QStringLiteral("列出所有在线会话")));
+    }
+
+    // Regression: switching sessions or stopping while POST /ai/sessions or
+    // POST /api/ai/runs is in flight must not let the stale callback hijack
+    // the active session or start an unrelated run. Also verifies intent callId
+    // percent-encoding on approval paths.
+    void aiConsoleIgnoresStaleSessionCreateAndEncodesIntentIds() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":77,\"title\":\"Stale Session\"}}"),
+            201,
+            {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/88/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"content\":\"Session 88 content\"}]}}"),
+            200,
+            {}
+        };
+        transport.deferPostPaths.insert(QStringLiteral("/ai/sessions"));
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        auto* promptEdit = view.findChild<QPlainTextEdit*>(QStringLiteral("aiPromptEdit"));
+        auto* sendBtn = view.findChild<QPushButton*>(QStringLiteral("aiSendBtn"));
+        QVERIFY(promptEdit && sendBtn);
+
+        // Send prompt with no active session -> defers POST /ai/sessions.
+        promptEdit->setPlainText(QStringLiteral("old session prompt"));
+        sendBtn->click();
+        QCOMPARE(transport.deferredPosts.size(), 1);
+
+        // Before POST /ai/sessions responds, operator switches to session 88.
+        view.selectSession(QStringLiteral("88"));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("Session 88 content")));
+
+        // Now the stale POST /ai/sessions returns. It must be ignored and must
+        // NOT issue /api/ai/runs or clobber session 88.
+        transport.requests.clear();
+        transport.deferredPosts.takeFirst()();
+        for (const auto& req : transport.requests) {
+            QVERIFY(req.path != QLatin1String("/api/ai/runs"));
+        }
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("Session 88 content")));
+
+        // Verify callId with special URL characters is percent-encoded.
+        transport.requests.clear();
+        view.handleSseEvent({QStringLiteral("tool_approval_required"),
+                             QStringLiteral("{\"call_id\":\"id/with space\",\"tool_name\":\"run_cmd\",\"arguments\":{}}"),
+                             QStringLiteral("5")});
+        QVERIFY(view.isToolApprovalVisible());
+        view.approvePendingTool(true);
+        bool sawEncodedApprove = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") &&
+                req.path == QLatin1String("/api/ai/intents/id%2Fwith%20space/approve")) {
+                sawEncodedApprove = true;
+            }
+        }
+        QVERIFY(sawEncodedApprove);
     }
 };
 

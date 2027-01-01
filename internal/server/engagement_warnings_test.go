@@ -109,6 +109,41 @@ func TestEngagementWarningsRespectTheWindow(t *testing.T) {
 	}
 }
 
+// TestEngagementWarnTrackerDoesNotRepeatWithin24hWindow is the regression for
+// storing announcement time instead of deadline in seen: evicting after 1 hour
+// caused a 24-hour warning to repeat every hour once another entry triggered a
+// sweep.
+func TestEngagementWarnTrackerDoesNotRepeatWithin24hWindow(t *testing.T) {
+	tracker := newEngagementWarnTracker()
+	t0 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	deadlineA := t0.Add(20 * time.Hour)
+	deadlineB := t0.Add(18 * time.Hour)
+
+	if !tracker.shouldAnnounceAt("agent-a", deadlineA, t0) {
+		t.Fatal("first announcement for agent-a was suppressed")
+	}
+
+	// Two hours later (past the 1h cleanup horizon), announcing agent-b runs
+	// eviction. agent-a's deadline is still 18h away so it must remain deduped.
+	t2h := t0.Add(2 * time.Hour)
+	if !tracker.shouldAnnounceAt("agent-b", deadlineB, t2h) {
+		t.Fatal("first announcement for agent-b was suppressed")
+	}
+	if tracker.shouldAnnounceAt("agent-a", deadlineA, t2h) {
+		t.Fatal("agent-a was re-announced 2 hours later while its deadline was still 18h away")
+	}
+
+	// Once agent-a's deadline is more than an hour in the past, eviction prunes it.
+	t22h := t0.Add(22 * time.Hour)
+	tracker.shouldAnnounceAt("agent-c", t22h.Add(10*time.Hour), t22h)
+	tracker.mu.Lock()
+	_, stillPresent := tracker.seen[engagementWarnKey("agent-a", deadlineA)]
+	tracker.mu.Unlock()
+	if stillPresent {
+		t.Fatal("expired agent-a entry was not evicted after its deadline passed by >1h")
+	}
+}
+
 // containsAllText is a tiny helper so the assertion above reads as intent rather than as substring
 // plumbing.
 func containsAllText(haystack string, needles ...string) bool {

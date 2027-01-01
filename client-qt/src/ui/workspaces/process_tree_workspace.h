@@ -93,6 +93,7 @@ private:
     QTreeView* m_treeView = nullptr;
     QStandardItemModel* m_model = nullptr;
     QSortFilterProxyModel* m_proxy = nullptr;
+    quint64 m_refreshGeneration = 0;
 };
 
 } // namespace zshell::ui

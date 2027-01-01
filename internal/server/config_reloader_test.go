@@ -164,3 +164,37 @@ func TestConfigReloader_StopBeforeMonitorSelects(t *testing.T) {
 		reloader.Stop()
 	}
 }
+
+func TestConfigReloader_StartErrorResetsRunningState(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist-yet")
+	cfgPath := filepath.Join(missingDir, "config.yaml")
+
+	cfg := config.DefaultConfig()
+	cfg.Server.JWTSecret = "test-secret-for-reloader-32chars!!"
+	setServerTestKeys(cfg)
+
+	reloader := NewConfigReloader(cfg, cfgPath, nil)
+	if err := reloader.Start(); err == nil {
+		reloader.Stop()
+		t.Fatal("expected Start to fail when parent directory does not exist")
+	}
+
+	// Create the directory and retry Start: a failed Start must not leave
+	// r.running stuck true.
+	if err := os.MkdirAll(missingDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := cfg.Save(cfgPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if err := reloader.Start(); err != nil {
+		t.Fatalf("retry Start after directory creation failed: %v", err)
+	}
+	reloader.mu.Lock()
+	hasWatcher := reloader.watcher != nil && reloader.running
+	reloader.mu.Unlock()
+	reloader.Stop()
+	if !hasWatcher {
+		t.Fatal("reloader did not initialize watcher on retry after failed Start")
+	}
+}

@@ -590,12 +590,13 @@ void ProcessTreeWorkspace::refreshTree() {
     if (!m_api || m_beacon.id.isEmpty()) {
         return;
     }
+    const quint64 refreshGen = ++m_refreshGeneration;
     clearErrorBanner();
     QPointer<ProcessTreeWorkspace> guard(this);
     m_api->get(
         QStringLiteral("/api/agents/%1/process-tree").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
-        [guard](const QByteArray& body, int status, const QString& err) {
-            if (!guard) {
+        [guard, refreshGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || refreshGen != guard->m_refreshGeneration) {
                 return;
             }
             if (!err.isEmpty() || status < 200 || status >= 300) {
@@ -879,6 +880,9 @@ void ProcessTreeWorkspace::onTaskUpdated(const core::Task& task) {
         return;
     }
     if (isTerminalSuccessStatus(task.status) && !task.output.isEmpty()) {
+        // Supersede any older in-flight GET /process-tree snapshot so stale
+        // server data cannot overwrite fresher real-time task output.
+        ++m_refreshGeneration;
         const QList<core::ProcessNode> nodes = parseProcessText(task.output);
         setProcessNodes(nodes);
         if (m_metaLabel) {

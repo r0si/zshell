@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -55,6 +56,7 @@ type CircuitBreaker struct {
 	onBurned      func(targetID string) // callback to rotate agents
 	stopCh        chan struct{}
 	done          chan struct{} // closed when probeLoop exits
+	started       bool
 	stopOnce      sync.Once
 }
 
@@ -107,29 +109,59 @@ func (cb *CircuitBreaker) UnregisterTarget(id string) {
 }
 
 func (cb *CircuitBreaker) Start() {
-	cb.done = make(chan struct{})
+	cb.mu.Lock()
+	if cb.started {
+		cb.mu.Unlock()
+		return
+	}
+	select {
+	case <-cb.stopCh:
+		cb.mu.Unlock()
+		return
+	default:
+	}
+	done := make(chan struct{})
+	cb.done = done
+	cb.started = true
+	cb.mu.Unlock()
+
 	go func() {
-		defer close(cb.done)
+		defer close(done)
 		cb.probeLoop()
 	}()
 }
 
 func (cb *CircuitBreaker) Stop() {
+	if cb == nil {
+		return
+	}
 	cb.stopOnce.Do(func() {
+		cb.mu.Lock()
 		close(cb.stopCh)
-		if cb.done != nil {
-			<-cb.done
+		done := cb.done
+		cb.mu.Unlock()
+		if done != nil {
+			<-done
 		}
 	})
 }
 
 func (cb *CircuitBreaker) probeLoop() {
+	timer := time.NewTimer(cb.checkInterval)
+	defer timer.Stop()
 	for {
 		cb.probeAll()
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(cb.checkInterval)
 		select {
 		case <-cb.stopCh:
 			return
-		case <-time.After(cb.checkInterval):
+		case <-timer.C:
 		}
 	}
 }
@@ -143,6 +175,11 @@ func (cb *CircuitBreaker) probeAll() {
 	cb.mu.RUnlock()
 
 	for _, th := range targets {
+		select {
+		case <-cb.stopCh:
+			return
+		default:
+		}
 		result := cb.probeTarget(th.Target)
 		cb.recordResult(th.Target.ID, result)
 	}
@@ -161,12 +198,13 @@ func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
 	// TLS handshake, so an HTTP-only endpoint is never flagged as burned.
 	var conn net.Conn
 	var err error
+	hostPort := net.JoinHostPort(target.Host, strconv.Itoa(target.Port))
 	switch target.Scheme {
 	case "https", "tls":
 		// #nosec G402 -- availability probe, not a secret-bearing session; the expired-leaf check below still applies.
-		conn, err = tls.DialWithDialer(&net.Dialer{Timeout: CBDialTimeout}, "tcp", fmt.Sprintf("%s:%d", target.Host, target.Port), &tls.Config{InsecureSkipVerify: true}) // #nosec G402
+		conn, err = tls.DialWithDialer(&net.Dialer{Timeout: CBDialTimeout}, "tcp", hostPort, &tls.Config{InsecureSkipVerify: true}) // #nosec G402
 	default:
-		conn, err = net.DialTimeout("tcp", fmt.Sprintf("%s:%d", target.Host, target.Port), CBDialTimeout)
+		conn, err = net.DialTimeout("tcp", hostPort, CBDialTimeout)
 	}
 	if err != nil {
 		result.Error = fmt.Sprintf("TCP dial failed: %v", err)
@@ -197,7 +235,7 @@ func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
 
 	// HTTP check (plain http only)
 	if target.Scheme == "http" {
-		url := fmt.Sprintf("http://%s:%d/health", target.Host, target.Port)
+		url := fmt.Sprintf("http://%s/health", hostPort)
 		client := &http.Client{Timeout: CBHealthCheckTimeout}
 		resp, err := client.Get(url)
 		if err == nil {

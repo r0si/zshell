@@ -40,7 +40,7 @@ const (
 // engagementWarnTracker remembers which implant+deadline pairs have been announced.
 type engagementWarnTracker struct {
 	mu   sync.Mutex
-	seen map[string]time.Time // agentID|deadlineUnix -> when announced
+	seen map[string]time.Time // agentID|deadlineUnix -> deadline (UTC)
 }
 
 func newEngagementWarnTracker() *engagementWarnTracker {
@@ -53,6 +53,10 @@ func engagementWarnKey(agentID string, deadline time.Time) string {
 
 // shouldAnnounce reports whether this pair has not been announced yet, and records it.
 func (t *engagementWarnTracker) shouldAnnounce(agentID string, deadline time.Time) bool {
+	return t.shouldAnnounceAt(agentID, deadline, time.Now())
+}
+
+func (t *engagementWarnTracker) shouldAnnounceAt(agentID string, deadline, now time.Time) bool {
 	if t == nil {
 		return true
 	}
@@ -62,15 +66,17 @@ func (t *engagementWarnTracker) shouldAnnounce(agentID string, deadline time.Tim
 	if _, ok := t.seen[key]; ok {
 		return false
 	}
-	// Bound the map: drop entries whose deadline has passed by more than the interval, which cannot be
-	// announced again anyway because the implant is already expired.
-	cutoff := time.Now().Add(-time.Hour)
-	for existing, announced := range t.seen {
-		if announced.Before(cutoff) {
+	// Bound the map: drop entries whose deadline has passed by more than an
+	// hour, which cannot be announced again anyway because the implant or
+	// engagement has already expired. Storing the deadline (not announcement
+	// time) ensures a warning announced 24h ahead is not evicted after 1h.
+	cutoff := now.Add(-time.Hour)
+	for existing, seenDeadline := range t.seen {
+		if seenDeadline.Before(cutoff) {
 			delete(t.seen, existing)
 		}
 	}
-	t.seen[key] = time.Now()
+	t.seen[key] = deadline.UTC()
 	return true
 }
 
@@ -122,7 +128,7 @@ func (s *Server) announceEngagementWarnings(now time.Time) int {
 	}
 	announced := 0
 	for _, warning := range warnings {
-		if !s.engagementWarns.shouldAnnounce(warning.AgentID, warning.ExpiresAt) {
+		if !s.engagementWarns.shouldAnnounceAt(warning.AgentID, warning.ExpiresAt, now) {
 			continue
 		}
 		name := warning.Hostname
@@ -190,7 +196,7 @@ func (s *Server) announceEngagementWindowWarnings(now time.Time) int {
 		return 0
 	}
 	for _, engagement := range upcoming {
-		if !s.engagementWarns.shouldAnnounce(fmt.Sprintf("engagement:%d", engagement.ID), engagement.EndsAt) {
+		if !s.engagementWarns.shouldAnnounceAt(fmt.Sprintf("engagement:%d", engagement.ID), engagement.EndsAt, now) {
 			continue
 		}
 		notification := &db.Notification{

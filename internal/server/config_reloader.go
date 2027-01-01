@@ -55,18 +55,15 @@ func (r *ConfigReloader) diff(newCfg *config.Config) (hotReloadable, staticOnly 
 
 func (r *ConfigReloader) Start() error {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.running {
-		r.mu.Unlock()
 		return nil
 	}
-	r.running = true
-	r.mu.Unlock()
 
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
 	}
-	r.watcher = watcher
 
 	// Watch the parent directory, not the file: editors and config
 	// writers (including our own Save) often replace the file atomically
@@ -77,6 +74,9 @@ func (r *ConfigReloader) Start() error {
 		watcher.Close()
 		return err
 	}
+
+	r.watcher = watcher
+	r.running = true
 
 	slog.Info("Config reloader started", "path", r.path)
 
@@ -103,6 +103,13 @@ func (r *ConfigReloader) Stop() {
 func (r *ConfigReloader) monitor(w *fsnotify.Watcher) {
 	var debounceMu sync.Mutex
 	var debounce *time.Timer
+	defer func() {
+		debounceMu.Lock()
+		if debounce != nil {
+			debounce.Stop()
+		}
+		debounceMu.Unlock()
+	}()
 	schedule := func() {
 		debounceMu.Lock()
 		defer debounceMu.Unlock()
