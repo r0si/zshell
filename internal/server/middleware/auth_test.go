@@ -261,7 +261,7 @@ func TestAuthRequired(t *testing.T) {
 	})
 
 	t.Run("context contains user info", func(t *testing.T) {
-		user := db.User{ID: 30, Username: "testuser", Role: "user", IsActive: true}
+		user := db.User{ID: 30, Username: "testuser", Role: db.RoleAdmin, IsActive: true}
 		testDB.Create(&user)
 
 		token, _ := GenerateToken(user, false, 24)
@@ -329,14 +329,26 @@ func TestRequireRole(t *testing.T) {
 	})
 
 	t.Run("role in allowed list", func(t *testing.T) {
+		// RequireRole is a single-admin alias: only admin passes even if
+		// legacy role strings appear in the argument list.
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Set("user_role", "user")
+		c.Set("user_role", db.RoleAdmin)
 
 		RequireRole("user", "admin")(c)
 
 		if w.Code == http.StatusForbidden {
-			t.Error("user should be allowed when in allowed list")
+			t.Error("admin should be allowed when in allowed list")
+		}
+
+		wUser := httptest.NewRecorder()
+		cUser, _ := gin.CreateTestContext(wUser)
+		cUser.Set("user_role", db.RoleUser)
+
+		RequireRole("user", "admin")(cUser)
+
+		if wUser.Code != http.StatusForbidden {
+			t.Errorf("non-admin role must be refused in single-admin mode, got %d", wUser.Code)
 		}
 	})
 

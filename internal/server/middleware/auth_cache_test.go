@@ -46,7 +46,7 @@ func TestInvalidateUserCacheEndsStaleSession(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	user := db.User{ID: 9001, Username: "cache-victim", Role: "user", IsActive: true}
+	user := db.User{ID: 9001, Username: "cache-victim", Role: db.RoleAdmin, IsActive: true}
 	if err := database.Create(&user).Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}

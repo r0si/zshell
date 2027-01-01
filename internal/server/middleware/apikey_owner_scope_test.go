@@ -51,15 +51,15 @@ func TestScopedKeyCannotExceedItsOwner(t *testing.T) {
 	}
 }
 
-// TestScopedKeyAllowedWhenOwnerKeepsThePermission is the positive half: a user whose role
-// does carry the permission can use a key scoped to it.
+// TestScopedKeyAllowedWhenOwnerKeepsThePermission is the positive half: an admin owner
+// whose role carries the permission can use a key scoped to it.
 func TestScopedKeyAllowedWhenOwnerKeepsThePermission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := RequirePermission(db.PermAgentsRead)
-	c, w := scopeCtx(db.RoleUser, map[string]bool{db.PermAgentsRead: true})
+	c, w := scopeCtx(db.RoleAdmin, map[string]bool{db.PermAgentsRead: true})
 	handler(c)
 	if w.Code != http.StatusOK {
-		t.Fatalf("a user owning agents.read was refused their own scoped key: %d", w.Code)
+		t.Fatalf("an admin owner with agents.read was refused their own scoped key: %d", w.Code)
 	}
 }
 
