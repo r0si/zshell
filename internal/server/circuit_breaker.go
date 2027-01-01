@@ -178,8 +178,8 @@ func (cb *CircuitBreaker) probeHTTPClient() *http.Client {
 	return client
 }
 
-func (cb *CircuitBreaker) probeContext(timeout time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func (cb *CircuitBreaker) stopContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
 	if cb == nil || cb.stopCh == nil {
 		return ctx, cancel
 	}
@@ -231,18 +231,31 @@ func (cb *CircuitBreaker) probeAll() {
 	}
 	cb.mu.RUnlock()
 
+	loopCtx, cancelLoop := cb.stopContext()
+	defer cancelLoop()
+
 	for _, target := range targets {
-		select {
-		case <-cb.stopCh:
+		if loopCtx.Err() != nil {
 			return
-		default:
 		}
-		result := cb.probeTarget(target)
+		result := cb.probeTargetContext(loopCtx, target)
+		if loopCtx.Err() != nil {
+			// Stop() cancelled the in-flight probe; do not misattribute shutdown
+			// cancellation as a target failure or burn transition.
+			return
+		}
 		cb.recordResult(target.ID, result)
 	}
 }
 
 func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
+	return cb.probeTargetContext(context.Background(), target)
+}
+
+func (cb *CircuitBreaker) probeTargetContext(parent context.Context, target ProbeTarget) ProbeResult {
+	if parent == nil {
+		parent = context.Background()
+	}
 	start := time.Now()
 	result := ProbeResult{
 		Target:    target,
@@ -256,7 +269,7 @@ func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
 	var conn net.Conn
 	var err error
 	hostPort := net.JoinHostPort(target.Host, strconv.Itoa(target.Port))
-	dialCtx, cancelDial := cb.probeContext(CBDialTimeout)
+	dialCtx, cancelDial := context.WithTimeout(parent, CBDialTimeout)
 	dialer := &net.Dialer{Timeout: CBDialTimeout}
 	switch target.Scheme {
 	case "https", "tls":
@@ -300,7 +313,7 @@ func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
 	// HTTP check (plain http only)
 	if target.Scheme == "http" {
 		url := fmt.Sprintf("http://%s/health", hostPort)
-		httpCtx, cancelHTTP := cb.probeContext(CBHealthCheckTimeout)
+		httpCtx, cancelHTTP := context.WithTimeout(parent, CBHealthCheckTimeout)
 		req, reqErr := http.NewRequestWithContext(httpCtx, http.MethodGet, url, nil)
 		if reqErr != nil {
 			cancelHTTP()

@@ -1102,4 +1102,7 @@ func TestCircuitBreakerGetStatusDeepCopyAndStopCancelsProbe(t *testing.T) {
 	if elapsed := time.Since(stopStart); elapsed > 2*time.Second {
 		t.Fatalf("Stop took %v waiting on stalled HTTP probe, want prompt cancellation", elapsed)
 	}
+	if status, th := cbSlow.GetStatus("slow"); status != HealthUnknown || (th != nil && th.ConsecutiveFails != 0) {
+		t.Fatalf("shutdown cancellation was misrecorded as target failure: status=%v th=%+v", status, th)
+	}
 }
