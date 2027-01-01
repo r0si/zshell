@@ -170,6 +170,9 @@ RemoteDesktopWorkspace::~RemoteDesktopWorkspace() {
     if (m_pollTimer) {
         m_pollTimer->stop();
     }
+    if (m_chatPollTimer) {
+        m_chatPollTimer->stop();
+    }
     if (m_liveClient && (m_liveActive || m_pendingLiveStart || m_liveClient->isActive())) {
         // Tell the server (and agent) to release the live session instead of
         // waiting for its idle timeout. Detach this workspace first: the
@@ -742,7 +745,7 @@ void RemoteDesktopWorkspace::setRecordStatus(const QString& text) {
 }
 
 void RemoteDesktopWorkspace::startScreenRecording() {
-    if (!m_api || m_beacon.id.isEmpty() || m_recording) {
+    if (!m_api || m_beacon.id.isEmpty() || m_recording || m_recordInFlight) {
         return;
     }
     clearErrorBanner();
@@ -756,6 +759,7 @@ void RemoteDesktopWorkspace::startScreenRecording() {
         {QStringLiteral("max_seconds"), 600},
         {QStringLiteral("format"), QStringLiteral("mp4")},
     };
+    m_recordInFlight = true;
     if (m_recordStartBtn) m_recordStartBtn->setEnabled(false);
     if (m_recordStopBtn) m_recordStopBtn->setEnabled(false);
     setRecordStatus(tr("正在开始录屏..."));
@@ -767,6 +771,7 @@ void RemoteDesktopWorkspace::startScreenRecording() {
                         if (!self) {
                             return;
                         }
+                        self->m_recordInFlight = false;
                         if (!err.isEmpty() || status >= 400) {
                             const QString detail = formatHttpError(status, err);
                             if (self->m_recordStartBtn) self->m_recordStartBtn->setEnabled(true);
@@ -783,13 +788,14 @@ void RemoteDesktopWorkspace::startScreenRecording() {
 }
 
 void RemoteDesktopWorkspace::stopScreenRecording() {
-    if (!m_api || m_beacon.id.isEmpty() || !m_recording) {
+    if (!m_api || m_beacon.id.isEmpty() || !m_recording || m_recordInFlight) {
         return;
     }
     clearErrorBanner();
     const QJsonObject payload{
         {QStringLiteral("op"), QStringLiteral("stop")},
     };
+    m_recordInFlight = true;
     if (m_recordStopBtn) m_recordStopBtn->setEnabled(false);
     setRecordStatus(tr("正在停止录屏..."));
 
@@ -800,6 +806,7 @@ void RemoteDesktopWorkspace::stopScreenRecording() {
                         if (!self) {
                             return;
                         }
+                        self->m_recordInFlight = false;
                         if (!err.isEmpty() || status >= 400) {
                             const QString detail = formatHttpError(status, err);
                             // The recording is still running on the agent: keep
@@ -825,7 +832,7 @@ void RemoteDesktopWorkspace::setHiddenDesktopStatus(const QString& text) {
 }
 
 void RemoteDesktopWorkspace::startHiddenDesktop() {
-    if (!m_api || m_beacon.id.isEmpty() || m_hiddenActive) {
+    if (!m_api || m_beacon.id.isEmpty() || m_hiddenActive || m_hiddenInFlight) {
         return;
     }
     clearErrorBanner();
@@ -847,6 +854,7 @@ void RemoteDesktopWorkspace::startHiddenDesktop() {
         {QStringLiteral("program"), program.isEmpty() ? QStringLiteral("explorer.exe") : program},
         {QStringLiteral("args"), args},
     };
+    m_hiddenInFlight = true;
     if (m_hiddenStartBtn) m_hiddenStartBtn->setEnabled(false);
     setHiddenDesktopStatus(tr("正在启动隐藏桌面..."));
 
@@ -857,6 +865,7 @@ void RemoteDesktopWorkspace::startHiddenDesktop() {
                         if (!self) {
                             return;
                         }
+                        self->m_hiddenInFlight = false;
                         if (!err.isEmpty() || status >= 400) {
                             const QString detail = formatHttpError(status, err);
                             if (self->m_hiddenStartBtn) self->m_hiddenStartBtn->setEnabled(true);
@@ -872,7 +881,7 @@ void RemoteDesktopWorkspace::startHiddenDesktop() {
 }
 
 void RemoteDesktopWorkspace::stopHiddenDesktop() {
-    if (!m_api || m_beacon.id.isEmpty() || !m_hiddenActive) {
+    if (!m_api || m_beacon.id.isEmpty() || !m_hiddenActive || m_hiddenInFlight) {
         return;
     }
     clearErrorBanner();
@@ -888,6 +897,7 @@ void RemoteDesktopWorkspace::stopHiddenDesktop() {
     if (!id.isEmpty()) {
         payload.insert(QStringLiteral("desktop_id"), id);
     }
+    m_hiddenInFlight = true;
     if (m_hiddenStopBtn) m_hiddenStopBtn->setEnabled(false);
     setHiddenDesktopStatus(tr("正在停止隐藏桌面..."));
 
@@ -898,6 +908,7 @@ void RemoteDesktopWorkspace::stopHiddenDesktop() {
                         if (!self) {
                             return;
                         }
+                        self->m_hiddenInFlight = false;
                         if (!err.isEmpty() || status >= 400) {
                             const QString detail = formatHttpError(status, err);
                             // The hidden desktop may still be running: keep the
@@ -1218,6 +1229,7 @@ void RemoteDesktopWorkspace::startMonitoring() {
 
     const int intervalSec = std::max(1, interval.toInt());
     const uint64_t gen = ++m_monitorGen;
+    m_pollInFlight = false;
     m_pollTimer->setInterval(std::clamp(intervalSec * 500, 500, 2000));
     m_monitoring = true;
     updateToolbarState();
@@ -1246,6 +1258,7 @@ void RemoteDesktopWorkspace::startMonitoring() {
 
 void RemoteDesktopWorkspace::stopMonitoring() {
     ++m_monitorGen;
+    m_pollInFlight = false;
     m_monitoring = false;
     if (m_pollTimer) {
         m_pollTimer->stop();
@@ -1304,11 +1317,11 @@ void RemoteDesktopWorkspace::fetchLatestScreenshot() {
     QPointer<RemoteDesktopWorkspace> self(this);
     m_api->get(agentPath(QStringLiteral("/screenshot?format=json")),
                [self, gen](const QByteArray& body, int status, const QString& err) {
-                   if (!self) {
+                   if (!self || gen != self->m_monitorGen) {
                        return;
                    }
                    self->m_pollInFlight = false;
-                   if (gen != self->m_monitorGen || self->m_liveActive) {
+                   if (self->m_liveActive) {
                        return;
                    }
                    if (status == 404) {
@@ -1369,17 +1382,18 @@ void RemoteDesktopWorkspace::saveScreenshot() {
     const QString host = m_beacon.hostname.isEmpty() ? m_beacon.id : m_beacon.hostname;
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
     const QString defaultName = QStringLiteral("%1-%2.png").arg(host, stamp);
+    QPointer<RemoteDesktopWorkspace> self(this);
     const QString path = QFileDialog::getSaveFileName(
         this,
         tr("保存截屏"),
         defaultName,
         tr("PNG 图像 (*.png);;JPEG 图像 (*.jpg *.jpeg)"));
-    if (path.isEmpty()) {
+    if (!self || path.isEmpty()) {
         return;
     }
     QString err;
-    if (!saveScreenshotToFile(path, &err)) {
-        showErrorBanner(err);
+    if (!self->saveScreenshotToFile(path, &err)) {
+        self->showErrorBanner(err);
     }
 }
 
@@ -1475,7 +1489,7 @@ void RemoteDesktopWorkspace::onScreenFrameReceived(const QString& beaconId,
                                                    const QByteArray& imageBytes,
                                                    const QString& rect) {
     Q_UNUSED(rect);
-    if (beaconId != m_beacon.id || imageBytes.isEmpty() || !m_canvas) {
+    if (beaconId != m_beacon.id || m_liveActive || imageBytes.isEmpty() || !m_canvas) {
         return;
     }
     m_canvas->submitJpegFrame(imageBytes);
@@ -1485,6 +1499,8 @@ void RemoteDesktopWorkspace::onScreenStreamError(const QString& beaconId, const 
     if (beaconId != m_beacon.id) {
         return;
     }
+    ++m_monitorGen;
+    m_pollInFlight = false;
     m_monitoring = false;
     if (m_pollTimer) {
         m_pollTimer->stop();
@@ -1543,6 +1559,7 @@ void RemoteDesktopWorkspace::onLiveToggled(bool checked) {
             stopMonitoring();
         } else {
             ++m_monitorGen;
+            m_pollInFlight = false;
         }
         m_pendingLiveStart = true;
         clearErrorBanner();
@@ -1655,7 +1672,7 @@ void RemoteDesktopWorkspace::onLiveSessionEnded(const QString& reason) {
 }
 
 void RemoteDesktopWorkspace::onLiveInputProblem(const QString& reason) {
-    if (!reason.isEmpty()) {
+    if (!reason.isEmpty() && m_liveStatusLabel) {
         m_liveStatusLabel->setToolTip(reason);
     }
 }

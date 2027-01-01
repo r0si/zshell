@@ -250,6 +250,22 @@ func TestFixedWindowLimiterWindows(t *testing.T) {
 	}
 }
 
+func TestFixedWindowLimiterCapacityCap(t *testing.T) {
+	var l fixedWindowLimiter
+	now := time.Now()
+	for i := 0; i < maxFixedWindowLimiterEntries+25; i++ {
+		if !l.allow(fmt.Sprintf("k-%d", i), 5, time.Minute, now.Add(time.Duration(i)*time.Microsecond)) {
+			t.Fatalf("fresh key %d unexpectedly rejected", i)
+		}
+	}
+	l.mu.Lock()
+	nStart, nHits := len(l.start), len(l.hits)
+	l.mu.Unlock()
+	if nStart > maxFixedWindowLimiterEntries || nHits > maxFixedWindowLimiterEntries {
+		t.Fatalf("limiter grew to (%d, %d), cap is %d", nStart, nHits, maxFixedWindowLimiterEntries)
+	}
+}
+
 // newRemoteInputContext builds a JSON POST context for /api/agents/:id/input
 // with the authenticated operator identity requireOperator + currentUserID need.
 func newRemoteInputContext(agentID, body string) (*httptest.ResponseRecorder, *gin.Context) {

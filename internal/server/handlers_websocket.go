@@ -69,7 +69,36 @@ type WebSocketBeacon struct {
 	BatchTimer    *time.Timer
 	flush         chan struct{}
 	closeOnce     sync.Once
+	sendMu        sync.RWMutex
+	closed        bool
 	compress      bool
+}
+
+func (b *WebSocketBeacon) closeSend() {
+	b.closeOnce.Do(func() {
+		b.sendMu.Lock()
+		b.closed = true
+		if b.Send != nil {
+			close(b.Send)
+		}
+		b.sendMu.Unlock()
+	})
+}
+
+// trySend enqueues msg onto b.Send without racing closeSend().
+// Returns (true, false) if sent, (false, true) if closed, or (false, false) if full.
+func (b *WebSocketBeacon) trySend(msg []byte) (sent, closed bool) {
+	b.sendMu.RLock()
+	defer b.sendMu.RUnlock()
+	if b.closed || b.Send == nil {
+		return false, true
+	}
+	select {
+	case b.Send <- msg:
+		return true, false
+	default:
+		return false, false
+	}
 }
 
 func (b *WebSocketBeacon) touchLastSeen()          { b.lastSeenNano.Store(time.Now().UnixNano()) }
@@ -102,9 +131,7 @@ func (h *WebSocketHub) Register(agentID string, beacon *WebSocketBeacon) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if existing, ok := h.beacons[agentID]; ok && existing != beacon {
-		existing.closeOnce.Do(func() {
-			close(existing.Send)
-		})
+		existing.closeSend()
 	}
 	h.beacons[agentID] = beacon
 }
@@ -122,9 +149,7 @@ func (h *WebSocketHub) RegisterExclusive(agentID string, beacon *WebSocketBeacon
 		if time.Since(existing.lastSeenAt()) < staleWindow {
 			return existing
 		}
-		existing.closeOnce.Do(func() {
-			close(existing.Send)
-		})
+		existing.closeSend()
 	}
 	h.beacons[agentID] = beacon
 	return nil
@@ -137,9 +162,7 @@ func (h *WebSocketHub) Unregister(agentID string, beacon *WebSocketBeacon) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if existing, ok := h.beacons[agentID]; ok && existing == beacon {
-		beacon.closeOnce.Do(func() {
-			close(beacon.Send)
-		})
+		beacon.closeSend()
 		delete(h.beacons, agentID)
 	}
 }
@@ -207,9 +230,15 @@ func (s *Server) handleWebSocketBeacon(c *gin.Context) {
 func (s *Server) wsWritePump(beacon *WebSocketBeacon) {
 	defer s.wg.Done()
 	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered from wsWritePump panic", "agent_id", beacon.AgentID, "err", r, "stack", string(debug.Stack()))
+		}
+	}()
+	defer func() {
 		beacon.BatchMutex.Lock()
 		if beacon.BatchTimer != nil {
 			beacon.BatchTimer.Stop()
+			beacon.BatchTimer = nil
 		}
 		beacon.BatchMutex.Unlock()
 		beacon.Conn.Close()
@@ -223,7 +252,7 @@ func (s *Server) wsWritePump(beacon *WebSocketBeacon) {
 
 	for {
 		select {
-		case <-s.ctx.Done():
+		case <-s.shutdownDone():
 			beacon.Conn.WriteMessage(websocket.CloseMessage, []byte{})
 			return
 
@@ -259,26 +288,34 @@ func (s *Server) enqueueBatchMessage(beacon *WebSocketBeacon, message []byte) {
 	beacon.BatchMutex.Lock()
 	beacon.BatchQueue = append(beacon.BatchQueue, message)
 	currentLen := len(beacon.BatchQueue)
-	beacon.BatchMutex.Unlock()
-
+	shouldFlush := false
 	if currentLen == 1 {
-		beacon.BatchMutex.Lock()
-		beacon.BatchTimer = time.AfterFunc(BatchFlushDelay, func() {
-			s.signalBatchFlush(beacon)
-		})
-		beacon.BatchMutex.Unlock()
-	} else if currentLen >= BatchFlushThreshold {
-		beacon.BatchMutex.Lock()
 		if beacon.BatchTimer != nil {
 			beacon.BatchTimer.Stop()
 		}
-		beacon.BatchMutex.Unlock()
+		beacon.BatchTimer = time.AfterFunc(BatchFlushDelay, func() {
+			s.signalBatchFlush(beacon)
+		})
+	} else if currentLen >= BatchFlushThreshold {
+		if beacon.BatchTimer != nil {
+			beacon.BatchTimer.Stop()
+			beacon.BatchTimer = nil
+		}
+		shouldFlush = true
+	}
+	beacon.BatchMutex.Unlock()
+
+	if shouldFlush {
 		s.signalBatchFlush(beacon)
 	}
 }
 
 func (s *Server) flushBatchQueue(beacon *WebSocketBeacon) {
 	beacon.BatchMutex.Lock()
+	if beacon.BatchTimer != nil {
+		beacon.BatchTimer.Stop()
+		beacon.BatchTimer = nil
+	}
 	if len(beacon.BatchQueue) == 0 {
 		beacon.BatchMutex.Unlock()
 		return
@@ -447,10 +484,12 @@ func (s *Server) wsReadPump(beacon *WebSocketBeacon) {
 			// frame gets the MAC-signed resync (+rekey) pushed down the
 			// socket instead of a silent drop.
 			if body, ok := s.resyncResponseFor(env); ok {
-				select {
-				case beacon.Send <- body:
-				default:
-					slog.Warn("WebSocket resync dropped: send channel full", "agent_id", beacon.AgentID)
+				if sent, closed := beacon.trySend(body); !sent {
+					if closed {
+						slog.Warn("WebSocket resync dropped: send channel closed", "agent_id", beacon.AgentID)
+					} else {
+						slog.Warn("WebSocket resync dropped: send channel full", "agent_id", beacon.AgentID)
+					}
 				}
 			} else {
 				slog.Warn("WebSocket beacon envelope rejected", "agent_id", beacon.AgentID)
@@ -508,19 +547,14 @@ func (s *Server) wsReadPump(beacon *WebSocketBeacon) {
 			}
 		}
 
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Warn("WebSocket beacon send to closed channel", "agent_id", beacon.AgentID)
-				}
-			}()
-			select {
-			case beacon.Send <- respJSON:
-			default:
+		if sent, closed := beacon.trySend(respJSON); !sent {
+			if closed {
+				slog.Warn("WebSocket beacon send to closed channel", "agent_id", beacon.AgentID)
+			} else {
 				slog.Warn("WebSocket send channel full, closing connection", "agent_id", beacon.AgentID)
 				beacon.Conn.Close()
 			}
-		}()
+		}
 	}
 }
 
@@ -591,6 +625,18 @@ func (s *Server) operatorCanViewAgent(session *WSOperatorSession, agentID string
 	return q.Count(&count).Error == nil && count == 1
 }
 
+func (s *WSOperatorSession) close() {
+	if s == nil {
+		return
+	}
+	if s.done != nil {
+		s.closeOnce.Do(func() { close(s.done) })
+	}
+	if s.Conn != nil {
+		_ = s.Conn.Close()
+	}
+}
+
 // enqueue delivers msg to the session's writer without blocking. It reports
 // whether the frame was queued and, separately, whether a reliable frame was
 // shed because the queue was full (the session is closed in that case).
@@ -611,16 +657,17 @@ func (s *WSOperatorSession) enqueue(msg []byte, reliable bool) (queued, shed boo
 		}
 		// Buffer full: this operator cannot keep up. Drop the connection so
 		// the reader unblocks and cleanup runs; the reconnect resyncs.
-		s.closeOnce.Do(func() { close(s.done) })
-		if s.Conn != nil {
-			s.Conn.Close()
-		}
+		s.close()
 		return false, true
 	}
 }
 
 // writePump drains the send queue onto the socket until done is closed.
 func (s *WSOperatorSession) writePump() {
+	if s.Conn == nil {
+		s.close()
+		return
+	}
 	for {
 		// Prefer exit when done is closed even if a queued message remains.
 		select {
@@ -638,8 +685,7 @@ func (s *WSOperatorSession) writePump() {
 			s.writeMu.Unlock()
 			if err != nil {
 				slog.Warn("Operator WS writer failed, dropping connection", "user", s.Username, "error", err)
-				s.closeOnce.Do(func() { close(s.done) })
-				s.Conn.Close()
+				s.close()
 				return
 			}
 		}
@@ -674,7 +720,7 @@ func (t *operatorSessionTracker) add(s *WSOperatorSession) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if existing, ok := t.sessions[s.UserID]; ok && existing != s {
-		existing.Conn.Close()
+		existing.close()
 	}
 	t.sessions[s.UserID] = s
 }
@@ -685,7 +731,7 @@ func (t *operatorSessionTracker) addReserved(s *WSOperatorSession) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if existing, ok := t.sessions[s.UserID]; ok && existing != s {
-		existing.Conn.Close()
+		existing.close()
 	}
 	t.sessions[s.UserID] = s
 	if t.reserved > 0 {
@@ -969,7 +1015,9 @@ func (s *Server) handleOperatorWS(c *gin.Context) {
 	if wsCtx == nil {
 		wsCtx = context.Background()
 	}
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("operator WS ping loop panicked", "user", session.Username, "panic", r)

@@ -170,3 +170,38 @@ func TestDurationStatsQueryKeyCoversEveryField(t *testing.T) {
 		t.Fatalf("a disabled TTL produced key %q", got)
 	}
 }
+
+// TestStatsCacheConcurrentEnsureMetricsNoRace exercises concurrent statsCache()
+// calls while metrics are attached and entries are evicted under -race.
+func TestStatsCacheConcurrentEnsureMetricsNoRace(t *testing.T) {
+	previousTTL := durationStatsCacheTTL
+	durationStatsCacheTTL = time.Minute
+	t.Cleanup(func() { durationStatsCacheTTL = previousTTL })
+
+	s := &Server{}
+	// Initialize cache before attaching metrics (simulates lazy attachment).
+	cache := s.statsCache()
+	mc := NewMetricsCollector(s)
+	s.metrics = mc
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 64; i++ {
+				c := s.statsCache()
+				c.put(durationStatsQuery{Tenant: uint(id + 1), Since: string(rune('a' + (i % 26))), Bucket: string(rune('0' + (i % 10)))}.key(), gin.H{"ok": true})
+				c.setMetrics(mc)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	cache.mu.Lock()
+	got := cache.metrics
+	cache.mu.Unlock()
+	if got != mc {
+		t.Fatalf("cache metrics = %p, want %p", got, mc)
+	}
+}

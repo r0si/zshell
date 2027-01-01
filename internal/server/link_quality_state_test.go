@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -56,5 +57,36 @@ func TestLinkQualityRecordGetAndSweep(t *testing.T) {
 	}
 	if _, ok := s.getLinkQuality("agent-a"); ok {
 		t.Fatal("stale snapshot still present")
+	}
+}
+
+func TestLinkQualityLazyExpiryAndCapacityCap(t *testing.T) {
+	s := &Server{}
+	s.linkQualityMu.Lock()
+	s.linkQuality = map[string]linkQualitySnapshot{
+		"expired-agent": {RTTCms: 50, At: time.Now().Add(-2 * StaleMapCleanupAge).Unix()},
+	}
+	s.linkQualityMu.Unlock()
+
+	// getLinkQuality must lazily evict expired entries without waiting for the 24h sweep.
+	if _, ok := s.getLinkQuality("expired-agent"); ok {
+		t.Fatal("expected expired entry to be lazily rejected")
+	}
+	s.linkQualityMu.RLock()
+	_, stillPresent := s.linkQuality["expired-agent"]
+	s.linkQualityMu.RUnlock()
+	if stillPresent {
+		t.Fatal("expected expired entry to be deleted on read")
+	}
+
+	// Flooding distinct IDs must stay bounded at maxLinkQualityEntries.
+	for i := 0; i < maxLinkQualityEntries+25; i++ {
+		s.recordLinkQuality(fmt.Sprintf("flood-%d", i), linkQualitySnapshot{RTTCms: i})
+	}
+	s.linkQualityMu.RLock()
+	count := len(s.linkQuality)
+	s.linkQualityMu.RUnlock()
+	if count > maxLinkQualityEntries {
+		t.Fatalf("linkQuality map grew to %d, cap is %d", count, maxLinkQualityEntries)
 	}
 }

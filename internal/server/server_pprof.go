@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -64,6 +65,9 @@ func validatePprofAddr(addr string) error {
 // profile that silently is not there when an incident happens is worse than a
 // server that refuses to boot with a clear error.
 func (s *Server) startPprof() error { // config-lock: boot listener start, no reload can overlap yet
+	if s.cfg == nil {
+		return nil
+	}
 	addr := strings.TrimSpace(s.cfg.Server.PprofAddr)
 	if addr == "" {
 		return nil
@@ -82,13 +86,22 @@ func (s *Server) startPprof() error { // config-lock: boot listener start, no re
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	s.pprofMu.Lock()
+	prev := s.pprofSrv
 	s.pprofSrv = srv
 	s.pprofAddr = ln.Addr().String()
 	s.pprofMu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("recovered from pprof listener panic", "addr", ln.Addr().String(), "err", r, "stack", string(debug.Stack()))
+			}
+		}()
 		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			slog.Warn("pprof listener stopped", "addr", ln.Addr().String(), "error", serveErr)
 		}

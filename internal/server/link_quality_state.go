@@ -46,24 +46,62 @@ func (s linkQualitySnapshot) hasLinkQuality() bool {
 	return s.Total > 0 || s.Samples > 0
 }
 
+const maxLinkQualityEntries = 10000
+
 func (s *Server) recordLinkQuality(agentID string, snap linkQualitySnapshot) {
 	if agentID == "" {
 		return
 	}
-	snap.At = time.Now().Unix()
+	now := time.Now()
+	snap.At = now.Unix()
+	cutoff := now.Add(-StaleMapCleanupAge).Unix()
 	s.linkQualityMu.Lock()
 	defer s.linkQualityMu.Unlock()
 	if s.linkQuality == nil {
 		s.linkQuality = make(map[string]linkQualitySnapshot)
 	}
+	if _, exists := s.linkQuality[agentID]; !exists && len(s.linkQuality) >= maxLinkQualityEntries {
+		for id, cur := range s.linkQuality {
+			if cur.At < cutoff {
+				delete(s.linkQuality, id)
+			}
+		}
+		if len(s.linkQuality) >= maxLinkQualityEntries {
+			var oldestID string
+			var oldestAt int64
+			first := true
+			for id, cur := range s.linkQuality {
+				if first || cur.At < oldestAt {
+					oldestID = id
+					oldestAt = cur.At
+					first = false
+				}
+			}
+			if !first {
+				delete(s.linkQuality, oldestID)
+			}
+		}
+	}
 	s.linkQuality[agentID] = snap
 }
 
 func (s *Server) getLinkQuality(agentID string) (linkQualitySnapshot, bool) {
+	cutoff := time.Now().Add(-StaleMapCleanupAge).Unix()
 	s.linkQualityMu.RLock()
-	defer s.linkQualityMu.RUnlock()
 	snap, ok := s.linkQuality[agentID]
-	return snap, ok
+	s.linkQualityMu.RUnlock()
+	if !ok {
+		return linkQualitySnapshot{}, false
+	}
+	if snap.At > 0 && snap.At < cutoff {
+		s.linkQualityMu.Lock()
+		if cur, exists := s.linkQuality[agentID]; exists && cur.At > 0 && cur.At < cutoff {
+			delete(s.linkQuality, agentID)
+		}
+		s.linkQualityMu.Unlock()
+		return linkQualitySnapshot{}, false
+	}
+	return snap, true
 }
 
 // linkQualitySweep drops snapshots older than maxAge. Called from the 24h

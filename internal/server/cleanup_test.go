@@ -122,3 +122,15 @@ func TestOfflineThresholdWarnIsRateLimited(t *testing.T) {
 		t.Fatalf("got %d warnings across %d calls, want exactly 1 (throttled)", warns, calls)
 	}
 }
+
+func TestCleanupOldDataHandlesNilCfgAndNilCtx(t *testing.T) {
+	s := &Server{db: newCleanupTestDB(t)}
+	if got := s.cleanupRetentionDays(); got != DefaultCleanupRetentionDays {
+		t.Fatalf("cleanupRetentionDays() = %d, want %d", got, DefaultCleanupRetentionDays)
+	}
+	if got := s.taskRetentionDays(); got < MinTaskRetentionDays {
+		t.Fatalf("taskRetentionDays() = %d, want >= %d", got, MinTaskRetentionDays)
+	}
+	s.cleanupOldData()
+	s.wg.Wait()
+}

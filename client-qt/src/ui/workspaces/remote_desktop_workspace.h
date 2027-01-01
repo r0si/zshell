@@ -154,7 +154,9 @@ private:
 
     bool m_monitoring = false;
     bool m_recording = false;
+    bool m_recordInFlight = false;
     bool m_hiddenActive = false;
+    bool m_hiddenInFlight = false;
     bool m_chatActive = false;
     bool m_liveActive = false;
     bool m_pendingLiveStart = false;

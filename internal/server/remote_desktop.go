@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,6 +235,8 @@ type fixedWindowLimiter struct {
 	start map[string]time.Time
 }
 
+const maxFixedWindowLimiterEntries = 10000
+
 // allow reports whether key may proceed at now: at most limit events per
 // window. The window resets lazily on the first event past its start.
 func (l *fixedWindowLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
@@ -244,7 +247,36 @@ func (l *fixedWindowLimiter) allow(key string, limit int, window time.Duration, 
 		l.start = make(map[string]time.Time)
 	}
 	since, ok := l.start[key]
-	if !ok || now.Sub(since) >= window {
+	if !ok {
+		if len(l.start) >= maxFixedWindowLimiterEntries {
+			for k, startedAt := range l.start {
+				if now.Sub(startedAt) >= window {
+					delete(l.start, k)
+					delete(l.hits, k)
+				}
+			}
+			if len(l.start) >= maxFixedWindowLimiterEntries {
+				var oldestKey string
+				var oldestTime time.Time
+				first := true
+				for k, startedAt := range l.start {
+					if first || startedAt.Before(oldestTime) {
+						oldestKey = k
+						oldestTime = startedAt
+						first = false
+					}
+				}
+				if !first {
+					delete(l.start, oldestKey)
+					delete(l.hits, oldestKey)
+				}
+			}
+		}
+		l.start[key] = now
+		l.hits[key] = 1
+		return true
+	}
+	if now.Sub(since) >= window {
 		l.start[key] = now
 		l.hits[key] = 1
 		return true
@@ -432,17 +464,11 @@ func (h *RDHub) SendInput(s *Server, agentID string, inputType string, data map[
 	if err != nil {
 		return false
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Warn("Remote desktop send to closed channel", "agent_id", agentID)
-		}
-	}()
-	select {
-	case beacon.Send <- payloadJSON:
-		return true
-	default:
-		return false
+	sent, closed := beacon.trySend(payloadJSON)
+	if closed {
+		slog.Warn("Remote desktop send to closed channel", "agent_id", agentID)
 	}
+	return sent
 }
 
 // sendRDInput applies the same exclusive-control lease as the HTTP and WebRTC
@@ -608,6 +634,12 @@ func (s *Server) handleRDWebSocket(c *gin.Context) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("recovered from RD WebSocket ping panic", "agent_id", agentID, "err", r, "stack", string(debug.Stack()))
+				conn.Close()
+			}
+		}()
 		ticker := time.NewTicker(RemoteDesktopPingInterval)
 		defer ticker.Stop()
 		for {

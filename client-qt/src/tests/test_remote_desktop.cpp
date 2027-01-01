@@ -58,6 +58,10 @@ public:
 
     void get(const QString& path, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("GET"), path, {}, {}, {}});
+        if (deferredGetPaths.removeOne(path)) {
+            deferredGets[path].append(cb);
+            return;
+        }
         if (path.contains(QLatin1String("/screenshot")) && !screenshotResponse.isEmpty()) {
             if (cb) cb(screenshotResponse, 200, {});
             return;
@@ -142,6 +146,8 @@ public:
     // releases it, so an in-flight request can be raced against stop()/start().
     QHash<QString, QList<zshell::net::ApiCallback>> deferredPosts;
     QStringList deferredPaths;
+    QHash<QString, QList<zshell::net::ApiCallback>> deferredGets;
+    QStringList deferredGetPaths;
 
     void deferNextPost(const QString& path) { deferredPaths.append(path); }
 
@@ -1736,6 +1742,100 @@ private slots:
         canvas.submitJpegFrame(makeSolidJpeg(QColor(20, 210, 40), QSize(320, 240)));
         QTRY_VERIFY_WITH_TIMEOUT(!canvas.currentFrame().isNull(), 3000);
         QCOMPARE(canvas.remoteSize(), QSize(320, 240));
+    }
+
+    void remoteDesktopGuardsPollGenerationLiveFramesAndInFlightOps() {
+        zshell::core::AppState state;
+        MockRemoteDesktopTransport api;
+        const QString shotPath = QStringLiteral("/agents/b1/screenshot?format=json");
+        zshell::ui::RemoteDesktopWorkspace ws(makeTestBeacon(), &state, &api);
+
+        auto countShotGets = [&api, &shotPath]() {
+            int n = 0;
+            for (const auto& r : api.requests) {
+                if (r.method == QLatin1String("GET") && r.path == shotPath) ++n;
+            }
+            return n;
+        };
+
+        // 1. Monitoring restart must not wedge behind an old in-flight screenshot GET,
+        // and the old GET finishing late must not clear the new generation's in-flight flag.
+        const int beforeGets = countShotGets();
+        api.deferredGetPaths.append(shotPath);
+        api.deferredGetPaths.append(shotPath);
+        api.deferredPaths.append(QStringLiteral("/agents/b1/screen/start"));
+        api.deferredPaths.append(QStringLiteral("/agents/b1/screen/start"));
+        ws.startMonitoring();
+        QCOMPARE(countShotGets(), beforeGets + 1);
+        QCOMPARE(api.deferredGets[shotPath].size(), 1);
+
+        ws.stopMonitoring();
+        ws.startMonitoring();
+        // New generation issued GET #2 immediately without waiting for stale GET #1.
+        QCOMPARE(countShotGets(), beforeGets + 2);
+        QCOMPARE(api.deferredGets[shotPath].size(), 2);
+
+        // Stale GET #1 finishes late: must NOT clear GET #2's m_pollInFlight flag.
+        auto staleGetCb = api.deferredGets[shotPath].takeFirst();
+        staleGetCb(QByteArrayLiteral("{\"success\":true,\"data\":{}}"), 200, {});
+        ws.fetchLatestScreenshot();
+        QCOMPARE(countShotGets(), beforeGets + 2);
+
+        // Finish GET #2 cleanly so polling unlocks.
+        auto freshGetCb = api.deferredGets[shotPath].takeFirst();
+        freshGetCb(QByteArrayLiteral("{\"success\":true,\"data\":{}}"), 200, {});
+        ws.stopMonitoring();
+
+        // 2. While live tile mode is active, legacy WS JPEG screen frames must be ignored.
+        const QString startPath = QStringLiteral("/agents/b1/webrtc/start");
+        api.queuedPosts[startPath].append(MockRemoteDesktopTransport::Reply{
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"session_id\":\"sess-live\",\"agent_id\":\"b1\"}}"), 200, {}
+        });
+        ws.startLiveDesktop();
+        QVERIFY(ws.isLiveModeActive());
+        const QByteArray greenTile = makeSolidJpeg(QColor(20, 220, 40), QSize(64, 64));
+        ws.liveClient()->handleSignalFrame(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("tiles")},
+            {QStringLiteral("width"), 64}, {QStringLiteral("height"), 64},
+            {QStringLiteral("tile"), 64}, {QStringLiteral("full"), true},
+            {QStringLiteral("tiles"), QJsonArray{QJsonObject{
+                {QStringLiteral("x"), 0}, {QStringLiteral("y"), 0},
+                {QStringLiteral("w"), 64}, {QStringLiteral("h"), 64},
+                {QStringLiteral("data"), QString::fromLatin1(greenTile.toBase64())},
+            }}},
+        });
+        QVERIFY(ws.canvas()->currentFrame().pixelColor(10, 10).green() > 150);
+
+        emit state.screenFrameReceived(QStringLiteral("b1"), makeSolidJpeg(QColor(230, 20, 20), QSize(64, 64)), {});
+        QTest::qWait(80);
+        // Canvas must still show the green live tile, not the legacy red JPEG.
+        QVERIFY(ws.canvas()->currentFrame().pixelColor(10, 10).green() > 150);
+        QVERIFY(ws.canvas()->currentFrame().pixelColor(10, 10).red() < 80);
+        ws.stopLiveDesktop();
+
+        // 3. In-flight recording & hidden desktop start calls must ignore duplicate triggers.
+        const QString recPath = QStringLiteral("/agents/b1/screen_record");
+        const QString hdPath = QStringLiteral("/agents/b1/hidden_desktop");
+        auto countPosts = [&api](const QString& path) {
+            int n = 0;
+            for (const auto& r : api.requests) {
+                if (r.method == QLatin1String("POST") && r.path == path) ++n;
+            }
+            return n;
+        };
+        api.deferredPaths.append(recPath);
+        ws.startScreenRecording();
+        ws.startScreenRecording();
+        QCOMPARE(countPosts(recPath), 1);
+        api.deferredPosts[recPath].takeFirst()(QByteArrayLiteral("{\"success\":true}"), 200, {});
+        QVERIFY(ws.isRecording());
+
+        api.deferredPaths.append(hdPath);
+        ws.startHiddenDesktop();
+        ws.startHiddenDesktop();
+        QCOMPARE(countPosts(hdPath), 1);
+        api.deferredPosts[hdPath].takeFirst()(QByteArrayLiteral("{\"success\":true}"), 200, {});
+        QVERIFY(ws.isHiddenDesktopActive());
     }
 };
 

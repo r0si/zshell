@@ -289,7 +289,7 @@ void ScreenWallView::reconcileTiles() {
     QSet<QString> wantSet;
     wantSet.reserve(beacons.size());
     for (const core::Beacon& b : beacons) {
-        if (!b.id.isEmpty()) {
+        if (!b.id.isEmpty() && !wantSet.contains(b.id)) {
             want.append(b.id);
             wantSet.insert(b.id);
         }
@@ -522,6 +522,10 @@ void ScreenWallView::resetForServerSwitch() {
     m_pix.clear();
     m_failed.clear();
     m_errorText.clear();
+    for (Tile& t : m_tiles) {
+        t.loading = false;
+        updateTile(t);
+    }
     clearErrorBanner();
     reconcileTiles();
 }
@@ -532,6 +536,12 @@ void ScreenWallView::onBeaconsReset() {
     m_aggregatePendingForce = false;
     m_failed.clear();
     m_errorText.clear();
+    for (Tile& t : m_tiles) {
+        if (t.loading) {
+            t.loading = false;
+            updateTile(t);
+        }
+    }
     reconcileTiles();
     refreshMissing();
 }

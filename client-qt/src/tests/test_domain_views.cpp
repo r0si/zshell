@@ -3141,6 +3141,72 @@ private slots:
         QVERIFY(transport.requests.last().path.endsWith(QStringLiteral("/token/list")));
     }
 
+    void screenWallResetsInFlightTileLoadingOnBeaconsResetAndServerSwitch() {
+        QImage img(32, 24, QImage::Format_RGB32);
+        img.fill(QColor(0x25, 0x63, 0xEB));
+        QByteArray pngBytes;
+        {
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+        }
+        QJsonObject okBody;
+        okBody.insert(QStringLiteral("image"),
+                      QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64()));
+        const QByteArray okPayload = QJsonDocument(okBody).toJson(QJsonDocument::Compact);
+
+        zshell::core::AppState state;
+        MockTransport transport;
+        // Force per-beacon fallback by returning 404 on the aggregate route.
+        transport.routes[QStringLiteral("/api/screens/latest?limit=64")] = {
+            QByteArrayLiteral("{\"error\":\"not found\"}"), 404, QStringLiteral("Not Found")
+        };
+        transport.routes[QStringLiteral("/agents/b1/screenshot?format=json")] = {
+            okPayload, 200, {}
+        };
+
+        zshell::ui::ScreenWallView wall(&state, &transport);
+        zshell::core::Beacon b1;
+        b1.id = QStringLiteral("b1");
+        b1.hostname = QStringLiteral("HOST-1");
+        b1.os = QStringLiteral("windows");
+        b1.status = QStringLiteral("online");
+
+        // Keep GETs deferred so the per-tile GET stays in flight (tile.loading == true).
+        transport.deferGets = true;
+        state.setBeacons({b1});
+        QCOMPARE(transport.deferredGets.size(), 1); // aggregate #0
+        transport.flushDeferredGet(0);              // 404 -> falls back to per-tile GET #1
+        QCOMPARE(transport.deferredGets.size(), 2);
+        auto* tileState = wall.findChild<QLabel*>(QStringLiteral("screenWallTileState_b1"));
+        auto* tileImg = wall.findChild<QLabel*>(QStringLiteral("screenWallTileImage_b1"));
+        QVERIFY(tileState && tileImg);
+        QCOMPARE(tileState->text(), QStringLiteral("正在请求截屏"));
+
+        // Re-resetting beacons while GET #1 is in flight bumps m_wallGen;
+        // tile.loading MUST be cleared so refreshMissing() starts a new fetch (#2).
+        state.setBeacons({b1});
+        QCOMPARE(transport.deferredGets.size(), 3);
+
+        // Stale GET #1 completing late must be ignored (no thumbnail applied yet).
+        transport.flushDeferredGet(1);
+        QVERIFY(!wall.hasThumbnail(QStringLiteral("b1")));
+
+        // Complete the new aggregate (#2 -> 404) and fresh per-tile GET (#3 -> PNG).
+        transport.flushDeferredGet(2);
+        QCOMPARE(transport.deferredGets.size(), 4);
+        transport.flushDeferredGet(3);
+        QVERIFY(wall.hasThumbnail(QStringLiteral("b1")));
+        QVERIFY(!tileImg->pixmap().isNull());
+
+        // Switching servers when the same beacon ID is still present must clear
+        // both cached thumbnails AND the rendered QLabel pixmap.
+        wall.resetForServerSwitch();
+        QVERIFY(!wall.hasThumbnail(QStringLiteral("b1")));
+        QVERIFY(tileImg->pixmap().isNull());
+        QCOMPARE(tileState->text(), QStringLiteral("尚未拉取"));
+    }
+
 };
 
 QTEST_MAIN(DomainViewsTest)

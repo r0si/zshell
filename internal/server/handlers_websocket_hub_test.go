@@ -742,3 +742,67 @@ func TestRequeueBatchTrimsBacklogToRetentionCap(t *testing.T) {
 		}
 	}
 }
+
+// TestWebSocketBeaconTrySendConcurrentWithCloseNoRace hammers trySend and
+// RDHub.SendInput concurrently with Unregister/RegisterExclusive under -race.
+func TestWebSocketBeaconTrySendConcurrentWithCloseNoRace(t *testing.T) {
+	h := NewWebSocketHub()
+	s := &Server{wsHub: h}
+
+	for iter := 0; iter < 40; iter++ {
+		b := newTestBeacon("race-agent")
+		h.Register("race-agent", b)
+
+		var wg sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 20; i++ {
+					_, _ = b.trySend([]byte(`{"ok":true}`))
+					_ = rdHub.SendInput(s, "race-agent", "move", map[string]interface{}{"x": i, "y": i})
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.Unregister("race-agent", b)
+		}()
+		wg.Wait()
+
+		if !channelClosed(b.Send) {
+			t.Fatalf("iter %d: expected Send channel to be closed after Unregister", iter)
+		}
+		if sent, closed := b.trySend([]byte(`after`)); sent || !closed {
+			t.Fatalf("iter %d: trySend after close = (%v, %v), want (false, true)", iter, sent, closed)
+		}
+	}
+}
+
+// TestOperatorSessionTrackerAddClosesReplacedDone proves displacing an older
+// operator session closes its done channel and tolerates a nil Conn.
+func TestOperatorSessionTrackerAddClosesReplacedDone(t *testing.T) {
+	tracker := &operatorSessionTracker{sessions: make(map[uint]*WSOperatorSession)}
+	first := &WSOperatorSession{UserID: 42, Username: "op", done: make(chan struct{})}
+	second := &WSOperatorSession{UserID: 42, Username: "op", done: make(chan struct{})}
+	third := &WSOperatorSession{UserID: 42, Username: "op", done: make(chan struct{})}
+
+	tracker.add(first)
+	tracker.add(second)
+	select {
+	case <-first.done:
+	default:
+		t.Fatal("displaced session done channel was not closed by add()")
+	}
+
+	if !tracker.reserve() {
+		t.Fatal("reserve failed")
+	}
+	tracker.addReserved(third)
+	select {
+	case <-second.done:
+	default:
+		t.Fatal("displaced session done channel was not closed by addReserved()")
+	}
+}

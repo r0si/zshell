@@ -1,14 +1,23 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"github.com/r0si/zshell/internal/db"
 	"gorm.io/gorm"
 )
+
+func (s *Server) serverContext() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
 
 // ── Retention cleanup + agent status thresholds ───────────────────────────
 
@@ -36,7 +45,10 @@ func (s *Server) auditRetentionDays() int {
 func (s *Server) taskRetentionDays() int {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
-	v := s.cfg.Server.CleanupRetentionDays
+	v := DefaultCleanupRetentionDays
+	if s.cfg != nil {
+		v = s.cfg.Server.CleanupRetentionDays
+	}
 	if v < 1 {
 		v = DefaultCleanupRetentionDays
 	}
@@ -51,7 +63,10 @@ func (s *Server) taskRetentionDays() int {
 func (s *Server) cleanupRetentionDays() int {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
-	v := s.cfg.Server.CleanupRetentionDays
+	v := DefaultCleanupRetentionDays
+	if s.cfg != nil {
+		v = s.cfg.Server.CleanupRetentionDays
+	}
 	if v < 1 {
 		return DefaultCleanupRetentionDays
 	}
@@ -60,6 +75,10 @@ func (s *Server) cleanupRetentionDays() int {
 
 // cleanupOldData removes old completed/failed tasks and old files (screenshots + uploads) to prevent bloat
 func (s *Server) cleanupOldData() {
+	if s.db == nil {
+		return
+	}
+	ctx := s.serverContext()
 	retention := s.cleanupRetentionDays()
 	cutoff := time.Now().AddDate(0, 0, -retention)
 
@@ -67,7 +86,7 @@ func (s *Server) cleanupOldData() {
 	// cancelled joins completed/failed: it is terminal and otherwise grows
 	// forever. sent joins too as a backstop for legacy zombie rows.
 	taskCutoff := time.Now().AddDate(0, 0, -s.taskRetentionDays())
-	if err := s.db.WithContext(s.ctx).Where("created_at < ? AND status IN ?", taskCutoff, []string{"completed", "failed", "cancelled", "sent"}).Delete(&db.Task{}).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("created_at < ? AND status IN ?", taskCutoff, []string{"completed", "failed", "cancelled", "sent"}).Delete(&db.Task{}).Error; err != nil {
 		slog.Error("Cleanup tasks failed", "err", err)
 	}
 
@@ -75,7 +94,7 @@ func (s *Server) cleanupOldData() {
 	// use the separate (longer, floored) audit retention.
 	auditCutoff := time.Now().AddDate(0, 0, -s.auditRetentionDays())
 	for _, table := range []string{"audit_logs", "opsec_history", "circuit_breaker_events"} {
-		if err := s.db.WithContext(s.ctx).Table(table).Where("created_at < ?", auditCutoff).Delete(nil).Error; err != nil {
+		if err := s.db.WithContext(ctx).Table(table).Where("created_at < ?", auditCutoff).Delete(nil).Error; err != nil {
 			slog.Error("Cleanup forensic table failed", "table", table, "err", err)
 		}
 	}
@@ -87,19 +106,19 @@ func (s *Server) cleanupOldData() {
 	// sooner than the audit trail that records the operator would be a
 	// forensic regression. CredentialLifecycle only needs the newest row per
 	// credential, which survives any cutoff shorter than the engagement.
-	if err := s.db.WithContext(s.ctx).Where("created_at < ?", auditCutoff).Delete(&db.CredentialUsage{}).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("created_at < ?", auditCutoff).Delete(&db.CredentialUsage{}).Error; err != nil {
 		slog.Error("Cleanup credential usages failed", "err", err)
 	}
 
 	// delete old system metrics (monitoring persists one row every 30s; without
 	// retention the table grows ~2.9k rows/day and bloats the SQLite database)
-	if err := s.db.WithContext(s.ctx).Where("created_at < ?", cutoff).Delete(&db.SystemMetric{}).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&db.SystemMetric{}).Error; err != nil {
 		slog.Error("Cleanup system metrics failed", "err", err)
 	}
 
 	// Agent status flaps (online/stale/offline) are append-only and would grow
 	// without bound on a flapping fleet; same retention as other telemetry.
-	if err := s.db.WithContext(s.ctx).Where("timestamp < ?", cutoff).Delete(&db.AgentStatusEvent{}).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("timestamp < ?", cutoff).Delete(&db.AgentStatusEvent{}).Error; err != nil {
 		slog.Error("Cleanup agent status events failed", "err", err)
 	}
 
@@ -107,20 +126,25 @@ func (s *Server) cleanupOldData() {
 	// incremental_vacuum (auto_vacuum=INCREMENTAL queues freed pages, so
 	// without incremental_vacuum the .db grows monotonically).
 	if sqlDB, err := s.db.DB(); err == nil {
-		if err := sqlDB.Ping(); err == nil {
+		if err := sqlDB.PingContext(ctx); err == nil {
 			s.wg.Add(1)
 			go func() {
 				defer s.wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("recovered from database maintenance panic", "err", r, "stack", string(debug.Stack()))
+					}
+				}()
 				if isSQLiteDB(s.db) {
-					if _, err := sqlDB.Exec("PRAGMA optimize"); err != nil {
+					if _, err := sqlDB.ExecContext(ctx, "PRAGMA optimize"); err != nil {
 						slog.Debug("SQLite optimize failed", "err", err)
 					}
-					if _, err := sqlDB.Exec("PRAGMA incremental_vacuum"); err != nil {
+					if _, err := sqlDB.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
 						slog.Debug("SQLite incremental_vacuum failed", "err", err)
 					}
 					return
 				}
-				if _, err := sqlDB.Exec("ANALYZE"); err != nil {
+				if _, err := sqlDB.ExecContext(ctx, "ANALYZE"); err != nil {
 					slog.Debug("Database ANALYZE failed", "err", err)
 				}
 			}()
@@ -130,7 +154,10 @@ func (s *Server) cleanupOldData() {
 	s.cleanupGhostAgents()
 
 	s.configMu.RLock()
-	dataDir := s.cfg.Server.DataDir
+	var dataDir string
+	if s.cfg != nil {
+		dataDir = s.cfg.Server.DataDir
+	}
 	s.configMu.RUnlock()
 	if dataDir == "" {
 		dataDir = "data"
@@ -158,8 +185,11 @@ func (s *Server) cleanupOldData() {
 // existed, `login_geos` kept one row per source IP ever seen — forever — even
 // though rows older than loginGeoTTL are never read.
 func (s *Server) cleanupExpiredLoginGeo() {
+	if s.db == nil {
+		return
+	}
 	cutoff := time.Now().Add(-loginGeoTTL)
-	res := s.db.WithContext(s.ctx).Where("resolved_at < ?", cutoff).Delete(&db.LoginGeo{})
+	res := s.db.WithContext(s.serverContext()).Where("resolved_at < ?", cutoff).Delete(&db.LoginGeo{})
 	if res.Error != nil {
 		slog.Warn("Pruning expired login geo rows failed", "err", res.Error)
 		return

@@ -69,11 +69,11 @@ func (s *Server) statsCache() *durationStatsCache {
 		if s.durationStatsCache == nil {
 			s.durationStatsCache = newDurationStatsCache()
 		}
-		s.durationStatsCache.metrics = s.metrics
-	})
-	if s.durationStatsCache.metrics == nil && s.metrics != nil {
-		// A collector attached after the cache was created still gets the counters.
 		s.durationStatsCache.setMetrics(s.metrics)
+	})
+	if s.metrics != nil {
+		// A collector attached after the cache was created still gets the counters.
+		s.durationStatsCache.ensureMetrics(s.metrics)
 	}
 	return s.durationStatsCache
 }
@@ -87,6 +87,19 @@ func (c *durationStatsCache) setMetrics(m *MetricsCollector) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.metrics = m
+}
+
+// ensureMetrics attaches m if the cache does not already have a collector,
+// synchronizing against concurrent setMetrics and put reads under c.mu.
+func (c *durationStatsCache) ensureMetrics(m *MetricsCollector) {
+	if c == nil || m == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.metrics == nil {
+		c.metrics = m
+	}
+	c.mu.Unlock()
 }
 
 // get returns a cached payload when it is still fresh.
