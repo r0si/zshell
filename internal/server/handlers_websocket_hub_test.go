@@ -771,7 +771,22 @@ func TestWebSocketBeaconTrySendConcurrentWithCloseNoRace(t *testing.T) {
 		}()
 		wg.Wait()
 
-		if !channelClosed(b.Send) {
+		// Drain any payloads enqueued before Unregister closed b.Send; the final
+		// receive must observe !ok (closed).
+		closed := false
+		for i := 0; i <= cap(b.Send); i++ {
+			select {
+			case _, ok := <-b.Send:
+				if !ok {
+					closed = true
+				}
+			default:
+			}
+			if closed {
+				break
+			}
+		}
+		if !closed {
 			t.Fatalf("iter %d: expected Send channel to be closed after Unregister", iter)
 		}
 		if sent, closed := b.trySend([]byte(`after`)); sent || !closed {
