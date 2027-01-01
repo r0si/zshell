@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	forgecrypto "github.com/r0si/zshell/internal/crypto"
 	"github.com/r0si/zshell/internal/db"
 )
@@ -170,6 +172,47 @@ func TestDiscordIsRunningAndStop(t *testing.T) {
 	d.Stop()
 	if d.IsRunning() {
 		t.Fatal("Stop left the channel running")
+	}
+}
+
+// TestDiscordConnectAndRunExitsOnReconnectWithoutDeadlock is the regression for
+// the permanent reconnect deadlock (taskSender previously waited only on stopCh)
+// and concurrent gorilla/websocket write panic between heartbeat and Op 1/2.
+func TestDiscordConnectAndRunExitsOnReconnectWithoutDeadlock(t *testing.T) {
+	_, d := extC2DiscordFixture(t)
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Op 10 Hello with 1s heartbeat interval.
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"op":10,"d":{"heartbeat_interval":1000}}`))
+		// Read IDENTIFY.
+		_, _, _ = conn.ReadMessage()
+		// Trigger Op 1 heartbeat request (exercises writeMu) followed by Op 7 Reconnect.
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"op":1,"d":null}`))
+		_, _, _ = conn.ReadMessage()
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"op":7,"d":null}`))
+	}))
+	defer srv.Close()
+
+	d.gatewayURL = "ws" + strings.TrimPrefix(srv.URL, "http")
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.connectAndRun("extc2-discord-channel-1", stopCh)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Discord connectAndRun deadlocked on Op 7 reconnect while stopCh remained open")
 	}
 }
 

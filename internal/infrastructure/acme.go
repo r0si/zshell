@@ -46,15 +46,29 @@ func NewACMEClient(cfg ACMEConfig) *ACMEClient {
 }
 
 func (a *ACMEClient) Provision(ctx context.Context) (certPEM, keyPEM []byte, err error) {
+	return a.provision(ctx, false)
+}
+
+// Renew forces a fresh ACME order even when a non-expired cached certificate
+// still exists on disk (e.g. inside the 30-day pre-expiry renewal window).
+func (a *ACMEClient) Renew(ctx context.Context) (certPEM, keyPEM []byte, err error) {
+	return a.provision(ctx, true)
+}
+
+func (a *ACMEClient) provision(ctx context.Context, forceRenew bool) (certPEM, keyPEM []byte, err error) {
 	if err := os.MkdirAll(a.config.DataDir, 0750); err != nil {
 		return nil, nil, fmt.Errorf("mkdir: %w", err)
 	}
 
-	// Check existing cached certs
+	// Check existing cached certs unless forcing renewal or inside the renewal window.
 	certFile := filepath.Join(a.config.DataDir, "fullchain.pem")
 	keyFile := filepath.Join(a.config.DataDir, "privkey.pem")
-	if cached, err := loadCachedCerts(certFile, keyFile); err == nil && len(cached.certPEM) > 0 {
-		return cached.certPEM, cached.keyPEM, nil
+	if !forceRenew {
+		if cached, err := loadCachedCerts(certFile, keyFile); err == nil && len(cached.certPEM) > 0 {
+			if due, _, dueErr := a.RenewalDue(time.Now()); dueErr == nil && !due {
+				return cached.certPEM, cached.keyPEM, nil
+			}
+		}
 	}
 
 	// Generate account key
@@ -101,10 +115,15 @@ func (a *ACMEClient) Provision(ctx context.Context) (certPEM, keyPEM []byte, err
 			return nil, nil, fmt.Errorf("http01 response: %w", err)
 		}
 
-		// Start temporary HTTP server to serve the challenge
+		// Start temporary HTTP server synchronously so port-bind errors surface
+		// immediately instead of racing a.client.Accept against net.Listen.
 		stopCh := make(chan struct{})
 		serverErr := make(chan error, 1)
-		srv := a.startChallengeServer(chal.Token, keyAuth, stopCh, serverErr)
+		srv, err := a.startChallengeServer(chal.Token, keyAuth, stopCh, serverErr)
+		if err != nil {
+			close(stopCh)
+			return nil, nil, err
+		}
 
 		// Accept challenge
 		if _, err := a.client.Accept(ctx, chal); err != nil {
@@ -171,16 +190,22 @@ func (a *ACMEClient) Provision(ctx context.Context) (certPEM, keyPEM []byte, err
 	return certPEM, keyPEM, nil
 }
 
-func (a *ACMEClient) startChallengeServer(token, keyAuth string, stopCh chan struct{}, errCh chan error) *http.Server {
+func (a *ACMEClient) startChallengeServer(token, keyAuth string, stopCh chan struct{}, errCh chan error) (*http.Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/acme-challenge/"+token, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte(keyAuth)) // client-side disconnect is not fatal for the challenge answer
 	})
 
+	addr := fmt.Sprintf(":%d", a.config.Port)
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("challenge listen: %w", err)
+	}
+
 	srv := &http.Server{
 		Handler: mux,
-		Addr:    fmt.Sprintf(":%d", a.config.Port),
+		Addr:    listener.Addr().String(),
 		// The challenge server is internet-facing for the duration of one
 		// ACME validation; without timeouts a slow client can hold the
 		// connection (Slowloris) for the whole session.
@@ -196,17 +221,12 @@ func (a *ACMEClient) startChallengeServer(token, keyAuth string, stopCh chan str
 	}()
 
 	go func() {
-		listener, err := net.Listen("tcp", srv.Addr)
-		if err != nil {
-			errCh <- fmt.Errorf("challenge listen: %w", err)
-			return
-		}
 		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 			errCh <- fmt.Errorf("challenge serve: %w", err)
 		}
 	}()
 
-	return srv
+	return srv, nil
 }
 
 func (a *ACMEClient) createCSR(key *rsa.PrivateKey, domain string) ([]byte, error) {

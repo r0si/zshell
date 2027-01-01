@@ -172,7 +172,7 @@ func (s *Server) renewOneCertificate(dataDir string, st acmeRenewalState, reason
 	slog.Info("ACME renewal starting", "domain", st.Domain, "days_left", daysLeft, "reason", reason)
 	ctx, cancel := context.WithTimeout(s.ctx, acmeRenewTimeout)
 	defer cancel()
-	certPEM, keyPEM, err := client.Provision(ctx)
+	certPEM, keyPEM, err := client.Renew(ctx)
 	if err != nil {
 		st.LastError = sanitizeError(err, "ACME renewal")
 		if werr := writeACMEState(dataDir, st); werr != nil {

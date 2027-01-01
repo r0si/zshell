@@ -447,10 +447,11 @@ type Server struct {
 	httpClient     *http.Client
 	httpClientLong *http.Client
 
-	// Cached automation rules
+	// Cached automation rules and atomic in-memory cooldown stamps
 	automationRules   []AutomationRule
 	automationRulesMu sync.RWMutex
 	automationRulesAt time.Time
+	ruleLastTriggered map[string]time.Time
 
 	// Nav stats cache (keyed by tenant id; 0 = legacy/unscoped operators)
 	navStatsCache   map[uint]navStatsEntry

@@ -39,7 +39,8 @@ func (sc *SlackExternalC2) Start() error {
 		return nil
 	}
 	sc.running = true
-	sc.stopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	sc.stopCh = stopCh
 	sc.mu.Unlock()
 
 	channelID := "extc2-slack-" + sc.channelID
@@ -64,22 +65,29 @@ func (sc *SlackExternalC2) Start() error {
 	}
 	sc.server.extC2ChannelsMu.Unlock()
 
-	go sc.runLoop(channelID)
+	go sc.runLoop(channelID, stopCh)
 	return nil
 }
 
-func (sc *SlackExternalC2) runLoop(channelID string) {
+func (sc *SlackExternalC2) runLoop(channelID string, stopCh <-chan struct{}) {
 	wait := 5 * time.Second
 	const maxWait = 60 * time.Second
 	for {
-		sc.connectAndRun(channelID)
+		sc.connectAndRun(channelID, stopCh)
 		select {
-		case <-sc.stopCh:
+		case <-stopCh:
 			slog.Info("Slack External C2 stopped", "channel_id", sc.channelID)
 			return
 		default:
 			slog.Info("Slack External C2 reconnecting", "channel_id", sc.channelID, "wait", wait)
-			time.Sleep(wait)
+			timer := time.NewTimer(wait)
+			select {
+			case <-stopCh:
+				timer.Stop()
+				slog.Info("Slack External C2 stopped", "channel_id", sc.channelID)
+				return
+			case <-timer.C:
+			}
 			wait *= 2
 			if wait > maxWait {
 				wait = maxWait
@@ -88,11 +96,24 @@ func (sc *SlackExternalC2) runLoop(channelID string) {
 	}
 }
 
-func (sc *SlackExternalC2) connectAndRun(channelID string) {
+func (sc *SlackExternalC2) connectAndRun(channelID string, stopCh <-chan struct{}) {
 	defer sc.cleanupChannel(channelID)
-	sc.rtm = sc.client.NewRTM()
-	go sc.rtm.ManageConnection()
+	rtm := sc.client.NewRTM()
+	sc.mu.Lock()
+	sc.rtm = rtm
+	sc.mu.Unlock()
+	defer func() {
+		sc.mu.Lock()
+		if sc.rtm == rtm {
+			sc.rtm = nil
+		}
+		sc.mu.Unlock()
+	}()
+	go rtm.ManageConnection()
 
+	connDone := make(chan struct{})
+	var closeConnDoneOnce sync.Once
+	closeConnDone := func() { closeConnDoneOnce.Do(func() { close(connDone) }) }
 	taskSenderDone := make(chan struct{})
 
 	sc.server.extC2TaskMu.Lock()
@@ -110,7 +131,9 @@ func (sc *SlackExternalC2) connectAndRun(channelID string) {
 			notifyCh := sc.server.extC2Notify[channelID]
 			sc.server.extC2TaskMu.Unlock()
 			select {
-			case <-sc.stopCh:
+			case <-stopCh:
+				return
+			case <-connDone:
 				return
 			case <-notifyCh:
 			case <-ticker.C:
@@ -137,15 +160,18 @@ func (sc *SlackExternalC2) connectAndRun(channelID string) {
 		}
 	}()
 
+	defer func() {
+		closeConnDone()
+		_ = rtm.Disconnect()
+		<-taskSenderDone
+	}()
+
 	for {
 		select {
-		case <-sc.stopCh:
-			sc.rtm.Disconnect()
-			<-taskSenderDone
+		case <-stopCh:
 			return
-		case event, ok := <-sc.rtm.IncomingEvents:
+		case event, ok := <-rtm.IncomingEvents:
 			if !ok {
-				<-taskSenderDone
 				return
 			}
 			switch ev := event.Data.(type) {
@@ -163,13 +189,11 @@ func (sc *SlackExternalC2) connectAndRun(channelID string) {
 				slog.Debug("Slack External C2 latency", "latency", ev.Value)
 			case *slack.DisconnectedEvent:
 				slog.Warn("Slack External C2 disconnected", "cause", ev.Cause)
-				<-taskSenderDone
 				return
 			case *slack.AckErrorEvent:
 				slog.Warn("Slack External C2 ack error", "error", ev.Error())
 			case *slack.RTMError:
 				slog.Warn("Slack External C2 RTM error", "error", ev.Error())
-				<-taskSenderDone
 				return
 			}
 		}

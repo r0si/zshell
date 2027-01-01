@@ -70,6 +70,27 @@ type RuleAction struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// claimRuleCooldown atomically checks and stamps a rule's cooldown window
+// under automationRulesMu so cached 30s rule snapshots and concurrent event
+// bursts cannot bypass CooldownSeconds.
+func (s *Server) claimRuleCooldown(ruleID string, cooldownSec int, dbLastTriggered, now time.Time) bool {
+	s.automationRulesMu.Lock()
+	defer s.automationRulesMu.Unlock()
+	last := dbLastTriggered
+	if memLast, ok := s.ruleLastTriggered[ruleID]; ok && memLast.After(last) {
+		last = memLast
+	}
+	if cooldownSec > 0 && !last.IsZero() &&
+		now.Sub(last) < time.Duration(cooldownSec)*time.Second {
+		return false
+	}
+	if s.ruleLastTriggered == nil {
+		s.ruleLastTriggered = make(map[string]time.Time)
+	}
+	s.ruleLastTriggered[ruleID] = now
+	return true
+}
+
 func (s *Server) evaluateRule(evt Event, rule AutomationRule) {
 	for _, cond := range rule.Conditions {
 		if !s.matchCondition(cond, evt) {
@@ -79,9 +100,10 @@ func (s *Server) evaluateRule(evt Event, rule AutomationRule) {
 	// Cooldown throttle: without it a rule on agent.checkin fires on EVERY
 	// beacon, and a task.complete+run_macro rule re-triggers itself forever
 	// (macro step → new task → completion event → macro step ...). The
-	// last-triggered stamp is persisted so restarts honor the window too.
-	if rule.Cooldown > 0 && !rule.LastTriggered.IsZero() &&
-		time.Since(rule.LastTriggered) < time.Duration(rule.Cooldown)*time.Second {
+	// last-triggered stamp is claimed atomically in memory and persisted so
+	// both 30s cache windows and restarts honor the cooldown.
+	now := time.Now()
+	if !s.claimRuleCooldown(rule.ID, rule.Cooldown, rule.LastTriggered, now) {
 		return
 	}
 	for _, action := range rule.Actions {
@@ -96,7 +118,7 @@ func (s *Server) evaluateRule(evt Event, rule AutomationRule) {
 	// Stamp the firing unconditionally: run_count is operator-visible stats,
 	// last_triggered powers the cooldown window above (survives restarts).
 	s.persistScheduleState(rule.ID, map[string]interface{}{
-		"last_triggered": time.Now(),
+		"last_triggered": now,
 		"run_count":      gorm.Expr("run_count + 1"),
 	})
 }
@@ -551,7 +573,11 @@ func (s *Server) saveAutomationRule(rule AutomationRule) error {
 func (s *Server) deleteAutomationRule(id string) error {
 	err := s.db.Delete(&db.AutomationRule{}, "id = ?", id).Error
 	if err == nil {
-		s.invalidateAutomationCache()
+		s.automationRulesMu.Lock()
+		s.automationRules = nil
+		s.automationRulesAt = time.Time{}
+		delete(s.ruleLastTriggered, id)
+		s.automationRulesMu.Unlock()
 	}
 	return err
 }
@@ -661,7 +687,11 @@ func (s *Server) persistScheduleState(ruleID string, updates map[string]interfac
 	}
 	if err := s.db.Model(&db.AutomationRule{}).Where("id = ?", ruleID).Updates(updates).Error; err != nil {
 		slog.Error("Automation: persist schedule state failed", "id", ruleID, "error", err)
+		return
 	}
+	// Invalidate the 30s rules cache so subsequent reads observe updated
+	// last_triggered / next_run / run_count without mutating slices in place.
+	s.invalidateAutomationCache()
 }
 
 // schedulerLoop periodically dispatches schedule-driven automation rules
@@ -729,12 +759,10 @@ func (s *Server) dispatchScheduledRules() {
 		s.evaluateRule(evt, rule)
 
 		rule.LastRun = now
-		rule.RunCount++
 		computed, err := nextScheduleTime(rule.Schedule, now)
 		stateUpdates := map[string]interface{}{
-			"last_run":  now,
-			"run_count": rule.RunCount,
-			"next_run":  computed,
+			"last_run": now,
+			"next_run": computed,
 		}
 		if err != nil {
 			slog.Warn("Automation: schedule broken after run, disabling rule", "rule", rule.Name, "error", err)

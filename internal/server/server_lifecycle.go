@@ -84,6 +84,10 @@ func (s *Server) shutdown() {
 		slog.Info("Shutting down SOCKS relays")
 		s.socksEngine.stopAll()
 	}
+	if s.cookieProxy != nil {
+		slog.Info("Shutting down cookie proxies")
+		s.cookieProxy.stopAll()
+	}
 	s.stopAllRPortFwd()
 	s.closeAllLPortFwd()
 	// The operator listener is drained with the same rules as the main one: a hot

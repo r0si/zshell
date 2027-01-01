@@ -224,3 +224,50 @@ func TestExecuteActionTypes(t *testing.T) {
 		t.Fatal("blocked webhook target was not reported")
 	}
 }
+
+// TestAutomationRuleCooldownEnforcedWithinCacheWindow is the regression for
+// the 30-second cache bypass where evaluateRule persisted last_triggered to
+// SQLite without updating/invalidating the cached rule snapshot.
+func TestAutomationRuleCooldownEnforcedWithinCacheWindow(t *testing.T) {
+	s := mustTenantServer(t)
+	seedMissingAPIAdmin(t, s)
+	seedTenantAgent(t, s, "cd-agent", 1)
+	if err := s.db.Model(&db.Implant{}).Where("id = ?", "cd-agent").
+		Updates(map[string]interface{}{"hostname": "cd-host", "status": "online"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rule := AutomationRule{
+		ID:        "rule-cooldown",
+		Name:      "cooldown-rule",
+		Enabled:   true,
+		EventType: string(EventImplantCheckin),
+		Cooldown:  300,
+		TenantID:  1,
+		Actions: []RuleAction{schedAction(t, ActionCreateTask, map[string]string{
+			"type": "shell", "command": "whoami",
+		})},
+	}
+	if err := s.saveAutomationRule(rule); err != nil {
+		t.Fatalf("save rule: %v", err)
+	}
+
+	evt := Event{Type: EventImplantCheckin, AgentID: "cd-agent", AgentHost: "cd-host", TenantID: 1}
+	// Fire twice back-to-back using the live rule loader (previously the second
+	// call read the 30s cached LastTriggered=zero and fired again).
+	for i := 0; i < 3; i++ {
+		for _, r := range s.loadAutomationRules() {
+			if r.ID == rule.ID {
+				s.evaluateRule(evt, r)
+			}
+		}
+	}
+
+	var count int64
+	if err := s.db.Model(&db.Task{}).Where("agent_id = ?", "cd-agent").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("tasks created under 300s cooldown = %d, want 1", count)
+	}
+}

@@ -508,3 +508,73 @@ func TestConcurrentCookieProxyLifecycle(t *testing.T) {
 		}
 	}
 }
+
+// TestCookieProxyConnectClientCloseUnblocksBackendAndStopAll proves that:
+//  1. Closing the client end of a CONNECT tunnel against a silent upstream
+//     unblocks and reaps the tunnel goroutine and backend socket promptly;
+//  2. Concurrent ingest() + ServeHTTP() does not race on sess.jars;
+//  3. stopAll() tears down all active proxy listeners.
+func TestCookieProxyConnectClientCloseUnblocksBackendAndStopAll(t *testing.T) {
+	e := newCookieProxyEngine()
+	port, err := e.start("client-close-agent", 0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	backend := listenSilent(t)
+
+	proxyConn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	line := "CONNECT " + backend.Addr().String() + " HTTP/1.1\r\nHost: " + backend.Addr().String() + "\r\n\r\n"
+	if _, err := proxyConn.Write([]byte(line)); err != nil {
+		t.Fatalf("write CONNECT: %v", err)
+	}
+	buf := make([]byte, 64)
+	_ = proxyConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := proxyConn.Read(buf); err != nil {
+		t.Fatalf("read CONNECT reply: %v", err)
+	}
+
+	sess := e.get("client-close-agent")
+	waitUntil := time.Now().Add(3 * time.Second)
+	for trackedTunnels(sess) == 0 && time.Now().Before(waitUntil) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if trackedTunnels(sess) == 0 {
+		t.Fatal("CONNECT tunnel was not tracked")
+	}
+
+	// Close ONLY the client connection (do NOT stop the proxy): the backend
+	// reader must unblock and untrack both sockets promptly.
+	_ = proxyConn.Close()
+	waitUntil = time.Now().Add(3 * time.Second)
+	for trackedTunnels(sess) != 0 && time.Now().Before(waitUntil) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := trackedTunnels(sess); got != 0 {
+		t.Fatalf("trackedTunnels after client close = %d, want 0 (backend socket leaked)", got)
+	}
+
+	// Concurrent ingest + jar read must be race-free.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			e.ingest("client-close-agent", parseCookieExport(sampleJarOutput))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			_ = cookieHeaderForHost(sess.getJars(), "example.com")
+		}
+	}()
+	wg.Wait()
+
+	e.stopAll()
+	if e.get("client-close-agent") != nil {
+		t.Fatal("stopAll left session registered")
+	}
+}

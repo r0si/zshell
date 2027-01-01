@@ -20,6 +20,7 @@ type DiscordExternalC2 struct {
 	server     *Server
 	botToken   string
 	channelID  string
+	gatewayURL string // optional override for tests; defaults to Discord Gateway v10
 	mu         sync.Mutex
 	running    bool
 	stopCh     chan struct{}
@@ -45,7 +46,8 @@ func (d *DiscordExternalC2) Start() error {
 		return nil
 	}
 	d.running = true
-	d.stopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	d.stopCh = stopCh
 	d.mu.Unlock()
 
 	channelID := "extc2-discord-" + d.channelID
@@ -68,22 +70,29 @@ func (d *DiscordExternalC2) Start() error {
 	}
 	d.server.extC2ChannelsMu.Unlock()
 
-	go d.runLoop(channelID)
+	go d.runLoop(channelID, stopCh)
 	return nil
 }
 
-func (d *DiscordExternalC2) runLoop(channelID string) {
+func (d *DiscordExternalC2) runLoop(channelID string, stopCh <-chan struct{}) {
 	wait := 5 * time.Second
 	const maxWait = 60 * time.Second
 	for {
-		d.connectAndRun(channelID)
+		d.connectAndRun(channelID, stopCh)
 		select {
-		case <-d.stopCh:
+		case <-stopCh:
 			slog.Info("Discord External C2 stopped", "channel_id", d.channelID)
 			return
 		default:
 			slog.Info("Discord External C2 reconnecting", "channel_id", d.channelID, "wait", wait)
-			time.Sleep(wait)
+			timer := time.NewTimer(wait)
+			select {
+			case <-stopCh:
+				timer.Stop()
+				slog.Info("Discord External C2 stopped", "channel_id", d.channelID)
+				return
+			case <-timer.C:
+			}
 			wait *= 2
 			if wait > maxWait {
 				wait = maxWait
@@ -92,9 +101,12 @@ func (d *DiscordExternalC2) runLoop(channelID string) {
 	}
 }
 
-func (d *DiscordExternalC2) connectAndRun(channelID string) {
+func (d *DiscordExternalC2) connectAndRun(channelID string, stopCh <-chan struct{}) {
 	defer d.cleanupChannel(channelID)
-	gatewayURL := "wss://gateway.discord.gg/?v=10&encoding=json"
+	gatewayURL := d.gatewayURL
+	if gatewayURL == "" {
+		gatewayURL = "wss://gateway.discord.gg/?v=10&encoding=json"
+	}
 	header := http.Header{}
 	header.Set("Bot", d.botToken)
 
@@ -104,6 +116,16 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 		return
 	}
 	defer conn.Close()
+
+	// gorilla/websocket permits only one concurrent writer; serialize heartbeat
+	// ticks, IDENTIFY, and Op 1 replies behind writeMu.
+	var writeMu sync.Mutex
+	writeText := func(payload []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteMessage(websocket.TextMessage, payload)
+	}
 
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	_, msg, err := conn.ReadMessage()
@@ -128,19 +150,22 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 		heartbeatInterval = 41250 * time.Millisecond
 	}
 
-	heartbeatDone := make(chan struct{})
-	var closeHeartbeatOnce sync.Once
-	closeHeartbeat := func() { closeHeartbeatOnce.Do(func() { close(heartbeatDone) }) }
+	// connDone terminates per-connection helpers (heartbeat and taskSender) on
+	// reconnect without closing the runner-wide stopCh.
+	connDone := make(chan struct{})
+	var closeConnDoneOnce sync.Once
+	closeConnDone := func() { closeConnDoneOnce.Do(func() { close(connDone) }) }
 
+	heartbeatDone := make(chan struct{})
 	go func() {
-		defer closeHeartbeat()
+		defer close(heartbeatDone)
 		ticker := time.NewTicker(heartbeatInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-d.stopCh:
+			case <-stopCh:
 				return
-			case <-heartbeatDone:
+			case <-connDone:
 				return
 			case <-ticker.C:
 				hb, ok := marshalJSONSafe(map[string]interface{}{
@@ -150,8 +175,7 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 				if !ok {
 					continue
 				}
-				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := conn.WriteMessage(websocket.TextMessage, hb); err != nil {
+				if err := writeText(hb); err != nil {
 					slog.Error("Discord heartbeat send failed", "error", err)
 					return
 				}
@@ -173,13 +197,14 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 	}
 	identifyJSON, ok := marshalJSONSafe(identify)
 	if !ok {
-		closeHeartbeat()
+		closeConnDone()
+		<-heartbeatDone
 		return
 	}
-	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := conn.WriteMessage(websocket.TextMessage, identifyJSON); err != nil {
+	if err := writeText(identifyJSON); err != nil {
 		slog.Error("Discord IDENTIFY send failed", "error", err)
-		closeHeartbeat()
+		closeConnDone()
+		<-heartbeatDone
 		return
 	}
 
@@ -200,7 +225,9 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 			notifyCh := d.server.extC2Notify[channelID]
 			d.server.extC2TaskMu.Unlock()
 			select {
-			case <-d.stopCh:
+			case <-stopCh:
+				return
+			case <-connDone:
 				return
 			case <-notifyCh:
 			case <-ticker.C:
@@ -214,17 +241,21 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 				if !ok {
 					continue
 				}
-				d.sendRESTMessage(string(taskJSON))
+				d.sendRESTMessage(string(taskJSON), stopCh)
 			}
 		}
 	}()
 
+	defer func() {
+		closeConnDone()
+		_ = conn.Close()
+		<-heartbeatDone
+		<-taskSenderDone
+	}()
+
 	for {
 		select {
-		case <-d.stopCh:
-			closeHeartbeat()
-			<-heartbeatDone
-			<-taskSenderDone
+		case <-stopCh:
 			return
 		default:
 		}
@@ -233,9 +264,6 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			slog.Error("Discord gateway read error", "channel_id", d.channelID, "error", err)
-			closeHeartbeat()
-			<-heartbeatDone
-			<-taskSenderDone
 			return
 		}
 
@@ -263,19 +291,12 @@ func (d *DiscordExternalC2) connectAndRun(channelID string) {
 			if !ok {
 				continue
 			}
-			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			conn.WriteMessage(websocket.TextMessage, hb)
+			_ = writeText(hb)
 		case 7: // Reconnect
 			slog.Info("Discord: reconnect requested")
-			closeHeartbeat()
-			<-heartbeatDone
-			<-taskSenderDone
 			return
 		case 9: // Invalid Session
 			slog.Warn("Discord: invalid session, reconnecting")
-			closeHeartbeat()
-			<-heartbeatDone
-			<-taskSenderDone
 			return
 		case 10: // Hello (reconnect scenario, skip — already handled)
 		case 11: // Heartbeat ACK
@@ -350,7 +371,7 @@ func discordRetryDelay(retryAfterSeconds float64) time.Duration {
 	return wait
 }
 
-func (d *DiscordExternalC2) sendRESTMessage(content string) {
+func (d *DiscordExternalC2) sendRESTMessage(content string, stopCh <-chan struct{}) {
 	maxRetries := 3
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		url := fmt.Sprintf("https://discord.com/api/v10/channels/%s/messages", d.channelID)
@@ -387,10 +408,12 @@ func (d *DiscordExternalC2) sendRESTMessage(content string) {
 			// Wait on the stop channel rather than time.Sleep: retry_after is server-controlled and
 			// used to be honoured without a bound, so one absurd value could pin this sender for the
 			// life of the process, and a shutdown could not interrupt it either.
+			timer := time.NewTimer(wait)
 			select {
-			case <-d.stopCh:
+			case <-stopCh:
+				timer.Stop()
 				return
-			case <-time.After(wait):
+			case <-timer.C:
 			}
 			continue
 		}

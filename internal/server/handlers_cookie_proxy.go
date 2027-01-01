@@ -21,6 +21,8 @@ import (
 // be injected without TLS MITM, which this proxy does not do. Operators
 // should import the Netscape jar into a dedicated browser profile for HTTPS.
 
+const maxCookieProxySessions = 512
+
 type cookieProxyEngine struct {
 	mu       sync.Mutex
 	sessions map[string]*cookieProxySession
@@ -28,6 +30,7 @@ type cookieProxyEngine struct {
 
 type cookieProxySession struct {
 	agentID  string
+	jarsMu   sync.RWMutex
 	jars     []cookieJarEntry
 	listener net.Listener
 	port     int
@@ -39,6 +42,20 @@ type cookieProxySession struct {
 	// proxy left every established tunnel running until the peer gave up.
 	tunnelsMu sync.Mutex
 	tunnels   map[net.Conn]struct{}
+}
+
+func (s *cookieProxySession) setJars(jars []cookieJarEntry) {
+	cp := append([]cookieJarEntry(nil), jars...)
+	s.jarsMu.Lock()
+	s.jars = cp
+	s.jarsMu.Unlock()
+}
+
+func (s *cookieProxySession) getJars() []cookieJarEntry {
+	s.jarsMu.RLock()
+	jars := s.jars
+	s.jarsMu.RUnlock()
+	return jars
 }
 
 func (s *cookieProxySession) trackTunnel(conn net.Conn) {
@@ -81,16 +98,35 @@ func (e *cookieProxyEngine) ingest(agentID string, jars []cookieJarEntry) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if sess, ok := e.sessions[agentID]; ok {
-		sess.jars = jars
+		sess.setJars(jars)
 		return
 	}
-	e.sessions[agentID] = &cookieProxySession{agentID: agentID, jars: jars}
+	if len(e.sessions) >= maxCookieProxySessions {
+		for id, existing := range e.sessions {
+			if existing.listener == nil {
+				delete(e.sessions, id)
+				break
+			}
+		}
+	}
+	sess := &cookieProxySession{agentID: agentID}
+	sess.setJars(jars)
+	e.sessions[agentID] = sess
 }
 
 func (e *cookieProxyEngine) get(agentID string) *cookieProxySession {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.sessions[agentID]
+}
+
+func (e *cookieProxyEngine) portFor(agentID string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if sess, ok := e.sessions[agentID]; ok {
+		return sess.port
+	}
+	return 0
 }
 
 func (e *cookieProxyEngine) start(agentID string, port int) (int, error) {
@@ -139,6 +175,32 @@ func (e *cookieProxyEngine) stop(agentID string) error {
 	}
 	delete(e.sessions, agentID)
 	e.mu.Unlock()
+	closeCookieProxySession(sess)
+	return nil
+}
+
+// stopAll shuts down every active cookie proxy listener and hijacked tunnel
+// during Server.Shutdown.
+func (e *cookieProxyEngine) stopAll() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	sessions := make([]*cookieProxySession, 0, len(e.sessions))
+	for _, sess := range e.sessions {
+		sessions = append(sessions, sess)
+	}
+	clear(e.sessions)
+	e.mu.Unlock()
+	for _, sess := range sessions {
+		closeCookieProxySession(sess)
+	}
+}
+
+func closeCookieProxySession(sess *cookieProxySession) {
+	if sess == nil {
+		return
+	}
 	if sess.srv != nil {
 		_ = sess.srv.Close()
 	}
@@ -148,7 +210,6 @@ func (e *cookieProxyEngine) stop(agentID string) error {
 	// Hijacked CONNECT tunnels outlive srv.Close(), so tear them down
 	// explicitly — a stopped proxy must not keep relaying.
 	sess.closeTunnels()
-	return nil
 }
 
 type cookieProxyHandler struct {
@@ -211,7 +272,7 @@ func (h *cookieProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Header = r.Header.Clone()
 	stripHopByHop(out.Header)
-	if ck := cookieHeaderForHost(h.sess.jars, target.Host); ck != "" {
+	if ck := cookieHeaderForHost(h.sess.getJars(), target.Host); ck != "" {
 		if existing := out.Header.Get("Cookie"); existing != "" {
 			out.Header.Set("Cookie", existing+"; "+ck)
 		} else {
@@ -261,34 +322,36 @@ func (h *cookieProxyHandler) handleConnect(w http.ResponseWriter, r *http.Reques
 	}
 	_, _ = bufrw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 	_ = bufrw.Flush()
-	// Registered so stopping the proxy tears this tunnel down instead of
-	// leaving it relaying after the operator believes it is off.
+	// Register both ends so stopping the proxy tears down the tunnel and
+	// unblocks backend.Read() immediately.
 	h.sess.trackTunnel(conn)
+	h.sess.trackTunnel(backend)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("cookie proxy CONNECT tunnel panicked", "dest", dest, "panic", r)
-				_ = conn.Close()
-				_ = backend.Close()
-				h.sess.untrackTunnel(conn)
 			}
+			_ = conn.Close()
+			_ = backend.Close()
+			h.sess.untrackTunnel(conn)
+			h.sess.untrackTunnel(backend)
 		}()
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			// Pump client→backend. The source is the buffered reader so any
 			// bytes already consumed at Hijack() are relayed first. When the
-			// client side ends, close the conn so the outer pump cannot
-			// stay blocked on a target that never closes the connection.
+			// client closes, close backend too so the outer io.Copy(conn, backend)
+			// cannot stay blocked forever on an unresponsive target.
 			_, _ = io.Copy(backend, bufrw.Reader)
-			conn.Close()
+			_ = backend.Close()
+			_ = conn.Close()
 		})
-		// Pump backend→client. When either direction ends, close the
-		// client conn to unblock the other pump, then close the backend.
+		// Pump backend→client. When either direction ends, close both ends to
+		// unblock the other pump.
 		_, _ = io.Copy(conn, backend)
-		conn.Close()
+		_ = conn.Close()
+		_ = backend.Close()
 		wg.Wait()
-		backend.Close()
-		h.sess.untrackTunnel(conn)
 	}()
 }
 
@@ -305,8 +368,10 @@ func (s *Server) ingestCookieExport(agentID, output string) {
 
 func (s *Server) loadLatestCookieJar(agentID string) []cookieJarEntry {
 	if s.cookieProxy != nil {
-		if sess := s.cookieProxy.get(agentID); sess != nil && len(sess.jars) > 0 {
-			return sess.jars
+		if sess := s.cookieProxy.get(agentID); sess != nil {
+			if jars := sess.getJars(); len(jars) > 0 {
+				return jars
+			}
 		}
 	}
 	var task db.Task
@@ -400,9 +465,7 @@ func (s *Server) handleCookieProxyStatus(c *gin.Context) {
 	n, dec := cookieJarStats(jars)
 	port := 0
 	if s.cookieProxy != nil {
-		if sess := s.cookieProxy.get(id); sess != nil {
-			port = sess.port
-		}
+		port = s.cookieProxy.portFor(id)
 	}
 	respond(c, gin.H{
 
