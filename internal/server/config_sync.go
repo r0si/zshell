@@ -173,6 +173,42 @@ func (s *Server) syncJWTSecret() error {
 	return nil
 }
 
+// regSecretStore returns the active v3 registration secret store safely
+// across concurrent hot-reload master-key rotations.
+func (s *Server) regSecretStore() *crypto.RegSecretStore {
+	if s == nil {
+		return nil
+	}
+	s.regSecretsMu.RLock()
+	store := s.regSecrets
+	s.regSecretsMu.RUnlock()
+	return store
+}
+
+// siemWebhook returns the active SIEM webhook client safely across concurrent
+// hot-reload updates.
+func (s *Server) siemWebhook() *SIEMWebhook {
+	if s == nil {
+		return nil
+	}
+	s.siemMu.RLock()
+	sw := s.siem
+	s.siemMu.RUnlock()
+	return sw
+}
+
+// tlsFingerprintManager returns the active TLS fingerprint manager safely
+// across concurrent hot-reload updates.
+func (s *Server) tlsFingerprintManager() *TLSFingerprintManager {
+	if s == nil {
+		return nil
+	}
+	s.tlsFingerprintMu.RLock()
+	tfm := s.tlsFingerprint
+	s.tlsFingerprintMu.RUnlock()
+	return tfm
+}
+
 // syncRegSecrets rebuilds the v3 registration-secret store from a rotated
 // master beacon key. WARNING: secrets sealed under the old master become
 // unreadable, so already-deployed implants fail auth until regenerated —
@@ -185,8 +221,11 @@ func (s *Server) syncRegSecrets() error {
 	if err != nil || len(master) == 0 {
 		return fmt.Errorf("invalid server.beacon_key, keeping previous store")
 	}
-	s.regSecrets = crypto.NewRegSecretStore(master)
+	store := crypto.NewRegSecretStore(master)
+	s.regSecretsMu.Lock()
+	s.regSecrets = store
 	s.regKeyCache.clear() // keys unsealed under the old master are no longer valid
+	s.regSecretsMu.Unlock()
 	slog.Warn("v3 registration secret store rebuilt from rotated beacon key; previously deployed implants must be regenerated")
 	return nil
 }
@@ -215,19 +254,28 @@ func (s *Server) syncSIEM() error {
 	enabled, url, token, actions := s.cfg.SIEM.Enabled, s.cfg.SIEM.URL, s.cfg.SIEM.Token, s.cfg.SIEM.Actions
 	s.configMu.RUnlock()
 	if !enabled || url == "" {
-		if s.siem != nil {
-			s.siem.UpdateConfig(false, "", "", "")
+		if sw := s.siemWebhook(); sw != nil {
+			sw.UpdateConfig(false, "", "", "")
 		}
 		return nil
 	}
-	if s.siem == nil {
-		s.siem = NewSIEMWebhook(s, url, token, actions)
-		if s.siem != nil {
-			s.siem.ReloadRules()
-		}
+	s.siemMu.Lock()
+	sw := s.siem
+	created := false
+	if sw == nil {
+		sw = NewSIEMWebhook(s, url, token, actions)
+		s.siem = sw
+		created = sw != nil
+	}
+	s.siemMu.Unlock()
+	if sw == nil {
 		return nil
 	}
-	s.siem.UpdateConfig(true, url, token, actions)
+	if created {
+		sw.ReloadRules()
+		return nil
+	}
+	sw.UpdateConfig(true, url, token, actions)
 	return nil
 }
 
@@ -245,19 +293,17 @@ func (s *Server) syncLogLevel() error {
 }
 
 func (s *Server) syncTrustedProxies() error {
-	if s.router == nil {
-		return nil
-	}
 	s.configMu.RLock()
 	proxies := append([]string(nil), s.cfg.Server.TrustedProxies...)
 	s.configMu.RUnlock()
 	if len(proxies) > 0 {
-		if err := s.router.SetTrustedProxies(proxies); err != nil {
+		if err := middleware.ValidateTrustedProxies(proxies); err != nil {
 			return fmt.Errorf("invalid trusted_proxies: %w", err)
 		}
+		// Update middleware proxy trust atomically; gin.Engine.SetTrustedProxies
+		// mutates unguarded slices on a live router and would race c.ClientIP().
 		middleware.SetTrustedProxyIPs(proxies)
 	} else {
-		_ = s.router.SetTrustedProxies(nil) // nil never errors: only a CIDR list can fail validation
 		middleware.SetTrustedProxyIPs(nil)
 	}
 	return nil

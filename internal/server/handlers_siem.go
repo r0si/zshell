@@ -150,10 +150,11 @@ func (s *Server) handleDeleteSIEMRule(c *gin.Context) {
 }
 
 func (s *Server) reloadSIEMRules() {
-	if s.siem == nil {
+	sw := s.siemWebhook()
+	if sw == nil {
 		return
 	}
-	s.siem.ReloadRules()
+	sw.ReloadRules()
 	slog.Info("SIEM rules reloaded from DB")
 }
 

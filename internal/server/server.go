@@ -73,7 +73,11 @@ type Server struct {
 	// dnsListenerMu guards the dnsListener pointer: the status poll, the
 	// start/stop handlers and shutdown read and swap it concurrently, and an
 	// unguarded read raced a start (a half-visible pointer) or a stop.
-	dnsListenerMu         sync.Mutex
+	dnsListenerMu sync.Mutex
+	// transportMu guards the main transport listener handles written by boot
+	// goroutines and read by health checks and shutdown.
+	transportMu           sync.Mutex
+	transportsClosed      bool
 	icmpListener          *ICMPBeaconListener
 	grpcListener          *GRPCListener
 	sshListener           *SSHBeaconListener
@@ -191,8 +195,11 @@ type Server struct {
 	// ECDH session manager (nil = disabled / old XOR mode)
 	sessionManager *crypto.SessionManager
 
-	// v3 per-implant registration secret store (seals/unseals reg secrets)
-	regSecrets *crypto.RegSecretStore
+	// v3 per-implant registration secret store (seals/unseals reg secrets).
+	// Guarded by regSecretsMu so hot-reload master-key rotation never races
+	// concurrent beacon authentication or payload build minting.
+	regSecretsMu sync.RWMutex
+	regSecrets   *crypto.RegSecretStore
 	// regKeyCache memoizes unsealed keys by public secret id. Cleared whenever
 	// regSecrets is rebuilt (master-key rotation) so a rotated store can never
 	// serve a key unsealed under the previous master. See regkey_cache.go.
@@ -469,11 +476,17 @@ type Server struct {
 	linkQuality   map[string]linkQualitySnapshot
 	linkQualityMu sync.RWMutex
 
-	// SIEM webhook for security event forwarding
-	siem *SIEMWebhook
+	// SIEM webhook for security event forwarding (guarded by siemMu for hot-reload safety)
+	siemMu sync.RWMutex
+	siem   *SIEMWebhook
 
-	// TLS fingerprint randomization (JARM/JA3)
-	tlsFingerprint *TLSFingerprintManager
+	// Async email notification concurrency cap (lazily initialized on first send)
+	emailSemOnce sync.Once
+	emailSem     chan struct{}
+
+	// TLS fingerprint randomization (JARM/JA3), guarded by tlsFingerprintMu for hot-reload safety
+	tlsFingerprintMu sync.RWMutex
+	tlsFingerprint   *TLSFingerprintManager
 
 	// Password change rate limiter (userID → last change time)
 	pwdChangeTimes   map[uint]time.Time

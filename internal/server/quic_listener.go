@@ -229,21 +229,31 @@ func (s *Server) quicTLSConfig() (*tls.Config, error) {
 	}, nil
 }
 
-func (s *Server) startQUICListener() { // config-lock: boot listener start, no reload can overlap yet
+func (s *Server) startQUICListener() {
+	s.configMu.RLock()
+	quicAddr := s.cfg.Server.QUICAddr
+	s.configMu.RUnlock()
 	tlsCfg, err := s.quicTLSConfig()
 	if err != nil {
 		slog.Error("QUIC listener TLS", "err", err)
 		return
 	}
-	l := NewQUICBeaconListener(s.cfg.Server.QUICAddr, tlsCfg)
+	l := NewQUICBeaconListener(quicAddr, tlsCfg)
 	l.SetHandler(s.makeBeaconHandler("quic"))
 	if err := l.Start(); err != nil {
-		slog.Error("Failed to start QUIC listener", "addr", s.cfg.Server.QUICAddr, "err", err)
+		slog.Error("Failed to start QUIC listener", "addr", quicAddr, "err", err)
+		return
+	}
+	s.transportMu.Lock()
+	if s.transportsClosed {
+		s.transportMu.Unlock()
+		_ = l.Close()
 		return
 	}
 	s.quicListener = l
+	s.transportMu.Unlock()
 	<-s.ctx.Done()
-	l.Close()
+	_ = l.Close()
 }
 
 func (s *Server) startExtraQUICListener(key string) error {

@@ -408,16 +408,47 @@ void SettingsView::refreshConnectionSummary() {
         savedLocalDataDir.isEmpty() ? net::ServerLauncher::defaultDataDir() : savedLocalDataDir);
 }
 
+void SettingsView::resetForServerSwitch() {
+    ++m_refreshGeneration;
+    clearErrorBanner();
+    if (m_statusLabel) {
+        m_statusLabel->clear();
+        m_statusLabel->hide();
+    }
+    if (m_connUserLabel) m_connUserLabel->setText(tr("-"));
+    if (m_serverAddrEdit) m_serverAddrEdit->clear();
+    if (m_tlsBadgeLabel) m_tlsBadgeLabel->setText(tr("未知"));
+    if (m_tcpEnabledCheck) m_tcpEnabledCheck->setChecked(false);
+    if (m_tcpAddrEdit) m_tcpAddrEdit->clear();
+    if (m_agentUaEdit) m_agentUaEdit->clear();
+    if (m_aiEnabledCheck) m_aiEnabledCheck->setChecked(false);
+    if (m_aiModelEdit) m_aiModelEdit->clear();
+    if (m_aiEndpointEdit) m_aiEndpointEdit->clear();
+    if (m_aiApiKeyEdit) {
+        m_aiApiKeyEdit->clear();
+        m_aiApiKeyEdit->setPlaceholderText(tr("输入新 API Key (留空保持不变)"));
+    }
+    if (m_aiAllowExecuteCheck) m_aiAllowExecuteCheck->setChecked(false);
+    m_aiSystemPrompt.clear();
+    m_aiEngagementNotes.clear();
+    if (m_saveServerBtn) m_saveServerBtn->setEnabled(true);
+    if (m_saveAgentBtn) m_saveAgentBtn->setEnabled(true);
+    if (m_saveAiBtn) m_saveAiBtn->setEnabled(true);
+    if (m_reloadConfigBtn) m_reloadConfigBtn->setEnabled(true);
+    refreshConnectionSummary();
+}
+
 void SettingsView::refreshSettings() {
     refreshConnectionSummary();
     if (!m_api) {
         return;
     }
 
+    const uint64_t gen = ++m_refreshGeneration;
     QPointer<SettingsView> self(this);
     m_api->get(QStringLiteral("/settings"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || gen != self->m_refreshGeneration) return;
                    if (!err.isEmpty() || status < 200 || status >= 300) {
                        self->showErrorBanner(tr("加载系统设置失败: %1")
                                                  .arg(extractSettingsError(body, status, err)));
@@ -460,8 +491,8 @@ void SettingsView::refreshSettings() {
                });
 
     m_api->get(QStringLiteral("/ai"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self || !err.isEmpty() || status < 200 || status >= 300) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || gen != self->m_refreshGeneration || !err.isEmpty() || status < 200 || status >= 300) return;
                    const QJsonObject root = unwrapSettingsObject(body);
                    QJsonObject cfg = root.value(QStringLiteral("ai_config")).toObject();
                    if (cfg.isEmpty()) {
@@ -487,7 +518,7 @@ void SettingsView::refreshSettings() {
 }
 
 void SettingsView::saveServerConfig() {
-    if (!m_api) return;
+    if (!m_api || (m_saveServerBtn && !m_saveServerBtn->isEnabled())) return;
     const QJsonObject payload{
         {QStringLiteral("log_level"), m_logLevelCombo->currentText()},
         {QStringLiteral("tcp_enabled"), m_tcpEnabledCheck->isChecked()},
@@ -497,11 +528,15 @@ void SettingsView::saveServerConfig() {
         {QStringLiteral("cleanup_retention"), m_cleanupRetentionSpin->value()},
     };
 
+    if (m_saveServerBtn) m_saveServerBtn->setEnabled(false);
+    const uint64_t gen = m_refreshGeneration;
     QPointer<SettingsView> self(this);
     m_api->postJson(QStringLiteral("/settings/server"),
                     payload,
-                    [self](const QByteArray& body, int status, const QString& err) {
+                    [self, gen](const QByteArray& body, int status, const QString& err) {
                         if (!self) return;
+                        if (self->m_saveServerBtn) self->m_saveServerBtn->setEnabled(true);
+                        if (gen != self->m_refreshGeneration) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->showErrorBanner(tr("保存服务器设置失败: %1")
                                                       .arg(extractSettingsError(body, status, err)));
@@ -513,7 +548,7 @@ void SettingsView::saveServerConfig() {
 }
 
 void SettingsView::saveAgentConfig() {
-    if (!m_api) return;
+    if (!m_api || (m_saveAgentBtn && !m_saveAgentBtn->isEnabled())) return;
     const QJsonObject payload{
         {QStringLiteral("interval"), m_agentIntervalSpin->value()},
         {QStringLiteral("jitter"), m_agentJitterSpin->value()},
@@ -521,11 +556,15 @@ void SettingsView::saveAgentConfig() {
         {QStringLiteral("user_agent"), m_agentUaEdit->text().trimmed()},
     };
 
+    if (m_saveAgentBtn) m_saveAgentBtn->setEnabled(false);
+    const uint64_t gen = m_refreshGeneration;
     QPointer<SettingsView> self(this);
     m_api->postJson(QStringLiteral("/settings/agent"),
                     payload,
-                    [self](const QByteArray& body, int status, const QString& err) {
+                    [self, gen](const QByteArray& body, int status, const QString& err) {
                         if (!self) return;
+                        if (self->m_saveAgentBtn) self->m_saveAgentBtn->setEnabled(true);
+                        if (gen != self->m_refreshGeneration) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->showErrorBanner(tr("保存 Agent 设置失败: %1")
                                                       .arg(extractSettingsError(body, status, err)));
@@ -537,7 +576,7 @@ void SettingsView::saveAgentConfig() {
 }
 
 void SettingsView::saveAiConfig() {
-    if (!m_api) return;
+    if (!m_api || (m_saveAiBtn && !m_saveAiBtn->isEnabled())) return;
     const QJsonObject payload{
         {QStringLiteral("enabled"), m_aiEnabledCheck->isChecked()},
         {QStringLiteral("provider"), m_aiProviderCombo->currentText()},
@@ -549,11 +588,15 @@ void SettingsView::saveAiConfig() {
         {QStringLiteral("allow_execute"), m_aiAllowExecuteCheck->isChecked()},
     };
 
+    if (m_saveAiBtn) m_saveAiBtn->setEnabled(false);
+    const uint64_t gen = m_refreshGeneration;
     QPointer<SettingsView> self(this);
     m_api->postJson(QStringLiteral("/ai/config"),
                     payload,
-                    [self](const QByteArray& body, int status, const QString& err) {
+                    [self, gen](const QByteArray& body, int status, const QString& err) {
                         if (!self) return;
+                        if (self->m_saveAiBtn) self->m_saveAiBtn->setEnabled(true);
+                        if (gen != self->m_refreshGeneration) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->showErrorBanner(tr("保存 AI 配置失败: %1")
                                                       .arg(extractSettingsError(body, status, err)));
@@ -566,12 +609,16 @@ void SettingsView::saveAiConfig() {
 }
 
 void SettingsView::reloadServerConfig() {
-    if (!m_api) return;
+    if (!m_api || (m_reloadConfigBtn && !m_reloadConfigBtn->isEnabled())) return;
+    if (m_reloadConfigBtn) m_reloadConfigBtn->setEnabled(false);
+    const uint64_t gen = m_refreshGeneration;
     QPointer<SettingsView> self(this);
     m_api->postJson(QStringLiteral("/config/reload"),
                     QJsonObject{},
-                    [self](const QByteArray& body, int status, const QString& err) {
+                    [self, gen](const QByteArray& body, int status, const QString& err) {
                         if (!self) return;
+                        if (self->m_reloadConfigBtn) self->m_reloadConfigBtn->setEnabled(true);
+                        if (gen != self->m_refreshGeneration) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->showErrorBanner(tr("重载配置失败: %1")
                                                       .arg(extractSettingsError(body, status, err)));

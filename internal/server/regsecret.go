@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/r0si/zshell/internal/crypto"
 	"github.com/r0si/zshell/internal/db"
 )
 
@@ -23,14 +24,15 @@ import (
 // tenantID is the minting operator's tenant, recorded on the row so the
 // implant binds to that tenant when it first registers (0 = legacy unscoped).
 func (s *Server) createRegSecret(tenantID uint) (id string, secretB64 string, err error) {
-	if s.regSecrets == nil {
+	store := s.regSecretStore()
+	if store == nil {
 		return "", "", errors.New("v3 reg secret store not initialized")
 	}
-	secret, err := s.regSecrets.GenerateSecret()
+	secret, err := store.GenerateSecret()
 	if err != nil {
 		return "", "", err
 	}
-	sealed, err := s.regSecrets.Seal(secret)
+	sealed, err := store.Seal(secret)
 	if err != nil {
 		return "", "", err
 	}
@@ -48,7 +50,8 @@ func (s *Server) createRegSecret(tenantID uint) (id string, secretB64 string, er
 // regSecretByID returns the unsealed registration secret for a public secret
 // id, or nil when the id is unknown or the store is unavailable.
 func (s *Server) regSecretByID(id string) []byte {
-	if id == "" || s.regSecrets == nil {
+	store := s.regSecretStore()
+	if id == "" || store == nil {
 		return nil
 	}
 	// The unsealed key is immutable for the life of the store; the memo collapses
@@ -57,9 +60,14 @@ func (s *Server) regSecretByID(id string) []byte {
 	if key, ok := s.regKeyCache.get(id); ok {
 		return key
 	}
-	secret := s.unsealRegSecretByID(id)
+	secret := s.unsealRegSecretWithStore(store, id)
 	if secret != nil {
-		s.regKeyCache.put(id, secret)
+		// Only cache if the store has not rotated while we were unsealing.
+		s.regSecretsMu.RLock()
+		if s.regSecrets == store {
+			s.regKeyCache.put(id, secret)
+		}
+		s.regSecretsMu.RUnlock()
 	}
 	return secret
 }
@@ -67,11 +75,19 @@ func (s *Server) regSecretByID(id string) []byte {
 // unsealRegSecretByID is the uncached DB read + AEAD unseal. Kept separate so
 // the benchmark can measure the raw path against the memoized one.
 func (s *Server) unsealRegSecretByID(id string) []byte {
+	store := s.regSecretStore()
+	if store == nil {
+		return nil
+	}
+	return s.unsealRegSecretWithStore(store, id)
+}
+
+func (s *Server) unsealRegSecretWithStore(store *crypto.RegSecretStore, id string) []byte {
 	var row db.RegSecret
 	if err := s.db.Where("id = ?", id).First(&row).Error; err != nil {
 		return nil
 	}
-	secret, err := s.regSecrets.Unseal(row.SecretEnc)
+	secret, err := store.Unseal(row.SecretEnc)
 	if err != nil {
 		return nil
 	}
@@ -138,7 +154,8 @@ func (s *Server) regSecretOrphanTTL() time.Duration {
 // Bound secrets never expire: they are the deployed agent's long-term
 // credential, and revoking one is an explicit operator action.
 func (s *Server) regSecretForAuth(id, agentID string) ([]byte, bool) {
-	if id == "" || s.regSecrets == nil {
+	store := s.regSecretStore()
+	if id == "" || store == nil {
 		return nil, false
 	}
 	var row db.RegSecret
@@ -154,7 +171,7 @@ func (s *Server) regSecretForAuth(id, agentID string) ([]byte, bool) {
 			"ttl", s.regSecretOrphanTTL())
 		return nil, false
 	}
-	secret, err := s.regSecrets.Unseal(row.SecretEnc)
+	secret, err := store.Unseal(row.SecretEnc)
 	if err != nil {
 		return nil, false
 	}
@@ -205,7 +222,7 @@ func (s *Server) bindRegSecret(id, agentID string) {
 // agent binds its secret on first check-in well within the TTL, so only true
 // orphans are removed.
 func (s *Server) cleanupOrphanedRegSecrets(ttl time.Duration) {
-	if s.regSecrets == nil {
+	if s.regSecretStore() == nil {
 		return
 	}
 	cutoff := time.Now().Add(-ttl)

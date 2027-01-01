@@ -934,7 +934,7 @@ func (s *Server) handleTestSettingsWebhook(c *gin.Context) {
 			To:       req.To,
 		}
 		msg := buildMIMEMessage(cfg.From, cfg.To, "Zshell Test Notification", "<h1>Zshell Test Notification</h1><p>This is a test email from Zshell.</p>")
-		if err := sendEmailWithRetry(cfg, msg); err != nil {
+		if err := sendEmailWithRetry(c.Request.Context(), cfg, msg); err != nil {
 			respondError(c, http.StatusInternalServerError, sanitizeError(err, "Email test"))
 			return
 		}

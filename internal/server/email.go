@@ -1,18 +1,27 @@
 package server
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"html"
 	"log/slog"
+	"net"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/r0si/zshell/internal/db"
 )
 
-const emailMaxRetries = 3
+const (
+	emailMaxRetries              = 3
+	emailDialTimeout             = 10 * time.Second
+	emailAttemptTimeout          = 15 * time.Second
+	maxConcurrentEmailDeliveries = 8
+)
 
 type EmailConfig struct {
 	SMTPHost string `json:"smtp_host"`
@@ -24,7 +33,7 @@ type EmailConfig struct {
 }
 
 func (e EmailConfig) addr() string {
-	return fmt.Sprintf("%s:%d", e.SMTPHost, e.SMTPPort)
+	return net.JoinHostPort(e.SMTPHost, strconv.Itoa(e.SMTPPort))
 }
 
 func (e EmailConfig) auth() smtp.Auth {
@@ -35,6 +44,12 @@ func (e EmailConfig) auth() smtp.Auth {
 }
 
 func (s *Server) triggerEmailNotifications(evt Event) {
+	if s == nil || s.db == nil {
+		return
+	}
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
 	var cfgStr db.ServerConfig
 	if err := s.db.Where("key = ?", "notification_targets").First(&cfgStr).Error; err != nil {
 		return
@@ -51,35 +66,161 @@ func (s *Server) triggerEmailNotifications(evt Event) {
 		return
 	}
 
+	s.emailSemOnce.Do(func() {
+		s.emailSem = make(chan struct{}, maxConcurrentEmailDeliveries)
+	})
+	select {
+	case s.emailSem <- struct{}{}:
+	default:
+		slog.Warn("Email delivery queue saturated, dropping notification", "event", evt.Type, "agent", evt.AgentID)
+		return
+	}
+
 	body := formatEmailBody(evt)
 	msg := buildMIMEMessage(cfg.From, cfg.To, fmt.Sprintf("Zshell Alert: %s", evt.Type), body)
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	if err := sendEmailWithRetry(cfg, msg); err != nil {
-		slog.Error("Email notification failed after retries", "event", evt.Type, "agent", evt.AgentID, "error", err)
-		s.flushAuditEntries([]db.AuditLog{{
-			User:    "system",
-			Action:  "email_notification",
-			Success: false,
-			Details: fmt.Sprintf("Email notification failed for event %s on agent %s: %v", evt.Type, evt.AgentID, err),
-		}})
-	} else {
+	// Deliver off the EventManager worker so a slow or unreachable SMTP server
+	// cannot stall alerts, automation rules, or saturate the event worker pool.
+	go func() {
+		defer func() {
+			<-s.emailSem
+			if r := recover(); r != nil {
+				slog.Error("Email notification delivery panicked", "event", evt.Type, "agent", evt.AgentID, "panic", r)
+			}
+		}()
+		if err := sendEmailWithRetry(ctx, cfg, msg); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Error("Email notification failed after retries", "event", evt.Type, "agent", evt.AgentID, "error", err)
+			s.flushAuditEntries([]db.AuditLog{{
+				User:    "system",
+				Action:  "email_notification",
+				Success: false,
+				Details: fmt.Sprintf("Email notification failed for event %s on agent %s: %v", evt.Type, evt.AgentID, err),
+			}})
+			return
+		}
 		s.flushAuditEntries([]db.AuditLog{{
 			User:    "system",
 			Action:  "email_notification",
 			Success: true,
 			Details: fmt.Sprintf("Email notification sent for event %s on agent %s", evt.Type, evt.AgentID),
 		}})
+	}()
+}
+
+func waitEmailRetry(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
-func sendEmailWithRetry(cfg EmailConfig, msg []byte) error {
-	backoff := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second}
+func sendSMTPWithContext(ctx context.Context, cfg EmailConfig, msg []byte) error {
+	attemptCtx, cancel := context.WithTimeout(ctx, emailAttemptTimeout)
+	defer cancel()
+
+	dialer := &net.Dialer{Timeout: emailDialTimeout}
+	conn, err := dialer.DialContext(attemptCtx, "tcp", cfg.addr())
+	if err != nil {
+		return err
+	}
+	if dl, ok := attemptCtx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	// Immediately unblock an in-progress SMTP read/write if the parent context
+	// is cancelled (e.g. during server shutdown).
+	stopCancel := context.AfterFunc(attemptCtx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	client, err := smtp.NewClient(conn, cfg.SMTPHost)
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		tlsCfg := &tls.Config{
+			ServerName: cfg.SMTPHost,
+			MinVersion: tls.VersionTLS12,
+		}
+		if err := client.StartTLS(tlsCfg); err != nil {
+			return err
+		}
+	}
+	if auth := cfg.auth(); auth != nil {
+		if ok, _ := client.Extension("AUTH"); ok {
+			if err := client.Auth(auth); err != nil {
+				return err
+			}
+		}
+	}
+	if err := client.Mail(cfg.From); err != nil {
+		return err
+	}
+	if err := client.Rcpt(cfg.To); err != nil {
+		return err
+	}
+	w, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
+}
+
+func sendEmailWithRetry(ctx context.Context, cfg EmailConfig, msg []byte) error {
+	return sendEmailWithRetryWith(ctx, cfg, msg, sendSMTPWithContext, []time.Duration{time.Second, 3 * time.Second, 7 * time.Second})
+}
+
+func sendEmailWithRetryWith(
+	ctx context.Context,
+	cfg EmailConfig,
+	msg []byte,
+	sendFn func(context.Context, EmailConfig, []byte) error,
+	backoff []time.Duration,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for attempt := 0; attempt <= emailMaxRetries; attempt++ {
-		if err := smtp.SendMail(cfg.addr(), cfg.auth(), cfg.From, []string{cfg.To}, msg); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := sendFn(ctx, cfg, msg); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if attempt < emailMaxRetries {
 				slog.Warn("Email delivery failed, retrying", "to", cfg.To, "attempt", attempt+1, "error", err)
-				// #nosec G602 -- attempt <= 2 here (emailMaxRetries=3, backoff has 3 entries).
-				time.Sleep(backoff[attempt]) // #nosec G602
+				delay := time.Second
+				if len(backoff) > 0 {
+					if attempt < len(backoff) {
+						delay = backoff[attempt]
+					} else {
+						delay = backoff[len(backoff)-1]
+					}
+				}
+				if !waitEmailRetry(ctx, delay) {
+					return ctx.Err()
+				}
 				continue
 			}
 			return fmt.Errorf("email delivery failed after %d retries: %w", emailMaxRetries, err)

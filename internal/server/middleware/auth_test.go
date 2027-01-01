@@ -298,7 +298,7 @@ func TestInitJWTSecret(t *testing.T) {
 		t.Error("jwtSecret was not initialized from config")
 	}
 
-	if CookieSecure != cfg.Server.TLSEnabled {
+	if CookieSecure != cfg.Server.TLSEnabled || IsCookieSecure() != cfg.Server.TLSEnabled {
 		t.Error("CookieSecure should match TLSEnabled")
 	}
 

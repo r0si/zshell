@@ -273,6 +273,23 @@ func (s *Server) sweepBeaconDedupCaches(now time.Time) {
 	}
 	s.beaconDedupMu.Unlock()
 
+	// Sweep and compact the task-result dedup cache with the exact same
+	// contract so expired result IDs and FIFO entries cannot accumulate.
+	s.resultDedupeMu.Lock()
+	if len(s.resultDedupeCache) > 0 || len(s.resultDedupeOrder) > 0 {
+		s.resultDedupeOrder = s.resultDedupeOrder[:0]
+		s.resultDedupeHead = 0
+		for k, t := range s.resultDedupeCache {
+			if now.Sub(t) > BeaconDedupStaleAge {
+				delete(s.resultDedupeCache, k)
+				continue
+			}
+			s.resultDedupeOrder = append(s.resultDedupeOrder, dedupStamp{key: k, at: t})
+		}
+		slices.SortFunc(s.resultDedupeOrder, func(a, b dedupStamp) int { return a.at.Compare(b.at) })
+	}
+	s.resultDedupeMu.Unlock()
+
 	// Early comments and the rebuild above live in the same sweep so the two
 	// structures cannot drift apart during observation.
 	s.pwdChangeTimesMu.Lock()

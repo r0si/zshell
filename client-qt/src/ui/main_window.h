@@ -171,6 +171,13 @@ private:
     QLabel* m_listenerCountLabel = nullptr;
     QPushButton* m_switchServerBtn = nullptr;
 
+    std::optional<bool> m_lastStatusIsTls;
+    QString m_lastStatusUrl;
+    std::optional<bool> m_lastStatusWsConnected;
+    QString m_lastStatusWsText;
+    int m_lastStatusOnlineBeacons = -1;
+    int m_lastStatusActiveListeners = -1;
+
     QSystemTrayIcon* m_trayIcon = nullptr;
     QMenu* m_trayMenu = nullptr;
     QAction* m_trayShowAction = nullptr;

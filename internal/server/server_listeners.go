@@ -492,8 +492,8 @@ func (s *Server) startExtraTCPListener(key, scheme string, o listenerTLSOverride
 			tlsCfg.ClientCAs = caPool
 			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
 		}
-		if s.tlsFingerprint != nil {
-			tlsCfg = s.tlsFingerprint.Live(tlsCfg)
+		if tfm := s.tlsFingerprintManager(); tfm != nil {
+			tlsCfg = tfm.Live(tlsCfg)
 		}
 		ln, err = tls.Listen("tcp", addr, tlsCfg)
 	} else {

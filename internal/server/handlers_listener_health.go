@@ -281,7 +281,9 @@ func (s *Server) udpListenerLive(ln *db.Listener) bool {
 	// It used to vouch for every enabled udp row, so a dead extra listener was
 	// reported healthy whenever the main transport happened to be up -- a silent
 	// green in a check whose whole point is honesty.
+	s.transportMu.Lock()
 	conn := s.udpConn
+	s.transportMu.Unlock()
 	if conn == nil {
 		return false
 	}
@@ -301,10 +303,13 @@ func (s *Server) quicListenerLive(ln *db.Listener) bool {
 	if handle != nil {
 		return true
 	}
-	if s.quicListener == nil || !s.quicListener.IsRunning() {
+	s.transportMu.Lock()
+	ql := s.quicListener
+	s.transportMu.Unlock()
+	if ql == nil || !ql.IsRunning() {
 		return false
 	}
-	host, port, ok := splitAddr(addrStringer{s.quicListener.Addr()})
+	host, port, ok := splitAddr(addrStringer{ql.Addr()})
 	if !ok {
 		return false
 	}

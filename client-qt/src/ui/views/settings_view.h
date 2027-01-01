@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <cstdint>
 
 class QCheckBox;
 class QComboBox;
@@ -31,6 +32,7 @@ public:
 
 public slots:
     void refreshSettings();
+    void resetForServerSwitch();
     void saveServerConfig();
     void saveAgentConfig();
     void saveAiConfig();
@@ -88,6 +90,7 @@ private:
     QPushButton* m_saveAiBtn = nullptr;
     QString m_aiSystemPrompt;
     QString m_aiEngagementNotes;
+    uint64_t m_refreshGeneration = 0;
 };
 
 } // namespace zshell::ui

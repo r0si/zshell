@@ -1,9 +1,16 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/r0si/zshell/internal/db"
 )
 
 // TestAlertEmailEscapesImplantControlledFields pins a real injection: the alert mail rendered
@@ -64,4 +71,126 @@ func TestMIMEMessageCannotHaveHeadersSplit(t *testing.T) {
 	if !strings.Contains(headerBlock, "Subject: Zshell Alert: x") {
 		t.Fatalf("the subject was mangled beyond recognition: %q", headerBlock)
 	}
+}
+
+func TestEmailConfigAddrSupportsIPv6(t *testing.T) {
+	cfg := EmailConfig{SMTPHost: "::1", SMTPPort: 2525}
+	if got := cfg.addr(); got != "[::1]:2525" {
+		t.Fatalf("addr() = %q, want [::1]:2525", got)
+	}
+}
+
+func TestSendEmailWithRetryAbortsPromptlyOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	sendFn := func(context.Context, EmailConfig, []byte) error {
+		attempts++
+		cancel()
+		return errors.New("smtp unreachable")
+	}
+
+	start := time.Now()
+	err := sendEmailWithRetryWith(ctx, EmailConfig{SMTPHost: "127.0.0.1", SMTPPort: 25}, []byte("hi"), sendFn, []time.Duration{5 * time.Second})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("retry cancel took %v, expected immediate exit", elapsed)
+	}
+}
+
+func TestSendSMTPWithContextAbortsStalledServerOnCancel(t *testing.T) {
+	// Simulate a blackholed SMTP listener that accepts TCP but never sends a banner.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr == nil {
+			accepted <- conn
+		}
+	}()
+	t.Cleanup(func() {
+		select {
+		case c := <-accepted:
+			_ = c.Close()
+		default:
+		}
+	})
+
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("split addr: %v", err)
+	}
+	port, _ := strconv.Atoi(portStr)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err = sendSMTPWithContext(ctx, EmailConfig{
+		SMTPHost: host,
+		SMTPPort: port,
+		From:     "c2@example.test",
+		To:       "ops@example.test",
+	}, []byte("Subject: test\r\n\r\nbody"))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected error from stalled SMTP server")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("stalled SMTP send took %v, want prompt cancel", elapsed)
+	}
+}
+
+func TestTriggerEmailNotificationsIsNonBlockingOnStalledSMTP(t *testing.T) {
+	s := mustTenantServer(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if c, aErr := ln.Accept(); aErr == nil {
+			accepted <- c
+		}
+	}()
+	t.Cleanup(func() {
+		select {
+		case c := <-accepted:
+			_ = c.Close()
+		default:
+		}
+	})
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	rawCfg, _ := json.Marshal(map[string]any{
+		"email": EmailConfig{
+			SMTPHost: host,
+			SMTPPort: port,
+			From:     "c2@example.test",
+			To:       "ops@example.test",
+		},
+	})
+	if err := s.db.Create(&db.ServerConfig{Key: "notification_targets", Value: string(rawCfg)}).Error; err != nil {
+		t.Fatalf("seed notification_targets: %v", err)
+	}
+
+	start := time.Now()
+	s.triggerEmailNotifications(Event{Type: EventAlertTriggered, AgentID: "a1", Timestamp: time.Now()})
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("triggerEmailNotifications blocked caller for %v", elapsed)
+	}
+	// Cancel server context so the background SMTP attempt exits immediately.
+	s.ctxCancel()
 }

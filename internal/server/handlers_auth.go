@@ -90,7 +90,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 		return
 	}
 
-	if middleware.RequireTLSForAuth && !middleware.IsSecureConnection(c) {
+	if middleware.IsRequireTLSForAuth() && !middleware.IsSecureConnection(c) {
 		slog.Warn("Login blocked: RequireTLSForAuth=true but connection is not TLS",
 			"username", username, "ip", c.ClientIP())
 		s.renderLoginError(c, "Login requires a secure (HTTPS) connection")
@@ -182,7 +182,8 @@ func (s *Server) handleLogin(c *gin.Context) {
 	if rememberMe {
 		maxAge = RememberMeMaxAgeSec
 	}
-	middleware.SetCookieWithSameSite(c, "zshell_session", token, maxAge, "/", middleware.CookieSecure, true, http.SameSiteLaxMode)
+	cookieSecure := middleware.IsCookieSecure()
+	middleware.SetCookieWithSameSite(c, "zshell_session", token, maxAge, "/", cookieSecure, true, http.SameSiteLaxMode)
 
 	// Fail closed when the CSRF binding key is unavailable: issuing a session
 	// without its CSRF cookie only produces confusing 403s on every later
@@ -203,7 +204,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 	}
 
 	csrfToken := middleware.DeriveCSRFToken(token, csrfSecret)
-	middleware.SetCookieWithSameSite(c, "zshell_csrf", csrfToken, 0, "/", middleware.CookieSecure, false, http.SameSiteLaxMode)
+	middleware.SetCookieWithSameSite(c, "zshell_csrf", csrfToken, 0, "/", cookieSecure, false, http.SameSiteLaxMode)
 
 	s.clearLoginLockout(clientIP)
 	s.loginLockout.resetAccount(username)
@@ -240,7 +241,7 @@ func (s *Server) handleLogin(c *gin.Context) {
 		"role", user.Role,
 		"ip", c.ClientIP(),
 		"max_age", maxAge,
-		"secure", middleware.CookieSecure)
+		"secure", cookieSecure)
 
 	respond(c, gin.H{"username": username, "role": user.Role})
 }
@@ -259,8 +260,9 @@ func (s *Server) handleLogout(c *gin.Context) {
 	if tokenStr, err := c.Cookie("zshell_session"); err == nil && tokenStr != "" {
 		s.revokeSession(tokenStr)
 	}
-	middleware.SetCookieWithSameSite(c, "zshell_session", "", -1, "/", middleware.CookieSecure, true, http.SameSiteLaxMode)
-	middleware.SetCookieWithSameSite(c, "zshell_csrf", "", -1, "/", middleware.CookieSecure, false, http.SameSiteLaxMode)
+	cookieSecure := middleware.IsCookieSecure()
+	middleware.SetCookieWithSameSite(c, "zshell_session", "", -1, "/", cookieSecure, true, http.SameSiteLaxMode)
+	middleware.SetCookieWithSameSite(c, "zshell_csrf", "", -1, "/", cookieSecure, false, http.SameSiteLaxMode)
 	respond(c, gin.H{"message": "logged out"})
 }
 
@@ -355,7 +357,7 @@ func (s *Server) handleExtendSession(c *gin.Context) {
 	if rememberMe {
 		maxAge = RememberMeMaxAgeSec
 	}
-	middleware.SetCookieWithSameSite(c, "zshell_session", newToken, maxAge, "/", middleware.CookieSecure, true, http.SameSiteLaxMode)
+	middleware.SetCookieWithSameSite(c, "zshell_session", newToken, maxAge, "/", middleware.IsCookieSecure(), true, http.SameSiteLaxMode)
 
 	// Rotate the session: revoke the old token's row so a copied (pre-rotation)
 	// cookie is invalidated immediately, then track the new token in a fresh

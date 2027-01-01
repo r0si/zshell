@@ -37,17 +37,37 @@ func (s *Server) shutdown() {
 	}
 	clear(s.extraListeners)
 	s.extraListenersMu.Unlock()
-	if s.tcpLn != nil {
-		s.tcpLn.Close()
+	s.transportMu.Lock()
+	s.transportsClosed = true
+	tcpLn := s.tcpLn
+	smbLn := s.smbLn
+	udpConn := s.udpConn
+	icmpLn := s.icmpListener
+	grpcLn := s.grpcListener
+	sshLn := s.sshListener
+	h2cLn := s.h2cListener
+	quicLn := s.quicListener
+	s.tcpLn = nil
+	s.smbLn = nil
+	s.udpConn = nil
+	s.icmpListener = nil
+	s.grpcListener = nil
+	s.sshListener = nil
+	s.h2cListener = nil
+	s.quicListener = nil
+	s.transportMu.Unlock()
+
+	if tcpLn != nil {
+		_ = tcpLn.Close()
 	}
-	if s.smbLn != nil {
-		s.smbLn.Close()
+	if smbLn != nil {
+		_ = smbLn.Close()
 	}
-	if s.udpConn != nil {
-		s.udpConn.Close()
+	if udpConn != nil {
+		_ = udpConn.Close()
 	}
-	if s.icmpListener != nil {
-		s.icmpListener.Close()
+	if icmpLn != nil {
+		_ = icmpLn.Close()
 	}
 	s.dnsListenerMu.Lock()
 	dnsLn := s.dnsListener
@@ -56,21 +76,21 @@ func (s *Server) shutdown() {
 		slog.Info("Shutting down DNS listener")
 		dnsLn.Close()
 	}
-	if s.grpcListener != nil {
+	if grpcLn != nil {
 		slog.Info("Shutting down gRPC listener")
-		s.grpcListener.Stop()
+		grpcLn.Stop()
 	}
-	if s.sshListener != nil {
+	if sshLn != nil {
 		slog.Info("Shutting down SSH listener")
-		s.sshListener.Close()
+		_ = sshLn.Close()
 	}
-	if s.h2cListener != nil {
+	if h2cLn != nil {
 		slog.Info("Shutting down H2C listener")
-		s.h2cListener.Close()
+		_ = h2cLn.Close()
 	}
-	if s.quicListener != nil {
+	if quicLn != nil {
 		slog.Info("Shutting down QUIC listener")
-		s.quicListener.Close()
+		_ = quicLn.Close()
 	}
 	s.StopPayloadHost()
 	s.StopMCPServer()
@@ -172,8 +192,8 @@ func (s *Server) shutdown() {
 	if s.configReloader != nil {
 		s.configReloader.Stop()
 	}
-	if s.siem != nil {
-		s.siem.Stop()
+	if sw := s.siemWebhook(); sw != nil {
+		sw.Stop()
 	}
 	if s.buildCache != nil {
 		s.buildCache.Close()
@@ -505,7 +525,14 @@ func (s *Server) Run() error {
 		if err := il.Start(); err != nil {
 			slog.Error("Failed to start ICMP listener", "err", err)
 		} else {
-			s.icmpListener = il
+			s.transportMu.Lock()
+			if s.transportsClosed {
+				s.transportMu.Unlock()
+				_ = il.Close()
+			} else {
+				s.icmpListener = il
+				s.transportMu.Unlock()
+			}
 		}
 	}
 
@@ -556,7 +583,14 @@ func (s *Server) Run() error {
 			if err := sl.Start(); err != nil {
 				slog.Error("Failed to start SSH listener", "addr", sshAddr, "err", err)
 			} else {
-				s.sshListener = sl
+				s.transportMu.Lock()
+				if s.transportsClosed {
+					s.transportMu.Unlock()
+					_ = sl.Close()
+				} else {
+					s.sshListener = sl
+					s.transportMu.Unlock()
+				}
 			}
 		}
 	}
@@ -575,7 +609,14 @@ func (s *Server) Run() error {
 		if err := hl.Start(); err != nil {
 			slog.Error("Failed to start H2C listener", "addr", s.cfg.Listeners.H2C.Addr, "err", err)
 		} else {
-			s.h2cListener = hl
+			s.transportMu.Lock()
+			if s.transportsClosed {
+				s.transportMu.Unlock()
+				_ = hl.Close()
+			} else {
+				s.h2cListener = hl
+				s.transportMu.Unlock()
+			}
 		}
 	}
 

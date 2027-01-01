@@ -208,6 +208,68 @@ func TestFileChainTouchedRefreshed(t *testing.T) {
 	}
 }
 
+// TestFileChainSweepEvictsPoisonedTransfers proves that poisoned transfers
+// (removed from fc.touched when moved to fc.broken) still expire on sweep and
+// cannot leak fc.broken entries forever.
+func TestFileChainSweepEvictsPoisonedTransfers(t *testing.T) {
+	s := testServerForChain(t)
+	defer s.db.DB()
+
+	if err := s.verifyAndCommitChain("agent-2", 901, "zz-not-hex", []byte("bad")); err == nil {
+		t.Fatal("expected malformed MAC error")
+	}
+	s.fileChains.mu.Lock()
+	if _, poisoned := s.fileChains.broken[901]; !poisoned {
+		s.fileChains.mu.Unlock()
+		t.Fatal("expected task 901 to be poisoned")
+	}
+	s.fileChains.broken[901] = time.Now().Add(-time.Hour)
+	s.fileChains.broken[902] = time.Now()
+	s.fileChains.mu.Unlock()
+
+	if n := s.fileChains.sweep(time.Minute); n != 1 {
+		t.Fatalf("sweep evicted %d poisoned entries, want 1", n)
+	}
+	s.fileChains.mu.Lock()
+	_, staleLeft := s.fileChains.broken[901]
+	_, freshLeft := s.fileChains.broken[902]
+	s.fileChains.mu.Unlock()
+	if staleLeft {
+		t.Fatal("stale poisoned transfer 901 survived sweep")
+	}
+	if !freshLeft {
+		t.Fatal("fresh poisoned transfer 902 was prematurely evicted")
+	}
+}
+
+// TestFileChainBrokenMapBounded verifies lazy eviction caps fc.broken even if
+// periodic cleanup has not run yet.
+func TestFileChainBrokenMapBounded(t *testing.T) {
+	s := testServerForChain(t)
+	defer s.db.DB()
+
+	s.fileChains.mu.Lock()
+	base := time.Now().Add(-time.Minute)
+	for i := uint(1); i <= maxFileChainBrokenEntries; i++ {
+		s.fileChains.broken[i] = base.Add(time.Duration(i) * time.Microsecond)
+	}
+	s.poisonTransferLocked(s.fileChains, maxFileChainBrokenEntries+1)
+	gotLen := len(s.fileChains.broken)
+	_, oldestStillPresent := s.fileChains.broken[1]
+	_, newestPresent := s.fileChains.broken[maxFileChainBrokenEntries+1]
+	s.fileChains.mu.Unlock()
+
+	if gotLen != maxFileChainBrokenEntries {
+		t.Fatalf("broken len = %d, want %d", gotLen, maxFileChainBrokenEntries)
+	}
+	if oldestStillPresent {
+		t.Fatal("expected oldest broken entry to be evicted at capacity")
+	}
+	if !newestPresent {
+		t.Fatal("expected newly poisoned entry to be retained")
+	}
+}
+
 func seedRelayChild(t *testing.T, s *Server, childID, parentID, taskType string) uint {
 	t.Helper()
 	if err := s.db.Create(&db.Implant{ID: childID, ParentID: parentID, Status: "online"}).Error; err != nil {

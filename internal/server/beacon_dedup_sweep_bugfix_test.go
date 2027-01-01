@@ -56,3 +56,47 @@ func TestBeaconDedupSweepShrinksTheOrderSlice(t *testing.T) {
 		}
 	}
 }
+
+// TestResultDedupSweepShrinksTheOrderSlice verifies sweepBeaconDedupCaches also
+// evicts expired task-result dedup entries and compacts resultDedupeOrder.
+func TestResultDedupSweepShrinksTheOrderSlice(t *testing.T) {
+	s := mustTenantServer(t)
+	now := time.Now()
+
+	s.resultDedupeMu.Lock()
+	s.resultDedupeCache = make(map[string]time.Time)
+	s.resultDedupeOrder = nil
+	s.resultDedupeHead = 0
+	for i := 0; i < 6; i++ {
+		key := "agent/stale-" + itoa(i)
+		at := now.Add(-2 * BeaconDedupStaleAge)
+		s.resultDedupeCache[key] = at
+		s.resultDedupeOrder = append(s.resultDedupeOrder, dedupStamp{key: key, at: at})
+	}
+	for i := 0; i < 3; i++ {
+		key := "agent/live-" + itoa(i)
+		at := now.Add(-time.Duration(i) * time.Second)
+		s.resultDedupeCache[key] = at
+		s.resultDedupeOrder = append(s.resultDedupeOrder, dedupStamp{key: key, at: at})
+	}
+	s.resultDedupeMu.Unlock()
+
+	s.sweepBeaconDedupCaches(now)
+
+	s.resultDedupeMu.Lock()
+	defer s.resultDedupeMu.Unlock()
+	if len(s.resultDedupeCache) != 3 {
+		t.Fatalf("result cache holds %d entries, want 3", len(s.resultDedupeCache))
+	}
+	if len(s.resultDedupeOrder) != 3 {
+		t.Fatalf("result order slice holds %d entries, want 3", len(s.resultDedupeOrder))
+	}
+	if s.resultDedupeHead != 0 {
+		t.Fatalf("result head = %d, want 0", s.resultDedupeHead)
+	}
+	for i := 1; i < len(s.resultDedupeOrder); i++ {
+		if s.resultDedupeOrder[i].at.Before(s.resultDedupeOrder[i-1].at) {
+			t.Fatalf("result order slice is not oldest-first: %v", s.resultDedupeOrder)
+		}
+	}
+}

@@ -1124,11 +1124,12 @@ func (s *Server) writeAuditBatchWithRetry(batch []db.AuditLog) {
 }
 
 func (s *Server) sendToSIEM(entries []db.AuditLog) {
-	if s.siem == nil {
+	sw := s.siemWebhook()
+	if sw == nil {
 		return
 	}
 	for _, logEntry := range entries {
-		s.siem.Send(SIEMEvent{
+		sw.Send(SIEMEvent{
 			Timestamp: logEntry.CreatedAt,
 			Action:    logEntry.Action,
 			Resource:  logEntry.Resource,

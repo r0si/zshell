@@ -30,6 +30,11 @@ const (
 
 	// MaxURLDownloadSize caps an agent-side HTTP download (download_url).
 	MaxURLDownloadSize = 256 << 20 // 256 MiB
+
+	// maxFileChainBrokenEntries caps poisoned-transfer tombstones in memory so
+	// a flood of failed/tampered chunks cannot grow fc.broken without bound
+	// between periodic cleanup sweeps.
+	maxFileChainBrokenEntries = 4096
 )
 
 // fileChainState tracks the last committed MAC of the transfer chain per task
@@ -55,8 +60,9 @@ func newFileChainState() *fileChainState {
 	}
 }
 
-// sweep drops chain links idle longer than ttl (abandoned mid-transfer when
-// an agent dies). Returns the evicted count for logging.
+// sweep drops chain links and poisoned-transfer tombstones idle longer than
+// ttl (abandoned mid-transfer when an agent dies). Returns the evicted count
+// for logging.
 func (fc *fileChainState) sweep(ttl time.Duration) int {
 	if fc == nil {
 		return 0
@@ -69,6 +75,14 @@ func (fc *fileChainState) sweep(ttl time.Duration) int {
 		if ts.Before(cutoff) {
 			delete(fc.chains, id)
 			delete(fc.touched, id)
+			delete(fc.broken, id)
+			n++
+		}
+	}
+	// poisonTransferLocked deletes id from fc.touched when marking it broken,
+	// so poisoned entries must also be swept by their own timestamp.
+	for id, ts := range fc.broken {
+		if ts.Before(cutoff) {
 			delete(fc.broken, id)
 			n++
 		}
@@ -134,9 +148,7 @@ func (s *Server) verifyAndCommitChain(agentID string, taskID uint, expectedHex s
 		if _, chained := fc.chains[taskID]; chained {
 			s.fileChainNote("downgrade_rejected", taskID, agentID)
 			slog.Warn("File chunk MAC stripped mid-transfer, rejecting", "agent_id", agentID, "task_id", taskID)
-			delete(fc.chains, taskID)
-			delete(fc.touched, taskID)
-			fc.broken[taskID] = time.Now()
+			s.poisonTransferLocked(fc, taskID)
 			return fmt.Errorf("chain MAC stripped mid-transfer")
 		}
 		s.fileChainNote("legacy_bypass", taskID, agentID)
@@ -175,7 +187,30 @@ func (s *Server) verifyAndCommitChain(agentID string, taskID uint, expectedHex s
 func (s *Server) poisonTransferLocked(fc *fileChainState, taskID uint) {
 	delete(fc.chains, taskID)
 	delete(fc.touched, taskID)
-	fc.broken[taskID] = time.Now()
+	now := time.Now()
+	if len(fc.broken) >= maxFileChainBrokenEntries {
+		cutoff := now.Add(-StaleMapCleanupAge)
+		for id, ts := range fc.broken {
+			if ts.Before(cutoff) {
+				delete(fc.broken, id)
+			}
+		}
+		for len(fc.broken) >= maxFileChainBrokenEntries {
+			var oldestID uint
+			var oldestAt time.Time
+			first := true
+			for id, ts := range fc.broken {
+				if first || ts.Before(oldestAt) {
+					oldestID, oldestAt, first = id, ts, false
+				}
+			}
+			if first {
+				break
+			}
+			delete(fc.broken, oldestID)
+		}
+	}
+	fc.broken[taskID] = now
 }
 
 // chainForPush computes the chain link the agent must verify for a push-upload

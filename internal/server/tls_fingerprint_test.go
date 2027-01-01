@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/r0si/zshell/internal/config"
 )
 
 func TestTLSFingerprintDisabled(t *testing.T) {
@@ -138,5 +140,60 @@ func TestTLSFingerprintSnapshotIsOneShot(t *testing.T) {
 	}
 	if len(snap.CipherSuites) == 0 || snap.CipherSuites[0] != tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 {
 		t.Fatalf("chrome snapshot cipher head wrong: %+v", snap.CipherSuites[:3])
+	}
+}
+
+func TestTLSFingerprintHotReloadReconfigureAndDisable(t *testing.T) {
+	s := &Server{cfg: config.DefaultConfig()}
+	s.cfg.TLSFingerprint.JA3Enabled = true
+	s.cfg.TLSFingerprint.JA3Profile = "chrome"
+	s.initTLSFingerprint()
+
+	tfm := s.tlsFingerprintManager()
+	if tfm == nil || tfm.CurrentProfile() != "chrome" {
+		t.Fatalf("expected chrome profile, got %v", tfm)
+	}
+	base := &tls.Config{MinVersion: tls.VersionTLS12}
+	shim := tfm.Live(base)
+	cfg1, err := shim.GetConfigForClient(nil)
+	if err != nil {
+		t.Fatalf("GetConfigForClient chrome: %v", err)
+	}
+
+	// Hot-reload to firefox: existing Live() shim must immediately adopt firefox.
+	s.configMu.Lock()
+	s.cfg.TLSFingerprint.JA3Profile = "firefox"
+	s.configMu.Unlock()
+	if err := s.syncTLSFingerprint(); err != nil {
+		t.Fatalf("syncTLSFingerprint firefox: %v", err)
+	}
+	if got := s.tlsFingerprintManager().CurrentProfile(); got != "firefox" {
+		t.Fatalf("profile after reload = %q, want firefox", got)
+	}
+	cfg2, err := shim.GetConfigForClient(nil)
+	if err != nil {
+		t.Fatalf("GetConfigForClient firefox: %v", err)
+	}
+	if slices.Equal(cfg1.CipherSuites, cfg2.CipherSuites) {
+		t.Fatal("live shim did not reflect reloaded firefox profile")
+	}
+
+	// Hot-reload disable: manager clears and live shim falls back to base config.
+	s.configMu.Lock()
+	s.cfg.TLSFingerprint.JA3Enabled = false
+	s.cfg.TLSFingerprint.JARMEnabled = false
+	s.configMu.Unlock()
+	if err := s.syncTLSFingerprint(); err != nil {
+		t.Fatalf("syncTLSFingerprint disable: %v", err)
+	}
+	if s.tlsFingerprintManager() != nil {
+		t.Fatal("tlsFingerprintManager must be nil after disabling both flags")
+	}
+	cfg3, err := shim.GetConfigForClient(nil)
+	if err != nil {
+		t.Fatalf("GetConfigForClient disabled: %v", err)
+	}
+	if len(cfg3.CipherSuites) != 0 {
+		t.Fatalf("disabled live shim still overrode CipherSuites: %v", cfg3.CipherSuites)
 	}
 }

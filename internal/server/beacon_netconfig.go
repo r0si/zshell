@@ -75,7 +75,7 @@ func (s *Server) networkConfigMayRefresh(agentID string, now time.Time) bool {
 // transport's single-frame budget; the next stream-transport beacon still
 // refreshes.
 func (s *Server) networkConfigForBeacon(imp db.Implant, now time.Time, maxBytes int) string {
-	if s == nil || s.regSecrets == nil || imp.ID == "" || imp.SecretID == "" {
+	if s == nil || s.regSecretStore() == nil || imp.ID == "" || imp.SecretID == "" {
 		return ""
 	}
 	if !s.networkConfigMayRefresh(imp.ID, now) {

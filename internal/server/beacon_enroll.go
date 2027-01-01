@@ -152,8 +152,8 @@ func (s *Server) processAgentRegistration(req beaconRequest, publicIP string, no
 		s.broadcastAgentOnline(agent, true)
 		s.recordAgentStatusEvent(agent.ID, "online")
 		// Feed the SIEM correlator: a brand-new agent is a first-class signal.
-		if s.siem != nil {
-			s.siem.Send(SIEMEvent{
+		if sw := s.siemWebhook(); sw != nil {
+			sw.Send(SIEMEvent{
 				Timestamp: now,
 				Action:    "implant_checkin",
 				Resource:  "beacon",
@@ -218,17 +218,19 @@ func (s *Server) processAgentRegistration(req beaconRequest, publicIP string, no
 		if v := req.Info["elevated"]; v != "" {
 			nowElevated := v == "true"
 			// Feed the SIEM correlator on a privilege escalation transition.
-			if nowElevated && !agent.Elevated && s.siem != nil {
-				s.siem.Send(SIEMEvent{
-					Timestamp: now,
-					Action:    "agent_elevated",
-					Resource:  "beacon",
-					AgentID:   agent.ID,
-					IP:        agent.IP,
-					Success:   true,
-					Details:   "Agent privilege escalation detected",
-					Hostname:  agent.Hostname,
-				})
+			if nowElevated && !agent.Elevated {
+				if sw := s.siemWebhook(); sw != nil {
+					sw.Send(SIEMEvent{
+						Timestamp: now,
+						Action:    "agent_elevated",
+						Resource:  "beacon",
+						AgentID:   agent.ID,
+						IP:        agent.IP,
+						Success:   true,
+						Details:   "Agent privilege escalation detected",
+						Hostname:  agent.Hostname,
+					})
+				}
 			}
 			updates["elevated"] = nowElevated
 		}

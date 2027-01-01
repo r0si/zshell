@@ -168,21 +168,71 @@ func NewTLSFingerprintManager(jarmEnabled, ja3Enabled bool, rotateInterval, prof
 
 // CurrentProfile returns the active profile (for tests and stats).
 func (tfm *TLSFingerprintManager) CurrentProfile() string {
-	if tfm == nil || !tfm.enabled {
+	if tfm == nil {
 		return "none"
 	}
+	tfm.maybeRotate()
 	tfm.mu.RLock()
 	defer tfm.mu.RUnlock()
-	if time.Now().After(tfm.rotateAt) {
-		go tfm.rotate()
+	if !tfm.enabled {
+		return "none"
 	}
 	return tfm.profiles[tfm.current].name
+}
+
+// Reconfigure updates rotation interval and profile pool in place so live
+// listeners holding a Live() shim adopt hot-reloaded settings immediately.
+func (tfm *TLSFingerprintManager) Reconfigure(rotateInterval, profileName string) {
+	if tfm == nil {
+		return
+	}
+	dur := 24 * time.Hour
+	if rotateInterval != "" {
+		if parsed, err := time.ParseDuration(rotateInterval); err == nil && parsed > 0 {
+			dur = parsed
+		}
+	}
+	pool := make([]int, len(tlsProfiles))
+	for i := range tlsProfiles {
+		pool[i] = i
+	}
+	if idx := profileIndexByName(profileName); idx >= 0 {
+		pool = []int{idx}
+	}
+
+	tfm.mu.Lock()
+	defer tfm.mu.Unlock()
+	tfm.pool = pool
+	tfm.rotateDur = dur
+	tfm.enabled = true
+	tfm.rotateAt = time.Now().Add(dur)
+	found := false
+	for _, idx := range pool {
+		if idx == tfm.current {
+			found = true
+			break
+		}
+	}
+	if !found {
+		// #nosec G404 -- cipher-order profile pick: OPSEC shape, not key material.
+		tfm.current = pool[rand.Intn(len(pool))] // #nosec G404
+	}
+}
+
+// Disable turns off profile overrides on live listeners without detaching them.
+func (tfm *TLSFingerprintManager) Disable() {
+	if tfm == nil {
+		return
+	}
+	tfm.mu.Lock()
+	tfm.enabled = false
+	tfm.mu.Unlock()
 }
 
 func (tfm *TLSFingerprintManager) rotate() {
 	tfm.mu.Lock()
 	defer tfm.mu.Unlock()
-	if time.Now().Before(tfm.rotateAt) {
+	if !tfm.enabled || time.Now().Before(tfm.rotateAt) {
 		return
 	}
 	prev := tfm.current
@@ -205,11 +255,11 @@ func (tfm *TLSFingerprintManager) rotate() {
 // per-handshake path so rotation is self-driving (no background goroutine to
 // leak across listener restarts); the fast path is a single RLock.
 func (tfm *TLSFingerprintManager) maybeRotate() {
-	if tfm == nil || !tfm.enabled {
+	if tfm == nil {
 		return
 	}
 	tfm.mu.RLock()
-	expired := time.Now().After(tfm.rotateAt)
+	expired := tfm.enabled && time.Now().After(tfm.rotateAt)
 	tfm.mu.RUnlock()
 	if expired {
 		tfm.rotate()
@@ -221,10 +271,14 @@ func (tfm *TLSFingerprintManager) maybeRotate() {
 func (tfm *TLSFingerprintManager) currentConfig(base *tls.Config) *tls.Config {
 	tfm.maybeRotate()
 	tfm.mu.RLock()
+	enabled := tfm.enabled
 	p := tfm.profiles[tfm.current]
 	tfm.mu.RUnlock()
 
 	cfg := base.Clone()
+	if !enabled {
+		return cfg
+	}
 	profileCfg := p.tlsConfig()
 	cfg.MinVersion = profileCfg.MinVersion
 	cfg.MaxVersion = profileCfg.MaxVersion
@@ -241,7 +295,13 @@ func (tfm *TLSFingerprintManager) currentConfig(base *tls.Config) *tls.Config {
 // QUIC is intentionally excluded: quic-go ignores GetConfigForClient and pins
 // ALPN to h3/fc2, so profile NextProtos would break it (see Snapshot usage).
 func (tfm *TLSFingerprintManager) Live(base *tls.Config) *tls.Config {
-	if tfm == nil || !tfm.enabled {
+	if tfm == nil {
+		return base
+	}
+	tfm.mu.RLock()
+	enabled := tfm.enabled
+	tfm.mu.RUnlock()
+	if !enabled {
 		return base
 	}
 	shim := base.Clone()
@@ -255,12 +315,16 @@ func (tfm *TLSFingerprintManager) Live(base *tls.Config) *tls.Config {
 // for transports that cannot negotiate per handshake (QUIC ignores
 // GetConfigForClient and pins its own ALPN). Prefer Live everywhere else.
 func (tfm *TLSFingerprintManager) Snapshot(base *tls.Config) *tls.Config {
-	if tfm == nil || !tfm.enabled {
+	if tfm == nil {
 		return base
 	}
 	tfm.mu.RLock()
+	enabled := tfm.enabled
 	p := tfm.profiles[tfm.current]
 	tfm.mu.RUnlock()
+	if !enabled {
+		return base
+	}
 
 	wrapped := base.Clone()
 	profileCfg := p.tlsConfig()
@@ -271,23 +335,42 @@ func (tfm *TLSFingerprintManager) Snapshot(base *tls.Config) *tls.Config {
 	return wrapped
 }
 
-func (s *Server) initTLSFingerprint() { // config-lock: boot, the fingerprint manager is built before serving
-	if s.cfg.TLSFingerprint.JARMEnabled || s.cfg.TLSFingerprint.JA3Enabled {
-		rotateInterval := s.cfg.TLSFingerprint.JA3Rotate
-		if rotateInterval == "" {
-			rotateInterval = s.cfg.TLSFingerprint.JARMRotate
-		}
-		s.tlsFingerprint = NewTLSFingerprintManager(
-			s.cfg.TLSFingerprint.JARMEnabled,
-			s.cfg.TLSFingerprint.JA3Enabled,
-			rotateInterval,
-			s.cfg.TLSFingerprint.JA3Profile,
-		)
+func (s *Server) initTLSFingerprint() {
+	s.configMu.RLock()
+	tfCfg := s.cfg.TLSFingerprint
+	s.configMu.RUnlock()
+
+	rotateInterval := tfCfg.JA3Rotate
+	if rotateInterval == "" {
+		rotateInterval = tfCfg.JARMRotate
+	}
+
+	s.tlsFingerprintMu.Lock()
+	if !tfCfg.JARMEnabled && !tfCfg.JA3Enabled {
 		if s.tlsFingerprint != nil {
-			slog.Info("Server TLS fingerprint rotation enabled (cipher order/version/ALPN)",
-				"profile", s.tlsFingerprint.CurrentProfile(),
-				"rotate", s.cfg.TLSFingerprint.JARMRotate,
-			)
+			s.tlsFingerprint.Disable()
+			s.tlsFingerprint = nil
 		}
+		s.tlsFingerprintMu.Unlock()
+		return
+	}
+	if s.tlsFingerprint != nil {
+		s.tlsFingerprint.Reconfigure(rotateInterval, tfCfg.JA3Profile)
+	} else {
+		s.tlsFingerprint = NewTLSFingerprintManager(
+			tfCfg.JARMEnabled,
+			tfCfg.JA3Enabled,
+			rotateInterval,
+			tfCfg.JA3Profile,
+		)
+	}
+	tfm := s.tlsFingerprint
+	s.tlsFingerprintMu.Unlock()
+
+	if tfm != nil {
+		slog.Info("Server TLS fingerprint rotation enabled (cipher order/version/ALPN)",
+			"profile", tfm.CurrentProfile(),
+			"rotate", rotateInterval,
+		)
 	}
 }

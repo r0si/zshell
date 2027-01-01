@@ -936,7 +936,7 @@ void RemoteDesktopWorkspace::appendChatTranscript(const QString& line) {
 }
 
 void RemoteDesktopWorkspace::updateChatControls() {
-    const bool pending = !m_chatPendingTaskId.isEmpty();
+    const bool pending = !m_chatPendingTaskId.isEmpty() || !m_chatPendingOp.isEmpty();
     if (m_chatOpenBtn) m_chatOpenBtn->setEnabled(!pending && !m_chatActive);
     if (m_chatSendBtn) m_chatSendBtn->setEnabled(!pending && m_chatActive);
     if (m_chatCloseBtn) m_chatCloseBtn->setEnabled(!pending && m_chatActive);
@@ -945,7 +945,8 @@ void RemoteDesktopWorkspace::updateChatControls() {
 }
 
 void RemoteDesktopWorkspace::openRemoteChat() {
-    if (!m_api || m_beacon.id.isEmpty() || m_chatActive || !m_chatPendingTaskId.isEmpty()) {
+    if (!m_api || m_beacon.id.isEmpty() || m_chatActive ||
+        !m_chatPendingTaskId.isEmpty() || !m_chatPendingOp.isEmpty()) {
         return;
     }
     clearErrorBanner();
@@ -991,7 +992,7 @@ void RemoteDesktopWorkspace::openRemoteChat() {
 }
 
 void RemoteDesktopWorkspace::sendRemoteChat() {
-    if (!m_api || !m_chatActive || !m_chatPendingTaskId.isEmpty()) {
+    if (!m_api || !m_chatActive || !m_chatPendingTaskId.isEmpty() || !m_chatPendingOp.isEmpty()) {
         return;
     }
     const QString sessionId = m_chatSessionEdit ? m_chatSessionEdit->text().trimmed() : QString{};
@@ -1054,7 +1055,7 @@ void RemoteDesktopWorkspace::sendRemoteChat() {
 }
 
 void RemoteDesktopWorkspace::closeRemoteChat() {
-    if (!m_api || !m_chatActive || !m_chatPendingTaskId.isEmpty()) {
+    if (!m_api || !m_chatActive || !m_chatPendingTaskId.isEmpty() || !m_chatPendingOp.isEmpty()) {
         return;
     }
     const QString sessionId = m_chatSessionEdit ? m_chatSessionEdit->text().trimmed() : QString{};
@@ -1216,6 +1217,7 @@ void RemoteDesktopWorkspace::startMonitoring() {
     };
 
     const int intervalSec = std::max(1, interval.toInt());
+    const uint64_t gen = ++m_monitorGen;
     m_pollTimer->setInterval(std::clamp(intervalSec * 500, 500, 2000));
     m_monitoring = true;
     updateToolbarState();
@@ -1224,8 +1226,8 @@ void RemoteDesktopWorkspace::startMonitoring() {
     QPointer<RemoteDesktopWorkspace> self(this);
     m_api->postJson(agentPath(QStringLiteral("/screen/start")),
                     payload,
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) {
+                    [self, gen](const QByteArray&, int status, const QString& err) {
+                        if (!self || gen != self->m_monitorGen) {
                             return;
                         }
                         if (!err.isEmpty() || status >= 400) {
@@ -1235,12 +1237,15 @@ void RemoteDesktopWorkspace::startMonitoring() {
                             self->showErrorBanner(tr("启动屏幕监控失败: %1").arg(formatHttpError(status, err)));
                             return;
                         }
-                        self->fetchLatestScreenshot();
+                        if (self->m_monitoring && !self->m_liveActive) {
+                            self->fetchLatestScreenshot();
+                        }
                     });
     fetchLatestScreenshot();
 }
 
 void RemoteDesktopWorkspace::stopMonitoring() {
+    ++m_monitorGen;
     m_monitoring = false;
     if (m_pollTimer) {
         m_pollTimer->stop();
@@ -1290,18 +1295,22 @@ void RemoteDesktopWorkspace::requestSingleScreenshot() {
 }
 
 void RemoteDesktopWorkspace::fetchLatestScreenshot() {
-    if (!m_api || m_beacon.id.isEmpty() || m_pollInFlight) {
+    if (!m_api || m_beacon.id.isEmpty() || m_pollInFlight || m_liveActive) {
         return;
     }
     m_pollInFlight = true;
+    const uint64_t gen = m_monitorGen;
 
     QPointer<RemoteDesktopWorkspace> self(this);
     m_api->get(agentPath(QStringLiteral("/screenshot?format=json")),
-               [self](const QByteArray& body, int status, const QString& err) {
+               [self, gen](const QByteArray& body, int status, const QString& err) {
                    if (!self) {
                        return;
                    }
                    self->m_pollInFlight = false;
+                   if (gen != self->m_monitorGen || self->m_liveActive) {
+                       return;
+                   }
                    if (status == 404) {
                        return;
                    }
@@ -1528,9 +1537,12 @@ void RemoteDesktopWorkspace::onLiveToggled(bool checked) {
         if (m_pendingLiveStart || m_liveActive) {
             return;
         }
-        // Live tile mode owns the capture: stop the JPEG poll first.
+        // Live tile mode owns the capture: stop the JPEG poll first and
+        // invalidate any in-flight screenshot GET so it cannot overwrite tiles.
         if (m_monitoring) {
             stopMonitoring();
+        } else {
+            ++m_monitorGen;
         }
         m_pendingLiveStart = true;
         clearErrorBanner();

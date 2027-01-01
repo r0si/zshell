@@ -176,11 +176,19 @@ func (s *grpcBeaconServer) Beacon(stream c2pb.C2Service_BeaconServer) error {
 
 // startGRPCListener registers the gRPC listener in server startup.
 // When TLS is enabled and cert/key exist, serves grpcs://; otherwise plain grpc:// (lab).
-func (s *Server) startGRPCListener() { // config-lock: boot listener start, no reload can overlap yet
+func (s *Server) startGRPCListener() {
+	s.configMu.RLock()
 	addr := s.cfg.Server.GRPCAddr
+	tlsEnabled := s.cfg.Server.TLSEnabled
+	certFile := s.cfg.Server.CertFile
+	keyFile := s.cfg.Server.KeyFile
+	requireClientCert := s.cfg.Server.RequireClientCert
+	clientCAFile := s.cfg.Server.ClientCAFile
+	s.configMu.RUnlock()
+
 	listener := NewGRPCListener(addr)
-	if s.cfg.Server.TLSEnabled && s.cfg.Server.CertFile != "" && s.cfg.Server.KeyFile != "" {
-		if cert, err := tls.LoadX509KeyPair(s.cfg.Server.CertFile, s.cfg.Server.KeyFile); err == nil {
+	if tlsEnabled && certFile != "" && keyFile != "" {
+		if cert, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
 			tlsCfg := &tls.Config{
 				Certificates: []tls.Certificate{cert},
 				MinVersion:   tls.VersionTLS12,
@@ -189,8 +197,8 @@ func (s *Server) startGRPCListener() { // config-lock: boot listener start, no r
 			// mTLS: load client CA for mutual TLS verification. Every failure
 			// mode is fatal — starting the listener without client auth would
 			// silently downgrade a deployment that asked for mTLS.
-			if s.cfg.Server.RequireClientCert {
-				caPath := s.cfg.Server.ClientCAFile
+			if requireClientCert {
+				caPath := clientCAFile
 				if caPath == "" {
 					slog.Error("gRPC mTLS required but server.client_ca_file is empty; refusing to start")
 					return
@@ -210,8 +218,11 @@ func (s *Server) startGRPCListener() { // config-lock: boot listener start, no r
 				slog.Info("gRPC mTLS enabled", "client_ca", caPath)
 			}
 
-			listener.SetTLS(credentials.NewTLS(s.tlsFingerprint.Live(tlsCfg)))
-			slog.Info("gRPC TLS credentials loaded", "cert", s.cfg.Server.CertFile)
+			if tfm := s.tlsFingerprintManager(); tfm != nil {
+				tlsCfg = tfm.Live(tlsCfg)
+			}
+			listener.SetTLS(credentials.NewTLS(tlsCfg))
+			slog.Info("gRPC TLS credentials loaded", "cert", certFile)
 		} else {
 			slog.Error("gRPC TLS load failed; refusing to start in insecure mode", "err", err)
 			return
@@ -220,8 +231,15 @@ func (s *Server) startGRPCListener() { // config-lock: boot listener start, no r
 	listener.SetHandler(s.makeBeaconHandler("grpc"))
 	if err := listener.Start(); err != nil {
 		slog.Error("Failed to start gRPC listener", "addr", addr, "err", err)
-	} else {
-		s.grpcListener = listener
-		slog.Info("gRPC listener registered", "addr", addr)
+		return
 	}
+	s.transportMu.Lock()
+	if s.transportsClosed {
+		s.transportMu.Unlock()
+		listener.Stop()
+		return
+	}
+	s.grpcListener = listener
+	s.transportMu.Unlock()
+	slog.Info("gRPC listener registered", "addr", addr)
 }

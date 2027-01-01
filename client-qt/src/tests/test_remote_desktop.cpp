@@ -1647,6 +1647,76 @@ private slots:
         QVERIFY(qobject_cast<zshell::ui::BeaconManageWorkspace*>(manageWindow->content()) != nullptr);
         QCOMPARE(win.workspaceWindowCount(), 2);
     }
+
+    void remoteDesktopGuardsStaleStartAndInFlightChatSubmit() {
+        zshell::core::AppState state;
+        MockRemoteDesktopTransport api;
+        zshell::ui::RemoteDesktopWorkspace ws(makeTestBeacon(), &state, &api);
+
+        // 1. Defer the first /screen/start POST, stop, and restart monitoring.
+        api.deferredPaths.append(QStringLiteral("/agents/b1/screen/start"));
+        ws.startMonitoring();
+        QVERIFY(ws.isMonitoring());
+        QCOMPARE(api.deferredPosts.value(QStringLiteral("/agents/b1/screen/start")).size(), 1);
+
+        ws.stopMonitoring();
+        QVERIFY(!ws.isMonitoring());
+
+        // Second start succeeds immediately.
+        ws.startMonitoring();
+        QVERIFY(ws.isMonitoring());
+
+        // Now deliver a late 500 failure for the superseded first start request:
+        // it must NOT stop the active second monitoring session.
+        auto staleStartCb = api.deferredPosts[QStringLiteral("/agents/b1/screen/start")].takeFirst();
+        staleStartCb(QByteArrayLiteral("{\"error\":\"stale boom\"}"), 500, QStringLiteral("Internal Server Error"));
+        QVERIFY(ws.isMonitoring());
+        ws.stopMonitoring();
+
+        // 2. Open a chat session so send/close are active, then defer POST /remote_chat for send.
+        api.queuedPosts[QStringLiteral("/agents/b1/remote_chat")].append({
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"task_id\":401}}"), 200, {}
+        });
+        api.queuedGets[QStringLiteral("/agents/b1/tasks/401")].append({
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"status\":\"completed\",\"result\":\"chat opened: id=chat-abc123\"}}"),
+            200, {}
+        });
+        ws.openRemoteChat();
+        ws.pollChatTask();
+        QVERIFY(ws.isChatActive());
+
+        auto* inputEdit = ws.findChild<QLineEdit*>(QStringLiteral("screenChatInputEdit"));
+        auto* sendBtn = ws.findChild<QPushButton*>(QStringLiteral("screenChatSendBtn"));
+        auto* closeBtn = ws.findChild<QPushButton*>(QStringLiteral("screenChatCloseBtn"));
+        QVERIFY(inputEdit && sendBtn && closeBtn);
+        inputEdit->setText(QStringLiteral("hello target"));
+
+        auto countChatPosts = [&api]() {
+            int n = 0;
+            for (const auto& r : api.requests) {
+                if (r.method == QLatin1String("POST") && r.path == QLatin1String("/agents/b1/remote_chat")) ++n;
+            }
+            return n;
+        };
+        const int beforePosts = countChatPosts();
+
+        api.deferredPaths.append(QStringLiteral("/agents/b1/remote_chat"));
+        ws.sendRemoteChat();
+        QCOMPARE(countChatPosts(), beforePosts + 1);
+        // While POST /remote_chat is still in flight (before task_id returns),
+        // buttons must be disabled and duplicate calls must be ignored.
+        QVERIFY(!sendBtn->isEnabled());
+        QVERIFY(!closeBtn->isEnabled());
+        ws.sendRemoteChat();
+        ws.closeRemoteChat();
+        QCOMPARE(countChatPosts(), beforePosts + 1);
+
+        // Complete the deferred send with an error so buttons re-enable cleanly.
+        auto sendCb = api.deferredPosts[QStringLiteral("/agents/b1/remote_chat")].takeFirst();
+        sendCb(QByteArrayLiteral("{\"error\":\"offline\"}"), 503, QStringLiteral("Unavailable"));
+        QVERIFY(sendBtn->isEnabled());
+        QVERIFY(closeBtn->isEnabled());
+    }
 };
 
 QTEST_MAIN(RemoteDesktopTest)

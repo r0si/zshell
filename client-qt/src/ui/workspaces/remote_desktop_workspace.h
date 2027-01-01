@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QWidget>
+#include <cstdint>
 
 class QComboBox;
 class QCheckBox;
@@ -159,6 +160,7 @@ private:
     bool m_pendingLiveStart = false;
     bool m_pollInFlight = false;
     bool m_chatPollInFlight = false;
+    uint64_t m_monitorGen = 0;
     QString m_controlHolder;
     QString m_lastCaptureId;
     QSize m_lastRemoteSize;

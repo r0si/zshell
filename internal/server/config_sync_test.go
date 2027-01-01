@@ -1,13 +1,16 @@
 package server
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/r0si/zshell/internal/config"
+	"github.com/r0si/zshell/internal/db"
 	"github.com/r0si/zshell/internal/server/middleware"
 )
 
@@ -119,15 +122,122 @@ func TestSyncRegSecrets(t *testing.T) {
 	}
 }
 
-// TestSyncTrustedProxies verifies proxy trust updates without restart.
+// TestSyncTrustedProxies verifies proxy trust updates without restart and
+// rejects malformed proxy entries.
 func TestSyncTrustedProxies(t *testing.T) {
 	s := newTasksTestServer(t)
 	s.cfg = config.DefaultConfig()
 	s.cfg.Server.TrustedProxies = []string{"10.0.0.0/8"}
-	// Router may be nil in this fixture; hook must tolerate that.
+	// Router may be nil in this fixture; hook must still update middleware trust.
 	if err := s.syncTrustedProxies(); err != nil {
 		t.Fatalf("syncTrustedProxies: %v", err)
 	}
+	s.cfg.Server.TrustedProxies = []string{"not-an-ip-or-cidr"}
+	if err := s.syncTrustedProxies(); err == nil {
+		t.Fatal("expected error for invalid trusted_proxies entry")
+	}
+	s.cfg.Server.TrustedProxies = nil
+	if err := s.syncTrustedProxies(); err != nil {
+		t.Fatalf("syncTrustedProxies reset: %v", err)
+	}
+}
+
+// TestHotReloadSyncConcurrentSafety exercises concurrent hot-reload hooks
+// against live request-path readers under -race: regSecrets, SIEM, TLS
+// fingerprint, JWT/cookie globals, bcrypt cost, and trusted proxies.
+func TestHotReloadSyncConcurrentSafety(t *testing.T) {
+	s := newTasksTestServer(t)
+	s.cfg = config.DefaultConfig()
+	s.cfg.Server.BeaconKey = "5dd4e19cbf285aa8d53966945ef835c38e3990e1398915b9bc1ee071df4db223"
+	s.cfg.Server.JWTSecret = "test-jwt-secret-0123456789abcdef"
+	s.cfg.TLSFingerprint.JA3Enabled = true
+	s.cfg.TLSFingerprint.JA3Profile = "chrome"
+	s.initTLSFingerprint()
+	if err := s.syncRegSecrets(); err != nil {
+		t.Fatalf("initial syncRegSecrets: %v", err)
+	}
+	t.Cleanup(func() {
+		if sw := s.siemWebhook(); sw != nil {
+			sw.Stop()
+		}
+		middleware.SetTrustedProxyIPs(nil)
+		middleware.SetBcryptCost(12)
+	})
+
+	baseTLS := &tls.Config{MinVersion: tls.VersionTLS12}
+	shim := s.tlsFingerprintManager().Live(baseTLS)
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	// Writer goroutine simulating hot-reload sync hooks.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		keys := []string{
+			"5dd4e19cbf285aa8d53966945ef835c38e3990e1398915b9bc1ee071df4db223",
+			"1111111111111111111111111111111111111111111111111111111111111111",
+		}
+		profiles := []string{"chrome", "firefox", "edge"}
+		for i := 0; i < 20; i++ {
+			s.configMu.Lock()
+			s.cfg.Server.BeaconKey = keys[i%len(keys)]
+			s.cfg.Server.CookieDomain = ""
+			s.cfg.Server.RequireTLSForAuth = i%2 == 0
+			s.cfg.PasswordPolicy.BcryptCost = 10 + (i % 3)
+			s.cfg.Server.TrustedProxies = []string{"10.0.0.0/8"}
+			s.cfg.SIEM.Enabled = i%2 == 0
+			s.cfg.SIEM.URL = "https://siem.example/hook"
+			s.cfg.TLSFingerprint.JA3Enabled = true
+			s.cfg.TLSFingerprint.JA3Profile = profiles[i%len(profiles)]
+			s.configMu.Unlock()
+
+			_ = s.syncRegSecrets()
+			_ = s.syncJWTSecret()
+			_ = s.syncPasswordPolicy()
+			_ = s.syncTrustedProxies()
+			_ = s.syncSIEM()
+			_ = s.syncTLSFingerprint()
+		}
+		close(stop)
+	}()
+
+	// Concurrent reader goroutines simulating request & beacon paths.
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gin.SetMode(gin.TestMode)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_ = s.regSecretStore()
+				_ = s.regSecretByID("missing-id")
+				s.sendToSIEM([]db.AuditLog{{Action: "noop"}})
+				if tfm := s.tlsFingerprintManager(); tfm != nil {
+					_ = tfm.CurrentProfile()
+				}
+				_, _ = shim.GetConfigForClient(nil)
+				_ = middleware.IsCookieSecure()
+				_ = middleware.GetCookieDomain()
+				_ = middleware.IsRequireTLSForAuth()
+				_ = middleware.GetBcryptCost()
+
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+				c.Request.RemoteAddr = "10.0.0.5:1234"
+				c.Request.Header.Set("X-Forwarded-Proto", "https")
+				_ = middleware.IsSecureConnection(c)
+				middleware.SetCookieWithSameSite(c, "c", "v", 0, "/", middleware.IsCookieSecure(), true, http.SameSiteLaxMode)
+			}
+		}()
+	}
+
+	wg.Wait()
 }
 
 // TestReloadStatusHandler verifies the matrix endpoint shape.

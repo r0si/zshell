@@ -113,7 +113,7 @@ func CSRFProtect() gin.HandlerFunc {
 			if err == nil && sessionToken != "" {
 				if secret, ok := csrfSecret.Load().([]byte); ok && len(secret) == 32 {
 					token := DeriveCSRFToken(sessionToken, secret)
-					SetCookieWithSameSite(c, csrfCookieName, token, 0, "/", CookieSecure, false, http.SameSiteLaxMode)
+					SetCookieWithSameSite(c, csrfCookieName, token, 0, "/", IsCookieSecure(), false, http.SameSiteLaxMode)
 				}
 			}
 		}

@@ -45,6 +45,7 @@
 #include "ui/views/infra_payloads_view.h"
 #include "ui/views/ops_loot_view.h"
 #include "ui/views/screen_wall_view.h"
+#include "ui/views/settings_view.h"
 #include "ui/workspaces/terminal_workspace.h"
 
 namespace {
@@ -2745,6 +2746,57 @@ private slots:
             }
         }
         QVERIFY(sawEncodedDelete);
+    }
+
+    void settingsViewIgnoresStaleResponsesAndResetsOnServerSwitch() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        transport.routes[QStringLiteral("/settings")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"current_username\":\"alice\",\"server_address\":\"10.0.0.1:8000\",\"tls_enabled\":true,\"log_level\":\"debug\",\"default_ua\":\"OldUA\"}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"ai_config\":{\"enabled\":true,\"provider\":\"openai\",\"model\":\"old-model\",\"endpoint\":\"https://old.local\",\"system_prompt\":\"old-secret-prompt\",\"engagement_notes\":\"old-notes\",\"has_api_key\":true}}}"),
+            200, {}
+        };
+
+        zshell::ui::SettingsView view(&state, &transport);
+        auto* logLevel = view.findChild<QComboBox*>(QStringLiteral("settingsLogLevelCombo"));
+        auto* aiProvider = view.findChild<QComboBox*>(QStringLiteral("settingsAiProviderCombo"));
+        QVERIFY(logLevel && aiProvider);
+
+        // Start a refresh with deferred responses (simulating slow Server A).
+        transport.deferGets = true;
+        view.refreshSettings();
+        QCOMPARE(transport.deferredGets.size(), 2);
+
+        // Switch server before Server A responds.
+        view.resetForServerSwitch();
+
+        // Now deliver Server A's stale /settings and /ai responses.
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+        transport.flushDeferredGet(1);
+
+        // Stale Server A values must NOT overwrite the reset form or hidden AI prompt.
+        QCOMPARE(logLevel->currentText(), QStringLiteral("info"));
+        QCOMPARE(aiProvider->currentText(), QStringLiteral("deepseek"));
+
+        // Saving AI config after reset must NOT leak Server A's system_prompt.
+        transport.routes[QStringLiteral("/ai/config")] = {
+            QByteArrayLiteral("{\"success\":true}"), 200, {}
+        };
+        view.saveAiConfig();
+        bool sawCleanSave = false;
+        for (const auto& r : transport.requests) {
+            if (r.method == QStringLiteral("POST_JSON") && r.path == QStringLiteral("/ai/config")) {
+                const QJsonObject obj = r.jsonBody.toObject();
+                QCOMPARE(obj.value(QStringLiteral("system_prompt")).toString(), QString());
+                QCOMPARE(obj.value(QStringLiteral("engagement_notes")).toString(), QString());
+                sawCleanSave = true;
+            }
+        }
+        QVERIFY(sawCleanSave);
     }
 
 };

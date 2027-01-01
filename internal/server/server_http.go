@@ -154,8 +154,8 @@ func (s *Server) configureTLSWith(srv *http.Server, o listenerTLSOverrides) erro
 	}
 	tlsConfig.GetCertificate = s.tlsCerts.GetCertificate
 
-	if s.tlsFingerprint != nil {
-		tlsConfig = s.tlsFingerprint.Live(tlsConfig)
+	if tfm := s.tlsFingerprintManager(); tfm != nil {
+		tlsConfig = tfm.Live(tlsConfig)
 	}
 
 	requireClientCert, caPool, err := s.effectiveClientAuth(o)

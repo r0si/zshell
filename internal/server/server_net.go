@@ -195,7 +195,14 @@ func (s *Server) startTCPListener() {
 		slog.Error("Failed to start TCP listener", "addr", addr, "err", err)
 		return
 	}
+	s.transportMu.Lock()
+	if s.transportsClosed {
+		s.transportMu.Unlock()
+		_ = ln.Close()
+		return
+	}
 	s.tcpLn = ln
+	s.transportMu.Unlock()
 	slog.Info("TCP transport layer listening", "addr", addr)
 
 	for {
@@ -300,14 +307,24 @@ func (s *Server) handleTCPConnection(conn net.Conn) {
 // above protocol.DatagramFragMaxPayload use the transport-neutral FC2I framing
 // shared with ICMP, so large results no longer need a connection-oriented
 // transport. Partial streams stay in a capped, TTL-swept assembler.
-func (s *Server) startUDPListener() { // config-lock: boot listener start, no reload can overlap yet
-	pc, err := net.ListenPacket("udp", s.cfg.Server.UDPAddr)
+func (s *Server) startUDPListener() {
+	s.configMu.RLock()
+	udpAddr := s.cfg.Server.UDPAddr
+	s.configMu.RUnlock()
+	pc, err := net.ListenPacket("udp", udpAddr)
 	if err != nil {
-		slog.Error("Failed to start UDP listener", "addr", s.cfg.Server.UDPAddr, "err", err)
+		slog.Error("Failed to start UDP listener", "addr", udpAddr, "err", err)
+		return
+	}
+	s.transportMu.Lock()
+	if s.transportsClosed {
+		s.transportMu.Unlock()
+		_ = pc.Close()
 		return
 	}
 	s.udpConn = pc
-	slog.Info("UDP transport layer listening", "addr", s.cfg.Server.UDPAddr)
+	s.transportMu.Unlock()
+	slog.Info("UDP transport layer listening", "addr", udpAddr)
 
 	buf := make([]byte, maxUDPDatagramBytes)
 	s.wg.Add(1)
@@ -315,9 +332,12 @@ func (s *Server) startUDPListener() { // config-lock: boot listener start, no re
 		defer s.wg.Done()
 		defer pc.Close()
 		for {
-			pc.SetReadDeadline(time.Now().Add(1 * time.Second))
+			_ = pc.SetReadDeadline(time.Now().Add(1 * time.Second))
 			n, addr, err := pc.ReadFrom(buf)
 			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
 				select {
 				case <-s.ctx.Done():
 					return

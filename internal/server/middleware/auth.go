@@ -56,6 +56,25 @@ func jwtSigningKeys() [][]byte {
 // X-Forwarded-* headers are trusted (set via SetTrustedProxyIPs).
 var trustedProxyIPs atomic.Value // []netip.Prefix
 
+// ValidateTrustedProxies checks that every non-empty entry in proxies is a
+// valid IP address or CIDR prefix.
+func ValidateTrustedProxies(proxies []string) error {
+	for _, p := range proxies {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(p); err == nil {
+			continue
+		}
+		if _, err := netip.ParsePrefix(p); err == nil {
+			continue
+		}
+		return fmt.Errorf("invalid trusted proxy %q", p)
+	}
+	return nil
+}
+
 // SetTrustedProxyIPs configures the reverse proxies whose X-Forwarded-Proto
 // header IsSecureConnection may trust. An empty list disables header trust.
 func SetTrustedProxyIPs(proxies []string) {
@@ -185,15 +204,53 @@ func respondError(c *gin.Context, status int, msg string) {
 	c.JSON(status, gin.H{"success": false, "error": msg})
 }
 
-// CookieSecure controls the Secure flag on all cookies (set by InitJWTSecret from config)
+// CookieSecure controls the Secure flag on all cookies (set by InitJWTSecret from config).
+// Production request paths should read via IsCookieSecure() so concurrent
+// hot-reloads never race.
 var CookieSecure bool
 
-// CookieDomain controls the Domain attribute on all cookies (set by InitJWTSecret from config)
+// CookieDomain controls the Domain attribute on all cookies (set by InitJWTSecret from config).
+// Production request paths should read via GetCookieDomain().
 var CookieDomain string
 
 // RequireTLSForAuth when true, prevents session cookies from being issued
 // unless the connection is TLS (X-Forwarded-Proto: https or direct TLS).
+// Production request paths should read via IsRequireTLSForAuth().
 var RequireTLSForAuth bool
+
+var (
+	authGlobalsMu        sync.Mutex
+	cookieSecureVal      atomic.Bool
+	requireTLSForAuthVal atomic.Bool
+	cookieDomainVal      atomic.Value // string
+	bcryptCostVal        atomic.Int32
+)
+
+// IsCookieSecure returns the active Secure flag for cookies safely across concurrent reloads.
+func IsCookieSecure() bool {
+	return cookieSecureVal.Load()
+}
+
+// GetCookieDomain returns the active cookie Domain attribute safely across concurrent reloads.
+func GetCookieDomain() string {
+	if v, ok := cookieDomainVal.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+// IsRequireTLSForAuth returns whether auth cookies require a TLS connection.
+func IsRequireTLSForAuth() bool {
+	return requireTLSForAuthVal.Load()
+}
+
+// GetBcryptCost returns the active bcrypt cost safely across concurrent reloads.
+func GetBcryptCost() int {
+	if c := int(bcryptCostVal.Load()); c >= 4 && c <= 31 {
+		return c
+	}
+	return 12
+}
 
 const (
 	JWTExpiry     = 24 * time.Hour
@@ -273,11 +330,16 @@ func InitJWTSecret(cfg *config.Config, configPath string) error {
 		secret = cfg.Server.JWTSecret
 	}
 	jwtRotateSecret(secret)
+	authGlobalsMu.Lock()
 	CookieSecure = cfg.Server.TLSEnabled
 	CookieDomain = cfg.Server.CookieDomain
 	RequireTLSForAuth = cfg.Server.RequireTLSForAuth
-	if !CookieSecure {
-		if RequireTLSForAuth {
+	cookieSecureVal.Store(cfg.Server.TLSEnabled)
+	cookieDomainVal.Store(cfg.Server.CookieDomain)
+	requireTLSForAuthVal.Store(cfg.Server.RequireTLSForAuth)
+	authGlobalsMu.Unlock()
+	if !cfg.Server.TLSEnabled {
+		if cfg.Server.RequireTLSForAuth {
 			slog.Warn("Cookie Secure flag disabled but RequireTLSForAuth=true — session cookies will NOT be set on non-TLS connections")
 		} else {
 			slog.Warn("Cookie Secure flag is disabled (TLS not enabled) — session cookies will be sent over plain HTTP")
@@ -328,7 +390,7 @@ func parseClaimsWithGrace(tokenStr string, claims *Claims) (*jwt.Token, error) {
 
 // Gin's SetCookie does not support SameSite, so we use http.SetCookie directly.
 func SetCookieWithSameSite(c *gin.Context, name, value string, maxAge int, path string, secure, httpOnly bool, sameSite http.SameSite) {
-	domain := CookieDomain
+	domain := GetCookieDomain()
 	// #nosec G124 -- secure/httpOnly/sameSite are caller-supplied; every caller passes the deployment-wide values.
 	http.SetCookie(c.Writer, &http.Cookie{ // #nosec G124
 		Name:     name,
@@ -369,7 +431,7 @@ func authFail(c *gin.Context, logMsg string, args ...any) {
 
 // clearSessionCookie removes the zshell_session cookie (used on auth failures).
 func clearSessionCookie(c *gin.Context) {
-	SetCookieWithSameSite(c, "zshell_session", "", -1, "/", CookieSecure, true, http.SameSiteLaxMode)
+	SetCookieWithSameSite(c, "zshell_session", "", -1, "/", IsCookieSecure(), true, http.SameSiteLaxMode)
 }
 
 // AutoOperator is the single-exe desktop operator auth: the embedded teamserver
@@ -594,19 +656,22 @@ func CheckPassword(hash, password string) bool {
 }
 
 // BcryptCost is the bcrypt hash cost used for password hashing.
-// Set via SetBcryptCost at startup from config.
+// Set via SetBcryptCost at startup from config; production readers use GetBcryptCost().
 var BcryptCost = 12
 
 // SetBcryptCost sets the bcrypt cost for password hashing (clamped to [4, 31]).
 func SetBcryptCost(cost int) {
 	if cost >= 4 && cost <= 31 {
+		authGlobalsMu.Lock()
 		BcryptCost = cost
+		bcryptCostVal.Store(int32(cost))
+		authGlobalsMu.Unlock()
 	}
 }
 
 // HashPassword for storage
 func HashPassword(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), GetBcryptCost())
 	return string(hash), err
 }
 

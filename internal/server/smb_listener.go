@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -22,8 +23,10 @@ func defaultSMBListen(addr string) (net.Listener, error) {
 	return net.Listen("unix", addr)
 }
 
-func (s *Server) startSMBListener() { // config-lock: boot listener start, no reload can overlap yet
+func (s *Server) startSMBListener() {
+	s.configMu.RLock()
 	listenAddr := s.cfg.Server.SMBPipe
+	s.configMu.RUnlock()
 	if listenAddr == "" {
 		slog.Warn("SMB listener: no pipe/addr configured")
 		return
@@ -34,7 +37,14 @@ func (s *Server) startSMBListener() { // config-lock: boot listener start, no re
 		slog.Error("Failed to start SMB listener", "addr", listenAddr, "err", err)
 		return
 	}
+	s.transportMu.Lock()
+	if s.transportsClosed {
+		s.transportMu.Unlock()
+		_ = ln.Close()
+		return
+	}
 	s.smbLn = ln
+	s.transportMu.Unlock()
 	slog.Info("SMB transport layer listening", "addr", listenAddr)
 
 	s.wg.Add(1)
@@ -42,18 +52,30 @@ func (s *Server) startSMBListener() { // config-lock: boot listener start, no re
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			if s.ctx.Err() != nil {
+			if errors.Is(err, net.ErrClosed) || (s.ctx != nil && s.ctx.Err() != nil) {
 				return
 			}
 			slog.Error("SMB accept error", "addr", listenAddr, "err", err)
-			time.Sleep(100 * time.Millisecond)
-			continue
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				backoff := time.NewTimer(100 * time.Millisecond)
+				select {
+				case <-s.ctx.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
+				continue
+			}
+			return
 		}
+		s.wg.Add(1)
 		go s.handleSMBConnection(conn)
 	}
 }
 
 func (s *Server) handleSMBConnection(conn net.Conn) {
+	defer s.wg.Done()
 	defer conn.Close()
 	slog.Info("SMB agent connected", "remote", conn.RemoteAddr().String())
 

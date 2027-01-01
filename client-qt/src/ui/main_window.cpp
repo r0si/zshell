@@ -736,6 +736,9 @@ void MainWindow::setTrayEnabledForTesting(bool enabled) {
 
 void MainWindow::resetForServerSwitch() {
     closeAllWorkspaceWindows();
+    if (m_settingsView) {
+        m_settingsView->resetForServerSwitch();
+    }
     m_domainInitialized.fill(false);
     switchDomain(m_currentDomain);
     refreshStatusBar();
@@ -827,28 +830,44 @@ void MainWindow::refreshStatusBar() {
 
     const QUrl parsed(urlText);
     const bool isTls = parsed.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0;
-    m_tlsIconLabel->setPixmap(
-        theme::svgIcon(QStringLiteral("lock"),
-                       isTls ? theme::Tokens::pillOnlineFg : theme::Tokens::textMuted,
-                       14)
-            .pixmap(14, 14));
-    m_tlsIconLabel->setToolTip(isTls ? tr("TLS 已加密") : tr("非 TLS 连接"));
-
-    m_serverUrlLabel->setText(urlText.isEmpty() ? tr("未连接") : urlText);
-
-    theme::setStyleProperty(m_wsDotLabel, "tone",
-                            wsConnected ? QStringLiteral("online") : QStringLiteral("offline"));
-
-    if (wsConnected) {
-        m_wsStatusLabel->setText(latencyMs >= 0
-                                     ? tr("WS 在线 · %1 ms").arg(latencyMs)
-                                     : tr("WS 在线"));
-    } else {
-        m_wsStatusLabel->setText(tr("WS 离线"));
+    if (!m_lastStatusIsTls.has_value() || *m_lastStatusIsTls != isTls) {
+        m_lastStatusIsTls = isTls;
+        m_tlsIconLabel->setPixmap(
+            theme::svgIcon(QStringLiteral("lock"),
+                           isTls ? theme::Tokens::pillOnlineFg : theme::Tokens::textMuted,
+                           14)
+                .pixmap(14, 14));
+        m_tlsIconLabel->setToolTip(isTls ? tr("TLS 已加密") : tr("非 TLS 连接"));
     }
 
-    m_beaconCountLabel->setText(tr("在线 Beacon: %1").arg(onlineBeacons));
-    m_listenerCountLabel->setText(tr("监听: %1").arg(activeListeners));
+    const QString displayUrl = urlText.isEmpty() ? tr("未连接") : urlText;
+    if (m_lastStatusUrl != displayUrl) {
+        m_lastStatusUrl = displayUrl;
+        m_serverUrlLabel->setText(displayUrl);
+    }
+
+    if (!m_lastStatusWsConnected.has_value() || *m_lastStatusWsConnected != wsConnected) {
+        m_lastStatusWsConnected = wsConnected;
+        theme::setStyleProperty(m_wsDotLabel, "tone",
+                                wsConnected ? QStringLiteral("online") : QStringLiteral("offline"));
+    }
+
+    const QString wsText = wsConnected
+        ? (latencyMs >= 0 ? tr("WS 在线 · %1 ms").arg(latencyMs) : tr("WS 在线"))
+        : tr("WS 离线");
+    if (m_lastStatusWsText != wsText) {
+        m_lastStatusWsText = wsText;
+        m_wsStatusLabel->setText(wsText);
+    }
+
+    if (m_lastStatusOnlineBeacons != onlineBeacons) {
+        m_lastStatusOnlineBeacons = onlineBeacons;
+        m_beaconCountLabel->setText(tr("在线 Beacon: %1").arg(onlineBeacons));
+    }
+    if (m_lastStatusActiveListeners != activeListeners) {
+        m_lastStatusActiveListeners = activeListeners;
+        m_listenerCountLabel->setText(tr("监听: %1").arg(activeListeners));
+    }
 }
 
 void MainWindow::updateNavRailAppearance() {
