@@ -116,9 +116,17 @@ func (sc *SlackExternalC2) connectAndRun(channelID string, stopCh <-chan struct{
 	closeConnDone := func() { closeConnDoneOnce.Do(func() { close(connDone) }) }
 	taskSenderDone := make(chan struct{})
 
-	sc.server.extC2TaskMu.Lock()
-	sc.server.extC2Notify[channelID] = make(chan struct{}, 1)
-	sc.server.extC2TaskMu.Unlock()
+	func() {
+		sc.server.extC2TaskMu.Lock()
+		defer sc.server.extC2TaskMu.Unlock()
+		if sc.server.extC2Notify == nil {
+			sc.server.extC2Notify = make(map[string]chan struct{})
+		}
+		if sc.server.extC2TaskQueue == nil {
+			sc.server.extC2TaskQueue = make(map[string][]extC2Task)
+		}
+		sc.server.extC2Notify[channelID] = make(chan struct{}, 1)
+	}()
 
 	go func() {
 		defer close(taskSenderDone)

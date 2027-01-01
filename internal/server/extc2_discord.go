@@ -182,6 +182,11 @@ func (d *DiscordExternalC2) connectAndRun(channelID string, stopCh <-chan struct
 			}
 		}
 	}()
+	defer func() {
+		closeConnDone()
+		_ = conn.Close()
+		<-heartbeatDone
+	}()
 
 	identify := map[string]interface{}{
 		"op": 2,
@@ -197,22 +202,26 @@ func (d *DiscordExternalC2) connectAndRun(channelID string, stopCh <-chan struct
 	}
 	identifyJSON, ok := marshalJSONSafe(identify)
 	if !ok {
-		closeConnDone()
-		<-heartbeatDone
 		return
 	}
 	if err := writeText(identifyJSON); err != nil {
 		slog.Error("Discord IDENTIFY send failed", "error", err)
-		closeConnDone()
-		<-heartbeatDone
 		return
 	}
 
 	taskSenderDone := make(chan struct{})
 
-	d.server.extC2TaskMu.Lock()
-	d.server.extC2Notify[channelID] = make(chan struct{}, 1)
-	d.server.extC2TaskMu.Unlock()
+	func() {
+		d.server.extC2TaskMu.Lock()
+		defer d.server.extC2TaskMu.Unlock()
+		if d.server.extC2Notify == nil {
+			d.server.extC2Notify = make(map[string]chan struct{})
+		}
+		if d.server.extC2TaskQueue == nil {
+			d.server.extC2TaskQueue = make(map[string][]extC2Task)
+		}
+		d.server.extC2Notify[channelID] = make(chan struct{}, 1)
+	}()
 
 	go func() {
 		defer close(taskSenderDone)
@@ -248,8 +257,6 @@ func (d *DiscordExternalC2) connectAndRun(channelID string, stopCh <-chan struct
 
 	defer func() {
 		closeConnDone()
-		_ = conn.Close()
-		<-heartbeatDone
 		<-taskSenderDone
 	}()
 

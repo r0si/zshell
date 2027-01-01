@@ -98,8 +98,8 @@ func (dl *DNSBeaconListener) SetHandler(fn func(string, []byte) []byte) {
 // Start binds UDP :53 and serves DNS
 func (dl *DNSBeaconListener) Start() error {
 	dl.Lock()
-	defer dl.Unlock()
 	if dl.running {
+		dl.Unlock()
 		return nil
 	}
 
@@ -109,16 +109,22 @@ func (dl *DNSBeaconListener) Start() error {
 	// Bind synchronously so callers know immediately if the port is in use.
 	pc, err := net.ListenPacket("udp", dl.Addr)
 	if err != nil {
+		dl.Unlock()
 		return fmt.Errorf("DNS UDP bind %s: %w", dl.Addr, err)
 	}
+
+	udpStarted := make(chan struct{})
+	var udpStartedOnce sync.Once
+	udpExited := make(chan struct{})
 
 	// The PacketConn MUST be wired into the server: ActivateAndServe() only
 	// serves an explicitly provided conn (or Listener) and returns
 	// "bad listeners" when both are nil, so binding Addr alone never works.
 	dl.server = &dns.Server{
-		PacketConn: pc,
-		Net:        "udp",
-		Handler:    mux,
+		PacketConn:        pc,
+		Net:               "udp",
+		Handler:           mux,
+		NotifyStartedFunc: func() { udpStartedOnce.Do(func() { close(udpStarted) }) },
 	}
 
 	// Also serve DNS over TCP so agents configured with DNSTCP (or whose
@@ -150,6 +156,7 @@ func (dl *DNSBeaconListener) Start() error {
 	tcpSrv := dl.tcpServer
 	dl.wg.Add(1)
 	go func() {
+		defer close(udpExited)
 		defer dl.wg.Done()
 		defer func() {
 			if r := recover(); r != nil {
@@ -173,6 +180,15 @@ func (dl *DNSBeaconListener) Start() error {
 		}()
 	}
 	dl.startFragGC()
+	dl.Unlock()
+
+	// Wait until miekg/dns has entered its serve loop (or exited) before
+	// returning so an immediate Stop() never races startup with
+	// "dns: server not started".
+	select {
+	case <-udpStarted:
+	case <-udpExited:
+	}
 	return nil
 }
 
@@ -245,6 +261,9 @@ func (dl *DNSBeaconListener) Stop() error {
 	}
 	if srv != nil {
 		err = srv.Shutdown()
+		if err != nil && strings.Contains(err.Error(), "server not started") {
+			err = nil
+		}
 	}
 	if pc != nil {
 		_ = pc.Close()
