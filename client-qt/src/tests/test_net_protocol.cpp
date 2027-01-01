@@ -484,6 +484,101 @@ private slots:
         ws.disconnectFromServer();
     }
 
+    void resolveUrlPreservesPercentEncoding() {
+        MiniHttpServer server;
+        QVERIFY(server.start());
+        server.setHandler([](const MiniHttpServer::RecordedRequest&) -> QByteArray {
+            return httpResponse(200, "OK", R"({"success":true})");
+        });
+
+        zshell::net::ApiClient api;
+        api.setBaseUrl(server.baseUrl());
+
+        bool firstDone = false;
+        const QString encodedPath = QStringLiteral("/api/agents/a%2Fb/uploads/my%20file%2B1.dat?q=x%2By&dir=%2Ftmp%20dir");
+        api.get(encodedPath, [&](const QByteArray&, int status, const QString& err) {
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(status, 200);
+            firstDone = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(firstDone, 3000);
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests[0].path,
+                 QByteArray("/api/agents/a%2Fb/uploads/my%20file%2B1.dat?q=x%2By&dir=%2Ftmp%20dir"));
+
+        // Encoded prefix on baseUrl must not be double-encoded either.
+        QUrl prefixed = server.baseUrl();
+        prefixed.setPath(QStringLiteral("/tenant%20a/"), QUrl::TolerantMode);
+        api.setBaseUrl(prefixed);
+
+        bool secondDone = false;
+        api.get(QStringLiteral("/api/agents/id%2F1?filter=a%20b"),
+                [&](const QByteArray&, int status, const QString& err) {
+                    QVERIFY2(err.isEmpty(), qPrintable(err));
+                    QCOMPARE(status, 200);
+                    secondDone = true;
+                });
+        QTRY_VERIFY_WITH_TIMEOUT(secondDone, 3000);
+        QCOMPARE(server.requests.size(), 2);
+        QCOMPARE(server.requests[1].path,
+                 QByteArray("/tenant%20a/api/agents/id%2F1?filter=a%20b"));
+    }
+
+    void wsClearsOutboxOnDisconnectAndServerSwitch() {
+        using zshell::net::WsClient;
+
+        QWebSocketServer serverA(QStringLiteral("ws-a"), QWebSocketServer::NonSecureMode);
+        QWebSocketServer serverB(QStringLiteral("ws-b"), QWebSocketServer::NonSecureMode);
+        QVERIFY(serverA.listen(QHostAddress::LocalHost, 0));
+        QVERIFY(serverB.listen(QHostAddress::LocalHost, 0));
+
+        QStringList receivedB;
+        QObject::connect(&serverB, &QWebSocketServer::newConnection, &serverB, [&]() {
+            QWebSocket* sock = serverB.nextPendingConnection();
+            QObject::connect(sock, &QWebSocket::textMessageReceived, sock,
+                             [&](const QString& msg) { receivedB.append(msg); });
+        });
+
+        const QUrl urlA(QStringLiteral("http://127.0.0.1:%1").arg(serverA.serverPort()));
+        const QUrl urlB(QStringLiteral("http://127.0.0.1:%1").arg(serverB.serverPort()));
+
+        WsClient ws;
+        ws.connectToServer(urlA);
+        QTRY_VERIFY_WITH_TIMEOUT(ws.isConnected(), 3000);
+
+        // Switching directly to Server B must not emit a spurious disconnected()
+        // signal during reopen and must connect cleanly to Server B.
+        QSignalSpy disconnectedSpy(&ws, &WsClient::disconnected);
+        QSignalSpy connectedSpy(&ws, &WsClient::connected);
+        ws.connectToServer(urlB);
+        QTRY_COMPARE_WITH_TIMEOUT(connectedSpy.count(), 1, 3000);
+        QCOMPARE(disconnectedSpy.count(), 0);
+
+        // Frames queued while disconnected must be cleared by disconnectFromServer()
+        // so they cannot leak onto a later session.
+        ws.disconnectFromServer();
+        QTRY_VERIFY_WITH_TIMEOUT(!ws.isConnected(), 3000);
+        ws.sendFrame(QStringLiteral("stale_event"), QJsonObject{{QStringLiteral("secret"), QStringLiteral("serverA")}});
+        QCOMPARE(ws.outboxCount(), 1);
+        ws.disconnectFromServer();
+        QCOMPARE(ws.outboxCount(), 0);
+
+        // Switching baseUrl while offline with queued frames also drops stale frames.
+        ws.connectToServer(urlA);
+        QTRY_VERIFY_WITH_TIMEOUT(ws.isConnected(), 3000);
+        ws.disconnectFromServer();
+        QTRY_VERIFY_WITH_TIMEOUT(!ws.isConnected(), 3000);
+        ws.sendFrame(QStringLiteral("queued_for_a"), QJsonObject{{QStringLiteral("n"), 1}});
+        QCOMPARE(ws.outboxCount(), 1);
+        ws.connectToServer(urlB);
+        QTRY_VERIFY_WITH_TIMEOUT(ws.isConnected(), 3000);
+        QCOMPARE(ws.outboxCount(), 0);
+        QTest::qWait(50);
+        QVERIFY(receivedB.isEmpty());
+
+        ws.disconnectFromServer();
+    }
+
     void beaconJsonRoundTrip() {
         using zshell::core::Beacon;
         using zshell::core::parseBeaconsResponse;

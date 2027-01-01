@@ -92,9 +92,12 @@ func (s *Server) prepareRestoreSource(src io.Reader, ext string) (io.Reader, err
 	if ext != ".fbk" {
 		return nil, errors.New("file is not a valid SQLite database")
 	}
-	data, err := io.ReadAll(br)
+	data, err := io.ReadAll(io.LimitReader(br, MaxUploadSize+1))
 	if err != nil {
 		return nil, errors.New("failed to read backup file")
+	}
+	if int64(len(data)) > MaxUploadSize {
+		return nil, fmt.Errorf("backup file too large (max %d bytes)", MaxUploadSize)
 	}
 	key, err := s.backupKey()
 	if err != nil {
@@ -362,13 +365,34 @@ func (s *Server) handleRestoreFromUpload(c *gin.Context) {
 		"restart": true,
 	})
 
+	s.scheduleRestoreShutdown()
+}
+
+// scheduleRestoreShutdown triggers a delayed server shutdown after a database
+// restore has been staged so the HTTP response flushes cleanly first. If s.ctx
+// is canceled before the delay elapses (for example during an overlapping
+// shutdown or test teardown), the goroutine exits without invoking Shutdown.
+func (s *Server) scheduleRestoreShutdown() {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("recovered from panic", "err", r, "stack", string(debug.Stack()))
 			}
 		}()
-		time.Sleep(500 * time.Millisecond)
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		if s.ctx != nil {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-timer.C:
+			}
+		} else {
+			<-timer.C
+		}
 		s.Shutdown()
 	}()
 }
@@ -456,15 +480,7 @@ func (s *Server) handleRestoreFromFile(c *gin.Context) {
 		"restart": true,
 	})
 
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("recovered from panic", "err", r, "stack", string(debug.Stack()))
-			}
-		}()
-		time.Sleep(500 * time.Millisecond)
-		s.Shutdown()
-	}()
+	s.scheduleRestoreShutdown()
 }
 
 func (s *Server) handleDBBackupDownload(c *gin.Context) {

@@ -75,6 +75,7 @@ private:
     QStringList m_outbox;
     int m_reconnectAttempt = 0;
     bool m_manualDisconnect = false;
+    bool m_reopening = false;
     bool m_tlsBlocked = false;
     bool m_awaitingPong = false;
 };

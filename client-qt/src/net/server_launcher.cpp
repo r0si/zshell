@@ -178,6 +178,7 @@ void ServerLauncher::startLocalServer(const QString& serverExePath, const QStrin
     m_process->setProcessEnvironment(env);
     m_process->setWorkingDirectory(effectiveDataDir);
 
+    ++m_launchGen;
     m_consoleUrl.clear();
     m_loopbackCertFingerprint.clear();
     m_stdoutBuffer.clear();
@@ -206,6 +207,7 @@ void ServerLauncher::startCustomProcess(const QString& program, const QStringLis
         stopGracefully(1000);
     }
 
+    ++m_launchGen;
     m_consoleUrl.clear();
     m_loopbackCertFingerprint.clear();
     m_stdoutBuffer.clear();
@@ -221,9 +223,11 @@ void ServerLauncher::startCustomProcess(const QString& program, const QStringLis
 }
 
 void ServerLauncher::stopGracefully(int timeoutMs) {
+    ++m_launchGen;
     m_probeTimer.stop();
     m_readyTimeoutTimer.stop();
     m_expectReadiness = false;
+    m_probeInFlight = false;
 
     if (!m_process || m_process->state() == QProcess::NotRunning) {
         return;
@@ -355,6 +359,7 @@ void ServerLauncher::probeHealth() {
     req.setTransferTimeout(2000);
 
     m_probeInFlight = true;
+    const quint64 launchGen = m_launchGen;
     QNetworkReply* reply = m_probeNam->get(req);
 
     if (probeUrl.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
@@ -363,7 +368,11 @@ void ServerLauncher::probeHealth() {
                 [reply](const QList<QSslError>& errors) { reply->ignoreSslErrors(errors); });
     }
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, launchGen]() {
+        if (launchGen != m_launchGen) {
+            reply->deleteLater();
+            return;
+        }
         m_probeInFlight = false;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QNetworkReply::NetworkError netErr = reply->error();

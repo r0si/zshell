@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
@@ -491,7 +493,9 @@ func TestHandleRestoreFromFile_RestoresEncryptedFbk(t *testing.T) {
 	cfg.Server.DataDir = tmp
 	cfg.Crypto.BackupKey = keyHex
 
-	s := &Server{db: src, cfg: cfg}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &Server{db: src, cfg: cfg, ctx: ctx, ctxCancel: cancel}
 
 	form := url.Values{}
 	form.Set("type", "file")
@@ -504,6 +508,10 @@ func TestHandleRestoreFromFile_RestoresEncryptedFbk(t *testing.T) {
 	c.Set("user_role", "admin")
 
 	s.handleRestoreFromFile(c)
+	// Cancel the delayed Shutdown goroutine before inspecting the staged
+	// candidate: under -race, SetupTestDB's AutoMigrate can exceed 500ms,
+	// which would let Shutdown apply and remove candidatePath mid-test.
+	cancel()
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d; body=%s", w.Code, w.Body.String())
@@ -618,5 +626,32 @@ func TestHandleRestoreFromFile_RejectsSidecarKeyMismatch(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "different key") {
 		t.Fatalf("expected explicit key-mismatch message, got %s", w.Body.String())
+	}
+}
+
+func TestScheduleRestoreShutdown_HonorsContextCancel(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "live.db")
+	candidatePath := db.RestoreCandidatePath(dbPath)
+	if err := os.WriteFile(dbPath, []byte("live"), 0600); err != nil {
+		t.Fatalf("write live: %v", err)
+	}
+	if err := os.WriteFile(candidatePath, []byte("staged"), 0600); err != nil {
+		t.Fatalf("write staged: %v", err)
+	}
+
+	cfg := &config.Config{}
+	cfg.Database.Path = dbPath
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{cfg: cfg, ctx: ctx, ctxCancel: cancel}
+
+	s.scheduleRestoreShutdown()
+	cancel()
+
+	// Wait past the 500ms delay: if Shutdown ran, ApplyPendingRestore would
+	// have moved candidatePath onto dbPath.
+	time.Sleep(650 * time.Millisecond)
+	if _, err := os.Stat(candidatePath); err != nil {
+		t.Fatalf("staged restore candidate disappeared after context cancel: %v", err)
 	}
 }

@@ -444,6 +444,7 @@ QWidget* OpsLootView::createBofPage() {
 
     m_bofResultsView = new QPlainTextEdit(splitter);
     m_bofResultsView->setReadOnly(true);
+    m_bofResultsView->setMaximumBlockCount(5000);
     m_bofResultsView->setFont(theme::Tokens::monoFont(9.0));
     m_bofResultsView->setPlaceholderText(tr("BOF 最近执行结果将显示在此..."));
 

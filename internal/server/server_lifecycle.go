@@ -171,6 +171,9 @@ func (s *Server) shutdown() {
 	if s.siem != nil {
 		s.siem.Stop()
 	}
+	if s.buildCache != nil {
+		s.buildCache.Close()
+	}
 	if s.opsecAdaptive != nil {
 		s.opsecAdaptive.Stop()
 	}

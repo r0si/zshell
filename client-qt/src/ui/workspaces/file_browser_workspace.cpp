@@ -515,11 +515,17 @@ void FileBrowserWorkspace::hideTransferBar() {
 
 void FileBrowserWorkspace::navigateTo(const QString& path) {
     const QString clean = path.trimmed().isEmpty() ? defaultRootPath() : path.trimmed();
+    const quint64 lsGen = ++m_lsGeneration;
     m_currentPath = clean;
     if (m_pathEdit) {
         m_pathEdit->setText(clean);
     }
     clearErrorBanner();
+
+    // Immediately drop superseded directory listing tasks so an in-flight poll
+    // for the previous directory cannot overwrite this navigation while the new
+    // /files/ls request is still pending.
+    m_pendingTasks.removeIf([](const PendingTask& t) { return t.kind == PendingTaskKind::Ls; });
 
     if (!m_api || m_beacon.id.isEmpty()) {
         return;
@@ -530,11 +536,11 @@ void FileBrowserWorkspace::navigateTo(const QString& path) {
         QStringLiteral("/agents/%1/files/ls").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         encodeFormUrlParams({{QStringLiteral("path"), clean}}),
         QStringLiteral("application/x-www-form-urlencoded"),
-        [guard, clean](const QByteArray& body, int status, const QString& err) {
+        [guard, clean, lsGen](const QByteArray& body, int status, const QString& err) {
             if (!guard) {
                 return;
             }
-            guard->handleLsResponse(body, status, err, clean);
+            guard->handleLsResponse(body, status, err, clean, lsGen);
         });
 }
 
@@ -565,7 +571,11 @@ void FileBrowserWorkspace::refreshDrives() {
 void FileBrowserWorkspace::handleLsResponse(const QByteArray& body,
                                             int httpStatus,
                                             const QString& err,
-                                            const QString& requestedPath) {
+                                            const QString& requestedPath,
+                                            quint64 lsGeneration) {
+    if (lsGeneration != m_lsGeneration) {
+        return;
+    }
     if (!err.isEmpty() || httpStatus < 200 || httpStatus >= 300) {
         showErrorBanner(tr("目录列举失败: %1").arg(formatHttpError(httpStatus, err)));
         return;
@@ -577,7 +587,7 @@ void FileBrowserWorkspace::handleLsResponse(const QByteArray& body,
         const bool queued = data.value(QStringLiteral("queued")).toBool() ||
                             data.value(QStringLiteral("kind")).toString() == QLatin1String("ls_task");
         if (taskId > 0 && queued) {
-            trackPendingTask(PendingTaskKind::Ls, taskId, requestedPath);
+            trackPendingTask(PendingTaskKind::Ls, taskId, requestedPath, lsGeneration);
             return;
         }
         for (const char* key : {"files", "entries", "Files", "Entries"}) {
@@ -589,7 +599,7 @@ void FileBrowserWorkspace::handleLsResponse(const QByteArray& body,
             }
         }
         if (taskId > 0 && data.value(QStringLiteral("result")).toString().isEmpty()) {
-            trackPendingTask(PendingTaskKind::Ls, taskId, requestedPath);
+            trackPendingTask(PendingTaskKind::Ls, taskId, requestedPath, lsGeneration);
             return;
         }
     }
@@ -1554,13 +1564,19 @@ void FileBrowserWorkspace::failActiveTransfer(const QString& errorMessage) {
     showErrorBanner(errorMessage);
 }
 
-void FileBrowserWorkspace::trackPendingTask(PendingTaskKind kind, qint64 id, const QString& path) {
+void FileBrowserWorkspace::trackPendingTask(PendingTaskKind kind,
+                                            qint64 id,
+                                            const QString& path,
+                                            quint64 lsGeneration) {
     if (id <= 0) {
         return;
     }
     // Only the latest listing may fill the tree: an older, slower `ls` result
     // must not overwrite the directory the operator has already moved to.
     if (kind == PendingTaskKind::Ls) {
+        if (lsGeneration != m_lsGeneration) {
+            return;
+        }
         m_pendingTasks.removeIf([id](const PendingTask& t) {
             return t.kind == PendingTaskKind::Ls && t.id != id;
         });
@@ -1568,6 +1584,7 @@ void FileBrowserWorkspace::trackPendingTask(PendingTaskKind kind, qint64 id, con
     for (PendingTask& existing : m_pendingTasks) {
         if (existing.id == id) {
             existing.kind = kind;
+            existing.lsGeneration = lsGeneration;
             if (!path.isEmpty()) {
                 existing.path = path;
             }
@@ -1577,7 +1594,7 @@ void FileBrowserWorkspace::trackPendingTask(PendingTaskKind kind, qint64 id, con
             return;
         }
     }
-    m_pendingTasks.append(PendingTask{kind, id, path, 0});
+    m_pendingTasks.append(PendingTask{kind, id, path, 0, lsGeneration});
     if (m_taskPollTimer && !m_taskPollTimer->isActive()) {
         m_taskPollTimer->start();
     }
@@ -1687,6 +1704,9 @@ void FileBrowserWorkspace::finishPendingTask(const PendingTask& pending, const Q
     const QString result = data.value(QStringLiteral("result")).toString();
     switch (pending.kind) {
     case PendingTaskKind::Ls:
+        if (pending.lsGeneration != m_lsGeneration) {
+            return;
+        }
         m_model->setEntries(parseLsText(result, pending.path, isUnixTarget()));
         break;
     case PendingTaskKind::Drives:
@@ -1705,6 +1725,9 @@ void FileBrowserWorkspace::failPendingTask(const PendingTask& pending, const QSt
     const QString reason = detail.isEmpty() ? tr("未知错误") : detail;
     switch (pending.kind) {
     case PendingTaskKind::Ls:
+        if (pending.lsGeneration != m_lsGeneration) {
+            return;
+        }
         showErrorBanner(tr("目录列举失败: %1").arg(reason));
         break;
     case PendingTaskKind::Drives:

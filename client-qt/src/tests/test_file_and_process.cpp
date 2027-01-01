@@ -202,16 +202,23 @@ public:
                  zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST_RAW"), path, {}, data, contentType});
         if (path.endsWith(QLatin1String("/files/ls"))) {
-            const QJsonObject resp{
+            const qint64 taskId = nextLsTaskId > 0 ? nextLsTaskId++ : 300;
+            const QByteArray payload = QJsonDocument(QJsonObject{
                 {QStringLiteral("success"), true},
                 {QStringLiteral("data"), QJsonObject{
-                    {QStringLiteral("task_id"), 300},
+                    {QStringLiteral("task_id"), taskId},
                     {QStringLiteral("queued"), true},
                     {QStringLiteral("kind"), QStringLiteral("ls_task")},
                 }},
-            };
+            }).toJson(QJsonDocument::Compact);
+            if (deferLsResponse && cb) {
+                deferredLsCallbacks.append([cb = std::move(cb), payload]() mutable {
+                    cb(payload, 200, {});
+                });
+                return;
+            }
             if (cb) {
-                cb(QJsonDocument(resp).toJson(QJsonDocument::Compact), 200, {});
+                cb(payload, 200, {});
             }
             return;
         }
@@ -244,6 +251,9 @@ public:
     QByteArray transferStatusResponse;
     bool deferChunkCompletion = false;
     bool resumeReturnsCompleted = true;
+    bool deferLsResponse = false;
+    qint64 nextLsTaskId = 0;
+    QList<std::function<void()>> deferredLsCallbacks;
     zshell::net::ApiClient* streamClient = nullptr;
     int nextGetErrorStatus = 0;
     qint64 transferCommittedOffset = 0;
@@ -702,6 +712,66 @@ private slots:
         auto* errorLabel = ws2.findChild<QLabel*>(QStringLiteral("fileErrorLabel"));
         QVERIFY(errorLabel != nullptr);
         QVERIFY2(errorLabel->text().contains(QStringLiteral("等待另一名操作员审批")), qPrintable(errorLabel->text()));
+    }
+
+    // Regression: navigating quickly from SlowDir to FastDir must ignore both
+    // a late HTTP /files/ls response and a late task-detail completion from
+    // SlowDir so the table stays synced with m_currentPath (FastDir).
+    void fileBrowserIgnoresStaleLsAfterNavigation() {
+        zshell::core::AppState state;
+        MockFileProcessTransport transport;
+        transport.deferLsResponse = true;
+        transport.nextLsTaskId = 400; // constructor -> 400, SlowDir -> 401, FastDir -> 402
+        const auto beacon = makeBeacon(QStringLiteral("b-race"));
+        state.setBeacons({beacon});
+
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-race/tasks/401"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":401,\"type\":\"ls\",\"status\":\"completed\","
+                              "\"result\":\"Type\\tName\\tSize\\tModified\\nFILE\\tstale_slow.txt\\t10\\t2026-12-12 10:00\\n\"}}"));
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-race/tasks/402"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":402,\"type\":\"ls\",\"status\":\"completed\","
+                              "\"result\":\"Type\\tName\\tSize\\tModified\\nFILE\\tfresh_fast.txt\\t20\\t2026-12-12 10:00\\n\"}}"));
+
+        zshell::ui::FileBrowserWorkspace ws(beacon, &state, &transport);
+        // Constructor issued initial navigateTo (callback 0). Now navigate to
+        // SlowDir (callback 1) and immediately to FastDir (callback 2).
+        ws.navigateTo(QStringLiteral("C:\\SlowDir"));
+        ws.navigateTo(QStringLiteral("C:\\FastDir"));
+        QCOMPARE(transport.deferredLsCallbacks.size(), 3);
+
+        // FastDir's POST /files/ls finishes FIRST, then SlowDir's stale POST
+        // finishes AFTER FastDir. SlowDir must be ignored (must not evict 402).
+        transport.deferredLsCallbacks[2]();
+        transport.deferredLsCallbacks[1]();
+        transport.deferredLsCallbacks[0]();
+
+        auto* tree = ws.findChild<QTreeView*>(QStringLiteral("fileTreeView"));
+        QVERIFY(tree != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(tree->model()->rowCount(), 1, 3000);
+        QCOMPARE(tree->model()->index(0, 0).data().toString(), QStringLiteral("fresh_fast.txt"));
+        QCOMPARE(ws.currentPath(), QStringLiteral("C:\\FastDir"));
+
+        // Also verify a late failure notification for superseded task 401 does
+        // not overwrite the UI or raise a stale error banner.
+        transport.taskDetails.insert(
+            QStringLiteral("/agents/b-race/tasks/401"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":401,\"type\":\"ls\",\"status\":\"failed\","
+                              "\"error\":\"slow dir failed\"}}"));
+        zshell::core::Task staleTask;
+        staleTask.id = QStringLiteral("401");
+        staleTask.beaconId = QStringLiteral("b-race");
+        staleTask.type = QStringLiteral("ls");
+        staleTask.status = QStringLiteral("failed");
+        emit state.taskUpdated(staleTask);
+        QTest::qWait(50);
+
+        auto* banner = ws.findChild<QWidget*>(QStringLiteral("fileErrorBanner"));
+        QVERIFY(banner != nullptr);
+        QVERIFY(banner->isHidden());
+        QCOMPARE(tree->model()->rowCount(), 1);
+        QCOMPARE(tree->model()->index(0, 0).data().toString(), QStringLiteral("fresh_fast.txt"));
     }
 };
 

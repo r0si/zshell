@@ -294,12 +294,18 @@ QUrl ApiClient::resolveUrl(const QString& path) const {
         rawPath.prepend(QLatin1Char('/'));
     }
 
-    QString basePath = resolved.path();
+    QString basePath = resolved.path(QUrl::FullyEncoded);
     while (basePath.endsWith(QLatin1Char('/'))) {
         basePath.chop(1);
     }
-    resolved.setPath(basePath + rawPath);
-    resolved.setQuery(rawQuery);
+    // Use TolerantMode so pre-encoded path/query segments (e.g. %2F, %20, %2B)
+    // are preserved instead of being double-encoded into %25XX by DecodedMode.
+    resolved.setPath(basePath + rawPath, QUrl::TolerantMode);
+    if (qIdx >= 0) {
+        resolved.setQuery(rawQuery, QUrl::TolerantMode);
+    } else {
+        resolved.setQuery(QString());
+    }
     return resolved;
 }
 

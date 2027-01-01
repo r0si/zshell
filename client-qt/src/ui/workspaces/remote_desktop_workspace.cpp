@@ -464,6 +464,7 @@ void RemoteDesktopWorkspace::setupUi() {
     m_chatTranscriptEdit = new QPlainTextEdit(chatPanel);
     m_chatTranscriptEdit->setObjectName(QStringLiteral("screenChatTranscript"));
     m_chatTranscriptEdit->setReadOnly(true);
+    m_chatTranscriptEdit->setMaximumBlockCount(2000);
     m_chatTranscriptEdit->setFont(theme::Tokens::monoFont(8.5));
     m_chatTranscriptEdit->setFixedHeight(84);
     m_chatTranscriptEdit->setPlaceholderText(tr("会话记录（只读）：打开/发送/关闭的任务输出会追加在这里"));

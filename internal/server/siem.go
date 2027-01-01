@@ -37,6 +37,7 @@ type SIEMWebhook struct {
 	batchMu     sync.Mutex
 	batchTicker *time.Ticker
 	stopCh      chan struct{}
+	stopOnce    sync.Once
 }
 
 func NewSIEMWebhook(s *Server, url, token, actions string) *SIEMWebhook {
@@ -157,31 +158,44 @@ func (sw *SIEMWebhook) flush() {
 	events := make([]SIEMEvent, len(sw.batch))
 	copy(events, sw.batch)
 	sw.batch = sw.batch[:0]
+	enabled := sw.Enabled
+	targetURL := sw.URL
+	token := sw.Token
 	sw.batchMu.Unlock()
+
+	if !enabled || targetURL == "" {
+		return
+	}
 
 	data, err := json.Marshal(events)
 	if err != nil {
 		slog.Error("SIEM: failed to marshal events", "error", err)
 		return
 	}
-	sw.sendWithRetry(data)
+	sw.sendWithRetry(targetURL, token, data)
 }
 
-func (sw *SIEMWebhook) sendWithRetry(data []byte) {
+func (sw *SIEMWebhook) sendWithRetry(targetURL, token string, data []byte) {
 	backoff := time.Second
 	for attempt := 0; attempt < 3; attempt++ {
-		req, err := http.NewRequest("POST", sw.URL, bytes.NewReader(data))
+		req, err := http.NewRequest("POST", targetURL, bytes.NewReader(data))
 		if err != nil {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if sw.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+sw.Token)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := sw.client.Do(req)
 		if err != nil {
 			slog.Warn("SIEM webhook delivery failed", "attempt", attempt+1, "err", err)
-			time.Sleep(backoff)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+			case <-sw.stopCh:
+				timer.Stop()
+				return
+			}
 			backoff *= 2
 			continue
 		}
@@ -190,14 +204,27 @@ func (sw *SIEMWebhook) sendWithRetry(data []byte) {
 			return
 		}
 		slog.Warn("SIEM webhook returned non-2xx", "status", resp.StatusCode, "attempt", attempt+1)
-		time.Sleep(backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-sw.stopCh:
+			timer.Stop()
+			return
+		}
 		backoff *= 2
 	}
 }
 
 func (sw *SIEMWebhook) Stop() {
-	close(sw.stopCh)
-	sw.batchTicker.Stop()
+	if sw == nil {
+		return
+	}
+	sw.stopOnce.Do(func() {
+		close(sw.stopCh)
+		if sw.batchTicker != nil {
+			sw.batchTicker.Stop()
+		}
+	})
 }
 
 type CorrelationRule struct {

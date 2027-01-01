@@ -78,6 +78,9 @@ void WsClient::setApiClient(ApiClient* apiClient) {
 }
 
 void WsClient::connectToServer(const QUrl& baseUrl) {
+    if (m_baseUrl.isValid() && m_baseUrl != baseUrl) {
+        m_outbox.clear();
+    }
     m_baseUrl = baseUrl;
     m_manualDisconnect = false;
     m_tlsBlocked = false;
@@ -88,6 +91,7 @@ void WsClient::connectToServer(const QUrl& baseUrl) {
 
 void WsClient::disconnectFromServer() {
     m_manualDisconnect = true;
+    m_outbox.clear();
     m_heartbeatTimer.stop();
     m_pongTimeoutTimer.stop();
     m_reconnectTimer.stop();
@@ -126,14 +130,14 @@ QUrl WsClient::buildWsUrl(const QUrl& baseUrl) const {
         url.setScheme(QStringLiteral("ws"));
     }
 
-    QString path = url.path();
+    QString path = url.path(QUrl::FullyEncoded);
     while (path.endsWith(QLatin1Char('/'))) {
         path.chop(1);
     }
     if (!path.endsWith(QLatin1String("/ws"))) {
         path += QStringLiteral("/ws");
     }
-    url.setPath(path);
+    url.setPath(path, QUrl::TolerantMode);
     return url;
 }
 
@@ -153,7 +157,9 @@ void WsClient::openSocket() {
     }
 
     if (m_socket->state() != QAbstractSocket::UnconnectedState) {
+        m_reopening = true;
         m_socket->abort();
+        m_reopening = false;
     }
 
     const QUrl wsUrl = buildWsUrl(m_baseUrl);
@@ -219,11 +225,17 @@ void WsClient::onSocketDisconnected() {
     m_heartbeatTimer.stop();
     m_pongTimeoutTimer.stop();
     m_awaitingPong = false;
+    if (m_reopening) {
+        return;
+    }
     emit disconnected();
     scheduleReconnect();
 }
 
 void WsClient::onSocketError(QAbstractSocket::SocketError) {
+    if (m_reopening) {
+        return;
+    }
     if (m_socket && m_socket->state() == QAbstractSocket::UnconnectedState) {
         scheduleReconnect();
     }

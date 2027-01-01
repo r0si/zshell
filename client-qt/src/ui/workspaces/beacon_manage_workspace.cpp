@@ -412,6 +412,7 @@ QWidget* BeaconManageWorkspace::buildPersistenceTab(QWidget* parent) {
     m_persistOutput = new QPlainTextEdit(tab);
     m_persistOutput->setObjectName(QStringLiteral("managePersistOutput"));
     m_persistOutput->setReadOnly(true);
+    m_persistOutput->setMaximumBlockCount(2000);
     m_persistOutput->setFont(theme::Tokens::monoFont(9.0));
     m_persistOutput->setPlaceholderText(tr("持久化任务状态与返回结果将显示在此处..."));
     layout->addWidget(m_persistOutput, 1);
@@ -554,6 +555,7 @@ QWidget* BeaconManageWorkspace::buildTokenTab(QWidget* parent) {
     m_tokenOutput = new QPlainTextEdit(tab);
     m_tokenOutput->setObjectName(QStringLiteral("manageTokenOutput"));
     m_tokenOutput->setReadOnly(true);
+    m_tokenOutput->setMaximumBlockCount(2000);
     m_tokenOutput->setMaximumHeight(110);
     m_tokenOutput->setFont(theme::Tokens::monoFont(8.5));
     m_tokenOutput->setPlaceholderText(tr("Token 命令输出日志..."));
@@ -1306,6 +1308,7 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
     m_sysadminOutput = new QPlainTextEdit(content);
     m_sysadminOutput->setObjectName(QStringLiteral("manageSysadminOutput"));
     m_sysadminOutput->setReadOnly(true);
+    m_sysadminOutput->setMaximumBlockCount(2000);
     m_sysadminOutput->setFixedHeight(90);
     layout->addWidget(m_sysadminOutput);
 

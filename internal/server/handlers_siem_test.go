@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/r0si/zshell/internal/db"
@@ -340,6 +343,7 @@ func TestReloadSIEMRules(t *testing.T) {
 	paused := seedSIEMRule(t, s, "paused", "login_failed", 600, 3, false)
 
 	sw := NewSIEMWebhook(s, "https://siem.example.com/hook", "token", "siem_alert")
+	t.Cleanup(sw.Stop)
 	s.siem = sw
 	s.reloadSIEMRules()
 
@@ -369,6 +373,7 @@ func TestReloadSIEMRules(t *testing.T) {
 func TestSIEMWebhookReloadRulesFallsBackToDefault(t *testing.T) {
 	s := mustTenantServer(t)
 	sw := NewSIEMWebhook(s, "https://siem.example.com/hook", "token", "siem_alert")
+	t.Cleanup(sw.Stop)
 
 	defaults := sw.correlator.rules
 	if len(defaults) == 0 {
@@ -398,6 +403,51 @@ func TestSIEMWebhookReloadRulesFallsBackToDefault(t *testing.T) {
 		if r.Name == custom.Name {
 			t.Fatal("a rule that could not be read stayed active")
 		}
+	}
+}
+
+func TestSIEMWebhookUpdateConfigAndStopRaceFree(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sw := NewSIEMWebhook(nil, srv.URL, "tok-1", "")
+	defer sw.Stop()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			sw.UpdateConfig(true, srv.URL, fmt.Sprintf("tok-%d", i), "")
+			sw.Send(SIEMEvent{
+				Timestamp: time.Now(),
+				Action:    "login",
+				User:      "op",
+				Success:   true,
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			sw.flush()
+		}
+	}()
+	wg.Wait()
+	sw.flush()
+
+	// Calling Stop repeatedly and on a nil receiver must never panic.
+	sw.Stop()
+	sw.Stop()
+	var nilWebhook *SIEMWebhook
+	nilWebhook.Stop()
+
+	if hits.Load() == 0 {
+		t.Fatal("expected at least one SIEM webhook delivery")
 	}
 }
 

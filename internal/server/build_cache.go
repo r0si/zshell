@@ -52,6 +52,8 @@ type BuildCache struct {
 	ttl              time.Duration
 	hitCount         atomic.Int64
 	missCount        atomic.Int64
+	stopCh           chan struct{}
+	stopOnce         sync.Once
 }
 
 // BuildCacheConfig holds configuration for the build cache.
@@ -99,6 +101,7 @@ func NewBuildCache(config BuildCacheConfig) (*BuildCache, error) {
 		ttl:              config.TTL,
 		pendingPuts:      make(map[string]int64),
 		pendingPutDeltas: make(map[string]int64),
+		stopCh:           make(chan struct{}),
 	}
 	if err := cache.loadFromDisk(); err != nil {
 		slog.Warn("Failed to load build cache from disk", "error", err)
@@ -551,13 +554,29 @@ func (c *BuildCache) removeInvalidEntryFile(path string) {
 	}
 }
 
-// cleanupLoop periodically cleans up expired entries.
+// Close stops the background expiration goroutine. It is safe to call
+// multiple times and on a zero-value or nil BuildCache.
+func (c *BuildCache) Close() {
+	if c == nil || c.stopCh == nil {
+		return
+	}
+	c.stopOnce.Do(func() {
+		close(c.stopCh)
+	})
+}
+
+// cleanupLoop periodically cleans up expired entries until Close is called.
 func (c *BuildCache) cleanupLoop() {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		c.cleanupExpired()
+	for {
+		select {
+		case <-ticker.C:
+			c.cleanupExpired()
+		case <-c.stopCh:
+			return
+		}
 	}
 }
 

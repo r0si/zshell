@@ -95,6 +95,7 @@ private:
         qint64 id = 0;
         QString path;
         int transientFailures = 0;
+        quint64 lsGeneration = 0;
     };
 
     struct ActiveTransfer {
@@ -127,10 +128,14 @@ private:
     void completeActiveTransfer(const QString& statusMessage);
     void failActiveTransfer(const QString& errorMessage);
 
-    void handleLsResponse(const QByteArray& body, int httpStatus, const QString& err, const QString& requestedPath);
+    void handleLsResponse(const QByteArray& body,
+                          int httpStatus,
+                          const QString& err,
+                          const QString& requestedPath,
+                          quint64 lsGeneration);
     void handleDrivesResponse(const QByteArray& body, int httpStatus, const QString& err);
     void applyDrivesText(const QString& text);
-    void trackPendingTask(PendingTaskKind kind, qint64 id, const QString& path = {});
+    void trackPendingTask(PendingTaskKind kind, qint64 id, const QString& path = {}, quint64 lsGeneration = 0);
     void fetchPendingTaskResult(qint64 id);
     void onPendingTaskPollTimeout();
     void finishPendingTask(const PendingTask& pending, const QJsonObject& data);
@@ -149,6 +154,7 @@ private:
     net::TransportIface* m_api = nullptr;
 
     QString m_currentPath;
+    quint64 m_lsGeneration = 0;
 
     QComboBox* m_driveCombo = nullptr;
     QToolButton* m_drivesRefreshBtn = nullptr;

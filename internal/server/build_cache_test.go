@@ -27,6 +27,7 @@ func newCacheForTest(t *testing.T, maxSize int64, maxEntries int) *BuildCache {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(cache.Close)
 	return cache
 }
 
@@ -284,6 +285,7 @@ func TestBuildCacheConcurrentPutAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(reloaded.Close)
 	if after := reloaded.Stats(); after.Entries != stats.Entries || after.TotalSize != stats.TotalSize {
 		t.Fatalf("reloaded stats = %+v, before = %+v", after, stats)
 	}
@@ -731,6 +733,7 @@ func BenchmarkBuildCacheConcurrentPut(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	b.Cleanup(cache.Close)
 	source := filepath.Join(b.TempDir(), "artifact.bin")
 	if err := os.WriteFile(source, []byte(strings.Repeat("x", 4096)), 0o640); err != nil {
 		b.Fatal(err)
@@ -852,4 +855,16 @@ func TestBuildCachePendingReplacementReservesFullSizeAfterRemoval(t *testing.T) 
 	if reserved != 0 {
 		t.Fatalf("replacement leaked %d reserved bytes", reserved)
 	}
+}
+
+func TestBuildCacheCloseIdempotent(t *testing.T) {
+	var nilCache *BuildCache
+	nilCache.Close()
+
+	zeroCache := &BuildCache{}
+	zeroCache.Close()
+
+	cache := newCacheForTest(t, 1<<20, 8)
+	cache.Close()
+	cache.Close()
 }

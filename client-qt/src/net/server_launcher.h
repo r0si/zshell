@@ -65,6 +65,7 @@ private:
     bool m_readyEmitted = false;
     bool m_stopping = false;
     bool m_probeInFlight = false;
+    quint64 m_launchGen = 0;
 };
 
 } // namespace zshell::net
