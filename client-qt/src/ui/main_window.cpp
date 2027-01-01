@@ -736,8 +736,23 @@ void MainWindow::setTrayEnabledForTesting(bool enabled) {
 
 void MainWindow::resetForServerSwitch() {
     closeAllWorkspaceWindows();
+    if (m_sessionsView) {
+        m_sessionsView->resetForServerSwitch();
+    }
+    if (m_infraView) {
+        m_infraView->resetForServerSwitch();
+    }
+    if (m_opsView) {
+        m_opsView->resetForServerSwitch();
+    }
+    if (m_aiConsoleView) {
+        m_aiConsoleView->resetForServerSwitch();
+    }
     if (m_settingsView) {
         m_settingsView->resetForServerSwitch();
+    }
+    if (m_screenWallView) {
+        m_screenWallView->resetForServerSwitch();
     }
     m_domainInitialized.fill(false);
     switchDomain(m_currentDomain);

@@ -194,7 +194,14 @@ func (e *tunEngine) drain(agentID string, budget int) []socksFrame {
 	i := 0
 	for ; i < len(pending); i++ {
 		// budget<=0 drains all; otherwise cap total bytes, requeueing the
-		// remainder losslessly below.
+		// remainder losslessly below. A single packet larger than the whole
+		// transport budget can never fit on any beacon: drop it loudly instead
+		// of head-of-line blocking every subsequent packet forever.
+		if budget > 0 && len(pending[i]) > budget {
+			slog.Warn("tun helper: packet exceeds transport budget, dropping", "agent_id", agentID, "bytes", len(pending[i]), "budget", budget)
+			e.noteDrop("tun_oversize")
+			continue
+		}
 		if budget > 0 && used+len(pending[i]) > budget {
 			break
 		}
@@ -203,12 +210,23 @@ func (e *tunEngine) drain(agentID string, budget int) []socksFrame {
 	}
 	if rest := pending[i:]; len(rest) > 0 {
 		// Budget cut the backlog: requeue the remainder at the head, in
-		// order, so packets cross in later beacons instead of dropping.
+		// order, respecting queue caps so concurrent udpLoop arrivals cannot
+		// grow pending past the budget.
 		sess.mu.Lock()
-		sess.pending = append(rest, sess.pending...)
-		for _, pkt := range rest {
-			sess.pendingBytes += len(pkt)
+		combined := make([][]byte, 0, min(len(rest)+len(sess.pending), tunMaxPendingPackets))
+		combinedBytes := 0
+		for _, src := range [][][]byte{rest, sess.pending} {
+			for _, pkt := range src {
+				if len(combined) >= tunMaxPendingPackets || combinedBytes+len(pkt) > tunMaxPendingBytes {
+					e.noteDrop("tun_overflow")
+					continue
+				}
+				combined = append(combined, pkt)
+				combinedBytes += len(pkt)
+			}
 		}
+		sess.pending = combined
+		sess.pendingBytes = combinedBytes
 		sess.mu.Unlock()
 	}
 	return frames
@@ -217,17 +235,16 @@ func (e *tunEngine) drain(agentID string, budget int) []socksFrame {
 func (e *tunEngine) handleAgentFrame(agentID, action string, data []byte) {
 	e.mu.Lock()
 	sess := e.sessions[agentID]
-	e.mu.Unlock()
 	if sess == nil {
 		if action == "tun_up" || action == "tun_data" {
 			sess = &tunSession{agentID: agentID, status: "up", lastActive: time.Now(), stop: make(chan struct{})}
-			e.mu.Lock()
 			e.sessions[agentID] = sess
-			e.mu.Unlock()
 		} else {
+			e.mu.Unlock()
 			return
 		}
 	}
+	e.mu.Unlock()
 	switch action {
 	case "tun_up":
 		sess.mu.Lock()

@@ -424,9 +424,9 @@ func (s *Server) startExtraSSHListener(key string) error {
 	if err := sl.Start(); err != nil {
 		return err
 	}
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = sl
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, sl); err != nil {
+		return err
+	}
 	slog.Info("Extra SSH listener started", "addr", addr, "key", key)
 	return nil
 }

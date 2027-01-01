@@ -338,3 +338,113 @@ func TestAddrServesRow(t *testing.T) {
 		}
 	}
 }
+
+// TestStopExtraListenerNilReservationDoesNotPanicAndAbortsCommit verifies that
+// stopping a listener while its startup reservation placeholder is still nil
+// neither panics nor allows the in-flight bind to leak into extraListeners.
+func TestStopExtraListenerNilReservationDoesNotPanicAndAbortsCommit(t *testing.T) {
+	s := newListenerCRUDTestServer(t)
+	key := "tcp://127.0.0.1:19999"
+	s.extraListeners[key] = nil // in-flight startup reservation
+
+	if err := s.stopExtraListener(key); err != nil {
+		t.Fatalf("stopExtraListener on nil reservation returned error: %v", err)
+	}
+	if _, exists := s.extraListeners[key]; exists {
+		t.Fatal("reservation key remained in extraListeners after stopExtraListener")
+	}
+
+	handle := &stubCloser{}
+	if err := s.commitExtraListener(key, handle); err == nil {
+		t.Fatal("commitExtraListener succeeded despite stopExtraListener aborting the startup reservation")
+	}
+	if !handle.closed {
+		t.Fatal("commitExtraListener leaked handle instead of closing it on aborted startup")
+	}
+	if _, exists := s.extraListeners[key]; exists {
+		t.Fatal("aborted listener was left in extraListeners")
+	}
+
+	// A subsequent start clears the abort marker and commits cleanly.
+	s.extraListenersMu.Lock()
+	s.extraListeners[key] = nil
+	delete(s.extraListenersAborted, key)
+	s.extraListenersMu.Unlock()
+	fresh := &stubCloser{}
+	if err := s.commitExtraListener(key, fresh); err != nil {
+		t.Fatalf("fresh commitExtraListener failed: %v", err)
+	}
+	if fresh.closed {
+		t.Fatal("fresh handle was unexpectedly closed")
+	}
+	if got := s.extraListeners[key]; got != fresh {
+		t.Fatalf("extraListeners[%q] = %v, want fresh handle", key, got)
+	}
+}
+
+// TestRemoveExtraListenerIfMatchPreservesRestartedHandle verifies that a slow
+// shutdown goroutine from a stopped listener cannot delete a freshly restarted
+// replacement registered under the same key.
+func TestRemoveExtraListenerIfMatchPreservesRestartedHandle(t *testing.T) {
+	s := newListenerCRUDTestServer(t)
+	key := "http://127.0.0.1:19998"
+	oldHandle := &stubCloser{}
+	newHandle := &stubCloser{}
+	s.extraListeners[key] = newHandle
+
+	s.removeExtraListenerIfMatch(key, oldHandle)
+	if got := s.extraListeners[key]; got != newHandle {
+		t.Fatalf("stale goroutine evicted replacement handle: got %v, want %v", got, newHandle)
+	}
+	s.removeExtraListenerIfMatch(key, newHandle)
+	if _, exists := s.extraListeners[key]; exists {
+		t.Fatal("matching handle was not removed")
+	}
+}
+
+// TestCommitExtraListenerRefusesAfterShutdown ensures no racing extra listener
+// startup can register or leak an open handle after shutdown begins.
+func TestCommitExtraListenerRefusesAfterShutdown(t *testing.T) {
+	s := newListenerCRUDTestServer(t)
+	s.extraListenersMu.Lock()
+	s.extraListenersClosed = true
+	s.extraListenersMu.Unlock()
+
+	handle := &stubCloser{}
+	if err := s.commitExtraListener("tcp://127.0.0.1:19997", handle); err == nil {
+		t.Fatal("commitExtraListener succeeded after shutdown")
+	}
+	if !handle.closed {
+		t.Fatal("commitExtraListener did not close handle when refused after shutdown")
+	}
+}
+
+// TestH2CListenerRestartPreservesRunningFlag ensures an old Serve() goroutine
+// exiting cannot clear running=false on a newly restarted H2CBeaconListener.
+func TestH2CListenerRestartPreservesRunningFlag(t *testing.T) {
+	hl := NewH2CBeaconListener("127.0.0.1:0", http.NewServeMux())
+	if err := hl.Start(); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if err := hl.Stop(); err != nil {
+		t.Fatalf("first Stop: %v", err)
+	}
+	if err := hl.Start(); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hl.Stop() })
+	if !hl.IsRunning() {
+		t.Fatal("restarted H2C listener reported not running")
+	}
+}
+
+// TestICMPListenerStopIdempotentAndIsRunning verifies zero-start Stop safety
+// and IsRunning reporting.
+func TestICMPListenerStopIdempotentAndIsRunning(t *testing.T) {
+	il := NewICMPBeaconListener("127.0.0.1")
+	if il.IsRunning() {
+		t.Fatal("unstarted ICMP listener reported running")
+	}
+	il.Stop()
+	il.Stop()
+}

@@ -267,9 +267,9 @@ func (s *Server) startExtraQUICListener(key string) error {
 	if err := l.Start(); err != nil {
 		return err
 	}
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = l
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, l); err != nil {
+		return err
+	}
 	slog.Info("Extra QUIC listener started", "addr", addr, "key", key)
 	return nil
 }

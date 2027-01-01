@@ -105,7 +105,11 @@ func (s *Server) drainAuditSpill() int {
 			if renameErr := os.Rename(path, path+".bad"); renameErr != nil {
 				_ = os.Remove(path)
 			}
-			s.auditNoteDropped(len(batch))
+			dropped := len(batch)
+			if dropped == 0 {
+				dropped = 1
+			}
+			s.auditNoteDropped(dropped)
 			continue
 		}
 		if len(batch) == 0 {
@@ -113,8 +117,9 @@ func (s *Server) drainAuditSpill() int {
 			continue
 		}
 		if err := s.persistAuditBatch(batch, s.auditLastHash); err != nil {
-			// Still cannot write: leave it for the next tick.
-			continue
+			// Still cannot write: stop here so later spill files cannot jump
+			// ahead and reorder the hash chain.
+			break
 		}
 		s.auditLastHash = batch[len(batch)-1].EntryHash
 		s.sendToSIEM(batch)

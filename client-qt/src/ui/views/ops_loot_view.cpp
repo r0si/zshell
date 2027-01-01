@@ -581,12 +581,38 @@ QWidget* OpsLootView::createOpsecPage() {
     return page;
 }
 
+void OpsLootView::resetForServerSwitch() {
+    ++m_viewGen;
+    ++m_uploadsGeneration;
+    if (m_credsModel) m_credsModel->removeRows(0, m_credsModel->rowCount());
+    if (m_lootModel) m_lootModel->removeRows(0, m_lootModel->rowCount());
+    if (m_uploadsModel) m_uploadsModel->removeRows(0, m_uploadsModel->rowCount());
+    if (m_uploadsAgentCombo) {
+        const QSignalBlocker blocker(m_uploadsAgentCombo);
+        m_uploadsAgentCombo->clear();
+    }
+    if (m_deliveryModel) m_deliveryModel->removeRows(0, m_deliveryModel->rowCount());
+    if (m_bofModel) m_bofModel->removeRows(0, m_bofModel->rowCount());
+    if (m_bofResultsView) m_bofResultsView->clear();
+    if (m_socksModel) m_socksModel->removeRows(0, m_socksModel->rowCount());
+    if (m_rportfwdModel) m_rportfwdModel->removeRows(0, m_rportfwdModel->rowCount());
+    if (m_opsecRulesModel) m_opsecRulesModel->removeRows(0, m_opsecRulesModel->rowCount());
+    if (m_opsecResultLabel) m_opsecResultLabel->clear();
+    if (m_deliveryStatus) m_deliveryStatus->clear();
+    setUploadsStatus(QString());
+    m_lastSavedUploadPath.clear();
+    m_lastDeliveryQrSvg.clear();
+    m_deliveryCounts.clear();
+    clearErrorBanner();
+}
+
 void OpsLootView::refreshCredentials() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/credentials?format=json"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载凭据库失败：%1").arg(detail));
@@ -633,10 +659,11 @@ void OpsLootView::refreshCredentials() {
 
 void OpsLootView::refreshLoot() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/loot?format=json"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载战果失败：%1").arg(detail));
@@ -904,10 +931,11 @@ void OpsLootView::onDeleteUploadClicked() {
 
 void OpsLootView::refreshBofs() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/api/bof/list"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载 BOF 模块失败：%1").arg(detail));
@@ -940,8 +968,8 @@ void OpsLootView::refreshBofs() {
                });
 
     m_api->get(QStringLiteral("/api/bof/results"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载 BOF 结果失败：%1").arg(detail));
@@ -953,10 +981,11 @@ void OpsLootView::refreshBofs() {
 
 void OpsLootView::refreshPivoting() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/socks/sessions"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载 SOCKS 会话失败：%1").arg(detail));
@@ -986,8 +1015,8 @@ void OpsLootView::refreshPivoting() {
                });
 
     m_api->get(QStringLiteral("/rportfwd/sessions"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载端口转发失败：%1").arg(detail));
@@ -1017,10 +1046,11 @@ void OpsLootView::refreshPivoting() {
 
 void OpsLootView::refreshOpsecRules() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/api/opsec/rules"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载 OPSEC 规则失败：%1").arg(detail));
@@ -1063,10 +1093,11 @@ void OpsLootView::setDeliveryLandingUrl(const QString& url) {
 
 void OpsLootView::refreshDeliveryEvents() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/api/payloads/events?limit=100"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载投递事件失败：%1").arg(detail));

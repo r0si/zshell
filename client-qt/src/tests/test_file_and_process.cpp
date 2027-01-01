@@ -107,6 +107,10 @@ public:
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST"), path, body, {}, QStringLiteral("application/json")});
         if (path.endsWith(QLatin1String("/transfers"))) {
+            if (deferTransferCreate && cb) {
+                deferredTransferCreateCallbacks.append(std::move(cb));
+                return;
+            }
             transferCommittedOffset = 0;
             const qint64 totalSize = body.toObject().value(QStringLiteral("total_size")).toInteger();
             const QString dir = body.toObject().value(QStringLiteral("direction")).toString();
@@ -253,6 +257,8 @@ public:
     QByteArray processTreeResponse;
     QByteArray downloadPayload;
     QByteArray transferStatusResponse;
+    bool deferTransferCreate = false;
+    QList<zshell::net::ApiCallback> deferredTransferCreateCallbacks;
     bool deferChunkCompletion = false;
     bool resumeReturnsCompleted = true;
     bool deferLsResponse = false;
@@ -825,6 +831,57 @@ private slots:
         QCOMPARE(treeView->model()->rowCount(), 1);
         QCOMPARE(treeView->model()->index(0, 0).data().toString(), QStringLiteral("777"));
         QVERIFY(errorBanner->isHidden());
+    }
+
+    // Regression: cancelling Upload A while POST /transfers is in flight and
+    // immediately starting Upload B must NOT allow Upload A's late error or
+    // response to abort or overwrite Upload B.
+    void fileTransferIgnoresStaleCallbackAfterCancelAndRestart() {
+        QVERIFY(m_tempDir && m_tempDir->isValid());
+        const QString fileA = m_tempDir->filePath(QStringLiteral("race-a.bin"));
+        const QString fileB = m_tempDir->filePath(QStringLiteral("race-b.bin"));
+        {
+            QFile fa(fileA);
+            QVERIFY(fa.open(QIODevice::WriteOnly));
+            fa.write(QByteArray("AAAA"));
+        }
+        {
+            QFile fb(fileB);
+            QVERIFY(fb.open(QIODevice::WriteOnly));
+            fb.write(QByteArray("BBBBBBBB"));
+        }
+
+        zshell::core::AppState state;
+        MockFileProcessTransport transport;
+        transport.deferTransferCreate = true;
+        zshell::ui::FileBrowserWorkspace ws(makeBeacon(QStringLiteral("b-tf-race")), &state, &transport);
+
+        // Start Upload A, cancel it while POST /transfers is pending, then start Upload B.
+        ws.uploadFileToPath(fileA, QStringLiteral("C:\\a.bin"));
+        QCOMPARE(transport.deferredTransferCreateCallbacks.size(), 1);
+        ws.cancelActiveTransfer();
+
+        ws.uploadFileToPath(fileB, QStringLiteral("C:\\b.bin"));
+        QCOMPARE(transport.deferredTransferCreateCallbacks.size(), 2);
+
+        // Upload A's stale callback now fails with 500 -> must NOT cancel Upload B or show error.
+        transport.deferredTransferCreateCallbacks[0](
+            QByteArrayLiteral("{\"error\":\"stale A failed\"}"), 500, QStringLiteral("stale A failed"));
+        auto* errorBanner = ws.findChild<QWidget*>(QStringLiteral("fileErrorBanner"));
+        auto* transferBar = ws.findChild<QWidget*>(QStringLiteral("fileTransferBar"));
+        QVERIFY(errorBanner && transferBar);
+        QVERIFY(errorBanner->isHidden());
+        QVERIFY(!transferBar->isHidden());
+
+        // Deliver Upload B's response -> Upload B completes cleanly with B's bytes.
+        transport.uploadedBytes.clear();
+        const QByteArray respB = QByteArrayLiteral(
+            R"({"success":true,"data":{"transfer":{"id":42,"direction":"push","remote_path":"C:\\b.bin","total_size":8,"committed_offset":0,"status":"active"}}})");
+        transport.deferredTransferCreateCallbacks[1](respB, 200, {});
+
+        QCOMPARE(transport.uploadedBytes, QByteArray("BBBBBBBB"));
+        QVERIFY(errorBanner->isHidden());
+        QVERIFY(transferBar->isHidden());
     }
 };
 

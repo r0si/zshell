@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -329,6 +330,10 @@ func (s *Server) handleListenerBeacon(transport, agentID string, reqJSON []byte,
 // callers from both passing the check and exceeding the limit.
 func (s *Server) startExtraListener(l *db.Listener, key, scheme string) error {
 	s.extraListenersMu.Lock()
+	if s.extraListenersClosed {
+		s.extraListenersMu.Unlock()
+		return fmt.Errorf("server is shutting down")
+	}
 	// A Server built without the registry (tests, future constructors) must
 	// not panic on the placeholder insert below.
 	if s.extraListeners == nil {
@@ -350,6 +355,7 @@ func (s *Server) startExtraListener(l *db.Listener, key, scheme string) error {
 	}
 	// Reserve placeholder to make the limit check atomic with insertion.
 	s.extraListeners[key] = nil
+	delete(s.extraListenersAborted, key)
 	s.extraListenersMu.Unlock()
 	var err error
 	defer func() {
@@ -431,9 +437,10 @@ func (s *Server) startExtraHTTPListener(key, scheme string, o listenerTLSOverrid
 			return fmt.Errorf("extra HTTPS listener %s TLS config: %w", addr, cfgErr)
 		}
 	}
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = srv
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, srv); err != nil {
+		_ = ln.Close()
+		return err
+	}
 	s.wg.Add(1)
 	go func() {
 		defer func() {
@@ -453,9 +460,7 @@ func (s *Server) startExtraHTTPListener(key, scheme string, o listenerTLSOverrid
 		if err != nil && err != http.ErrServerClosed {
 			slog.Error("Extra HTTP listener error", "key", key, "addr", addr, "err", err)
 		}
-		s.extraListenersMu.Lock()
-		delete(s.extraListeners, key)
-		s.extraListenersMu.Unlock()
+		s.removeExtraListenerIfMatch(key, srv)
 	}()
 	return nil
 }
@@ -503,9 +508,9 @@ func (s *Server) startExtraTCPListener(key, scheme string, o listenerTLSOverride
 		return fmt.Errorf("starting extra TCP listener: %w", err)
 	}
 
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = ln
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, ln); err != nil {
+		return err
+	}
 
 	slog.Info("Extra TCP listener started", "addr", addr, "key", key, "tls", scheme == "tls")
 	s.wg.Add(1)
@@ -516,24 +521,29 @@ func (s *Server) startExtraTCPListener(key, scheme string, o listenerTLSOverride
 			}
 		}()
 		defer s.wg.Done()
+		defer func() {
+			_ = ln.Close()
+			s.removeExtraListenerIfMatch(key, ln)
+		}()
 		for {
 			conn, aErr := ln.Accept()
 			if aErr != nil {
-				select {
-				case <-s.ctx.Done():
-					ln.Close()
-					s.extraListenersMu.Lock()
-					delete(s.extraListeners, key)
-					s.extraListenersMu.Unlock()
+				if errors.Is(aErr, net.ErrClosed) {
 					return
-				default:
+				}
+				if s.ctx != nil {
+					select {
+					case <-s.ctx.Done():
+						return
+					default:
+					}
 				}
 				if isTemporaryNetErr(aErr) {
 					time.Sleep(50 * time.Millisecond)
 					continue
 				}
 				slog.Error("Extra TCP accept error (listener exiting)", "key", key, "addr", addr, "err", aErr)
-				break
+				return
 			}
 			// handleTCPConnection owns the matching wg.Done (same
 			// convention as the main TCP listener in server_net.go): adding
@@ -542,10 +552,6 @@ func (s *Server) startExtraTCPListener(key, scheme string, o listenerTLSOverride
 			s.wg.Add(1)
 			go s.handleTCPConnection(conn)
 		}
-		ln.Close()
-		s.extraListenersMu.Lock()
-		delete(s.extraListeners, key)
-		s.extraListenersMu.Unlock()
 	}()
 	return nil
 }
@@ -578,9 +584,9 @@ func (s *Server) startExtraDNSListener(key string) error {
 		return fmt.Errorf("extra DNS listener %s: %w", key, err)
 	}
 
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = dl
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, dl); err != nil {
+		return err
+	}
 
 	slog.Info("Extra DNS listener started", "domain", l.DNSDomain, "addr", addr)
 	return nil
@@ -605,21 +611,78 @@ func (s *Server) startExtraICMPListener(key string) error {
 		return fmt.Errorf("starting extra ICMP listener: %w", err)
 	}
 
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = il
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, il); err != nil {
+		return err
+	}
 
 	slog.Info("Extra ICMP listener started", "addr", addr)
 	return nil
+}
+
+// commitExtraListener publishes a newly started extra listener into the
+// registry unless the server is shutting down, the reservation was stopped in
+// flight, or another handle already owns key. On refusal handle is closed so
+// sockets and goroutines cannot leak.
+func (s *Server) commitExtraListener(key string, handle io.Closer) error {
+	s.extraListenersMu.Lock()
+	if s.extraListenersClosed {
+		s.extraListenersMu.Unlock()
+		if handle != nil {
+			_ = handle.Close()
+		}
+		return fmt.Errorf("extra listener %q cancelled during shutdown", key)
+	}
+	if s.extraListenersAborted[key] {
+		delete(s.extraListenersAborted, key)
+		s.extraListenersMu.Unlock()
+		if handle != nil {
+			_ = handle.Close()
+		}
+		return fmt.Errorf("extra listener %q stopped during startup", key)
+	}
+	if s.extraListeners == nil {
+		s.extraListeners = make(map[string]io.Closer)
+	}
+	if existing, ok := s.extraListeners[key]; ok && existing != nil {
+		s.extraListenersMu.Unlock()
+		if handle != nil {
+			_ = handle.Close()
+		}
+		return fmt.Errorf("listener already running for key %q", key)
+	}
+	s.extraListeners[key] = handle
+	s.extraListenersMu.Unlock()
+	return nil
+}
+
+// removeExtraListenerIfMatch removes key only when it still points to handle,
+// so a slow shutdown of an old listener cannot evict a freshly restarted
+// replacement registered under the same key.
+func (s *Server) removeExtraListenerIfMatch(key string, handle io.Closer) {
+	s.extraListenersMu.Lock()
+	if s.extraListeners[key] == handle {
+		delete(s.extraListeners, key)
+	}
+	s.extraListenersMu.Unlock()
 }
 
 // stopExtraListener gracefully stops an extra listener by key.
 func (s *Server) stopExtraListener(key string) error {
 	s.extraListenersMu.Lock()
 	closer, ok := s.extraListeners[key]
-	delete(s.extraListeners, key)
+	if ok {
+		delete(s.extraListeners, key)
+		if closer == nil {
+			// Stop raced an in-flight start reservation: mark aborted so
+			// commitExtraListener closes the newly bound socket immediately.
+			if s.extraListenersAborted == nil {
+				s.extraListenersAborted = make(map[string]bool)
+			}
+			s.extraListenersAborted[key] = true
+		}
+	}
 	s.extraListenersMu.Unlock()
-	if !ok {
+	if !ok || closer == nil {
 		return nil
 	}
 	return closer.Close()

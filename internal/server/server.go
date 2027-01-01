@@ -239,8 +239,10 @@ type Server struct {
 
 	// Extra listeners started dynamically via the UI (create listener).
 	// Each entry is keyed by "scheme://host:port".
-	extraListeners   map[string]io.Closer
-	extraListenersMu sync.Mutex
+	extraListeners        map[string]io.Closer
+	extraListenersAborted map[string]bool
+	extraListenersClosed  bool
+	extraListenersMu      sync.Mutex
 
 	// Dedicated read-only payload hosting listener (config payload_host.*).
 	// Kept outside extraListeners: it is not a C2 transport and the

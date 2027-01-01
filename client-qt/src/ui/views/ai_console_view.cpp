@@ -371,14 +371,37 @@ void AiConsoleView::refreshBeaconContextList() {
     }
 }
 
+void AiConsoleView::resetForServerSwitch() {
+    ++m_viewGen;
+    ++m_sessionGen;
+    cleanupActiveReply();
+    m_sseParser.reset();
+    m_activeRunId.clear();
+    m_activeSessionId.clear();
+    m_sessions.clear();
+    m_messages.clear();
+    m_streamingAssistant.clear();
+    m_streamingReasoning.clear();
+    if (m_sessionList) {
+        m_sessionList->blockSignals(true);
+        m_sessionList->clear();
+        m_sessionList->blockSignals(false);
+    }
+    clearPendingApprovals();
+    setStreamingState(false);
+    clearErrorBanner();
+    renderConversation();
+}
+
 void AiConsoleView::loadSessions() {
     if (!m_api) {
         return;
     }
+    const quint64 viewGen = m_viewGen;
     QPointer<AiConsoleView> self(this);
     m_api->get(QStringLiteral("/ai/sessions"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen) return;
                    if (!err.isEmpty() || status < 200 || status >= 300) {
                        self->showErrorBanner(tr("加载 AI 会话失败: %1")
                                                  .arg(extractErrorMessage(body, status, err)));
@@ -432,11 +455,12 @@ void AiConsoleView::createSession(const QString& title) {
         }
     }
 
+    const quint64 viewGen = m_viewGen;
     QPointer<AiConsoleView> self(this);
     m_api->postJson(QStringLiteral("/ai/sessions"),
                     payload,
-                    [self](const QByteArray& body, int status, const QString& err) {
-                        if (!self) return;
+                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->showErrorBanner(tr("创建会话失败: %1")
                                                       .arg(extractErrorMessage(body, status, err)));
@@ -488,10 +512,11 @@ void AiConsoleView::selectSession(const QString& sessionId) {
     clearPendingApprovals();
     m_activeSessionId = sessionId;
 
+    const quint64 sessionGen = m_sessionGen;
     QPointer<AiConsoleView> self(this);
     m_api->get(QStringLiteral("/ai/sessions/%1/messages").arg(QString::fromLatin1(QUrl::toPercentEncoding(sessionId))),
-               [self, sessionId](const QByteArray& body, int status, const QString& err) {
-                   if (!self || self->m_activeSessionId != sessionId) return;
+               [self, sessionId, sessionGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_sessionGen != sessionGen || self->m_activeSessionId != sessionId) return;
                    if (!err.isEmpty() || status < 200 || status >= 300) {
                        self->showErrorBanner(tr("加载会话消息失败: %1")
                                                  .arg(extractErrorMessage(body, status, err)));
@@ -815,10 +840,13 @@ void AiConsoleView::refreshPendingIntents() {
     if (!m_api) {
         return;
     }
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
     QPointer<AiConsoleView> self(this);
     m_api->get(QStringLiteral("/api/ai/intents?status=pending"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self || !err.isEmpty() || status < 200 || status >= 300) return;
+               [self, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen ||
+                       !err.isEmpty() || status < 200 || status >= 300) return;
                    QJsonParseError pe{};
                    const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
                    if (pe.error != QJsonParseError::NoError || !doc.isObject()) return;
@@ -1146,11 +1174,12 @@ void AiConsoleView::approvePendingTool(bool approved) {
         ? QStringLiteral("/api/ai/intents/%1/approve").arg(encodedCallId)
         : QStringLiteral("/api/ai/intents/%1/reject").arg(encodedCallId);
 
+    const quint64 viewGen = m_viewGen;
     QPointer<AiConsoleView> self(this);
     m_api->postJson(path,
                     QJsonObject{},
-                    [self, callId, approved](const QByteArray& body, int status, const QString& err) {
-                        if (!self) return;
+                    [self, callId, approved, viewGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen) return;
                         self->m_approvalInFlight = false;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->m_approveToolBtn->setEnabled(true);

@@ -556,15 +556,16 @@ void FileBrowserWorkspace::refreshDrives() {
     if (!m_api || m_beacon.id.isEmpty()) {
         return;
     }
+    const quint64 drivesGen = ++m_drivesGeneration;
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postJson(
         QStringLiteral("/agents/%1/drives").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         QJsonObject{},
-        [guard](const QByteArray& body, int status, const QString& err) {
+        [guard, drivesGen](const QByteArray& body, int status, const QString& err) {
             if (!guard) {
                 return;
             }
-            guard->handleDrivesResponse(body, status, err);
+            guard->handleDrivesResponse(body, status, err, drivesGen);
         });
 }
 
@@ -607,7 +608,13 @@ void FileBrowserWorkspace::handleLsResponse(const QByteArray& body,
     m_model->setEntries(parseLsText(QString::fromUtf8(body), requestedPath, isUnixTarget()));
 }
 
-void FileBrowserWorkspace::handleDrivesResponse(const QByteArray& body, int httpStatus, const QString& err) {
+void FileBrowserWorkspace::handleDrivesResponse(const QByteArray& body,
+                                                int httpStatus,
+                                                const QString& err,
+                                                quint64 drivesGen) {
+    if (drivesGen != m_drivesGeneration) {
+        return;
+    }
     if (!err.isEmpty() || httpStatus < 200 || httpStatus >= 300) {
         showErrorBanner(tr("获取驱动器失败: %1").arg(formatHttpError(httpStatus, err)));
         return;
@@ -1015,6 +1022,7 @@ void FileBrowserWorkspace::uploadFileToPath(const QString& localPath, const QStr
     const QString fileName = QFileInfo(localPath).fileName();
 
     clearErrorBanner();
+    const quint64 tfGen = ++m_transferGeneration;
     m_uploadFile = std::move(file);
     m_transfer = ActiveTransfer{};
     m_transfer.active = true;
@@ -1041,8 +1049,8 @@ void FileBrowserWorkspace::uploadFileToPath(const QString& localPath, const QStr
     m_api->postJson(
         QStringLiteral("/agents/%1/transfers").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         createPayload,
-        [guard](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active ||
+        [guard, tfGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active ||
                 guard->m_transfer.direction != TransferDirection::Push) {
                 return;
             }
@@ -1101,12 +1109,13 @@ void FileBrowserWorkspace::sendNextUploadChunk() {
     };
 
     const qint64 expectedOffset = nextOffset;
+    const quint64 tfGen = m_transferGeneration;
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->putJson(
         QStringLiteral("/agents/%1/transfers/%2/chunk").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId),
         chunkPayload,
-        [guard, expectedOffset](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active ||
+        [guard, expectedOffset, tfGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active ||
                 guard->m_transfer.direction != TransferDirection::Push) {
                 return;
             }
@@ -1176,6 +1185,7 @@ void FileBrowserWorkspace::downloadFileToPath(const QString& remotePath,
 
     const QString fileName = QFileInfo(localDestPath).fileName();
     clearErrorBanner();
+    const quint64 tfGen = ++m_transferGeneration;
     m_transfer = ActiveTransfer{};
     m_transfer.active = true;
     m_transfer.direction = TransferDirection::Pull;
@@ -1197,8 +1207,8 @@ void FileBrowserWorkspace::downloadFileToPath(const QString& remotePath,
     m_api->postJson(
         QStringLiteral("/agents/%1/transfers").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))),
         createPayload,
-        [guard](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active ||
+        [guard, tfGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active ||
                 guard->m_transfer.direction != TransferDirection::Pull) {
                 return;
             }
@@ -1226,12 +1236,13 @@ void FileBrowserWorkspace::requestNextPullChunk() {
         return;
     }
 
+    const quint64 tfGen = m_transferGeneration;
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->postJson(
         QStringLiteral("/agents/%1/transfers/%2/resume").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId),
         QJsonObject{},
-        [guard](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active ||
+        [guard, tfGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active ||
                 guard->m_transfer.direction != TransferDirection::Pull) {
                 return;
             }
@@ -1274,6 +1285,7 @@ void FileBrowserWorkspace::fetchCompletedPullFile() {
         m_transferPollTimer->stop();
     }
 
+    const quint64 tfGen = m_transferGeneration;
     const QString filePath =
         QStringLiteral("/agents/%1/transfers/%2/file").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(m_transfer.transferId);
 
@@ -1291,8 +1303,8 @@ void FileBrowserWorkspace::fetchCompletedPullFile() {
 
         QPointer<FileBrowserWorkspace> guard(this);
         QPointer<QNetworkReply> replyGuard(reply);
-        auto drainAvailableToFile = [guard, replyGuard]() -> bool {
-            if (!guard || !replyGuard || !guard->m_downloadFile) {
+        auto drainAvailableToFile = [guard, replyGuard, tfGen]() -> bool {
+            if (!guard || guard->m_transferGeneration != tfGen || !replyGuard || !guard->m_downloadFile) {
                 return false;
             }
             const int httpStatus =
@@ -1318,7 +1330,7 @@ void FileBrowserWorkspace::fetchCompletedPullFile() {
             drainAvailableToFile();
         });
 
-        connect(reply, &QNetworkReply::finished, this, [guard, replyGuard, drainAvailableToFile]() {
+        connect(reply, &QNetworkReply::finished, this, [guard, replyGuard, drainAvailableToFile, tfGen]() {
             if (!replyGuard) {
                 return;
             }
@@ -1327,7 +1339,7 @@ void FileBrowserWorkspace::fetchCompletedPullFile() {
             const QNetworkReply::NetworkError netErr = replyGuard->error();
             const QString netErrStr = replyGuard->errorString();
 
-            if (!guard || !guard->m_transfer.active ||
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active ||
                 guard->m_transfer.direction != TransferDirection::Pull) {
                 replyGuard->deleteLater();
                 return;
@@ -1367,8 +1379,8 @@ void FileBrowserWorkspace::fetchCompletedPullFile() {
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->get(
         filePath,
-        [guard](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active ||
+        [guard, tfGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active ||
                 guard->m_transfer.direction != TransferDirection::Pull) {
                 return;
             }
@@ -1413,12 +1425,13 @@ void FileBrowserWorkspace::pollActiveTransferStatus() {
     }
     m_transfer.pollInFlight = true;
     const qint64 tid = m_transfer.transferId;
+    const quint64 tfGen = m_transferGeneration;
 
     QPointer<FileBrowserWorkspace> guard(this);
     m_api->get(
         QStringLiteral("/agents/%1/transfers/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(m_beacon.id))).arg(tid),
-        [guard, tid](const QByteArray& body, int status, const QString& err) {
-            if (!guard || !guard->m_transfer.active || guard->m_transfer.transferId != tid) {
+        [guard, tid, tfGen](const QByteArray& body, int status, const QString& err) {
+            if (!guard || guard->m_transferGeneration != tfGen || !guard->m_transfer.active || guard->m_transfer.transferId != tid) {
                 return;
             }
             guard->m_transfer.pollInFlight = false;
@@ -1490,6 +1503,7 @@ void FileBrowserWorkspace::cancelActiveTransfer() {
     if (!m_transfer.active) {
         return;
     }
+    ++m_transferGeneration;
     if (m_transferPollTimer && m_transferPollTimer->isActive()) {
         m_transferPollTimer->stop();
     }
@@ -1526,6 +1540,7 @@ void FileBrowserWorkspace::cancelActiveTransfer() {
 
 void FileBrowserWorkspace::completeActiveTransfer(const QString& statusMessage) {
     Q_UNUSED(statusMessage);
+    ++m_transferGeneration;
     if (m_transferPollTimer && m_transferPollTimer->isActive()) {
         m_transferPollTimer->stop();
     }
@@ -1541,6 +1556,7 @@ void FileBrowserWorkspace::completeActiveTransfer(const QString& statusMessage) 
 }
 
 void FileBrowserWorkspace::failActiveTransfer(const QString& errorMessage) {
+    ++m_transferGeneration;
     if (m_transferPollTimer && m_transferPollTimer->isActive()) {
         m_transferPollTimer->stop();
     }

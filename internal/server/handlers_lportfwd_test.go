@@ -386,3 +386,72 @@ func TestLPortFwdCloseAllDrains(t *testing.T) {
 		t.Fatalf("targets not cleared: %d", n)
 	}
 }
+
+// TestLPortFwdSupersededPumpDoesNotCloseReplacement verifies that reconnecting
+// the same connID closes the old socket without allowing the old read pump's
+// exit path to evict or close the replacement leg.
+func TestLPortFwdSupersededPumpDoesNotCloseReplacement(t *testing.T) {
+	ginSetTestMode(t)
+	s := initV3BeaconServer(t, testutil.SetupTestDB(t), tenantVisibilityMasterHex)
+	const agentID = "lpf-reuse"
+
+	targetLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("target listen: %v", err)
+	}
+	defer targetLn.Close()
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for i := 0; i < 2; i++ {
+			c, aErr := targetLn.Accept()
+			if aErr == nil {
+				accepted <- c
+			}
+		}
+	}()
+
+	_, portStr, _ := net.SplitHostPort(targetLn.Addr().String())
+	declaredTarget := net.JoinHostPort("127.0.0.1", portStr)
+	s.registerLPortFwdDecl(agentID, declaredTarget)
+
+	// First connect on connID=55.
+	s.processLPortFwdData(agentID, socksFrame{ConnID: 55, Action: "lportfwd_connect", Data: []byte(declaredTarget)})
+	var conn1 net.Conn
+	select {
+	case conn1 = <-accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first connect never reached target")
+	}
+	defer conn1.Close()
+
+	// Reconnect on the SAME connID=55: closes conn1 and installs conn2.
+	s.processLPortFwdData(agentID, socksFrame{ConnID: 55, Action: "lportfwd_connect", Data: []byte(declaredTarget)})
+	var conn2 net.Conn
+	select {
+	case conn2 = <-accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement connect never reached target")
+	}
+	defer conn2.Close()
+
+	// Give conn1's read pump time to observe EOF/ErrClosed and run cleanup.
+	time.Sleep(100 * time.Millisecond)
+
+	s.lportfwdMu.Lock()
+	_, tracked := s.lportfwdTargets[lportfwdKey(agentID, 55)]
+	s.lportfwdMu.Unlock()
+	if !tracked {
+		t.Fatal("old read pump evicted replacement lportfwd leg")
+	}
+
+	// Replacement leg must still relay traffic cleanly.
+	s.processLPortFwdData(agentID, socksFrame{ConnID: 55, Action: "lportfwd_data", Data: []byte("ok")})
+	conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(conn2, buf); err != nil {
+		t.Fatalf("replacement target read failed: %v", err)
+	}
+	if string(buf) != "ok" {
+		t.Fatalf("replacement target got %q, want ok", string(buf))
+	}
+}

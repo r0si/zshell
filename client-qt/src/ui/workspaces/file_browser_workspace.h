@@ -133,7 +133,7 @@ private:
                           const QString& err,
                           const QString& requestedPath,
                           quint64 lsGeneration);
-    void handleDrivesResponse(const QByteArray& body, int httpStatus, const QString& err);
+    void handleDrivesResponse(const QByteArray& body, int httpStatus, const QString& err, quint64 drivesGen);
     void applyDrivesText(const QString& text);
     void trackPendingTask(PendingTaskKind kind, qint64 id, const QString& path = {}, quint64 lsGeneration = 0);
     void fetchPendingTaskResult(qint64 id);
@@ -155,6 +155,8 @@ private:
 
     QString m_currentPath;
     quint64 m_lsGeneration = 0;
+    quint64 m_drivesGeneration = 0;
+    quint64 m_transferGeneration = 0;
 
     QComboBox* m_driveCombo = nullptr;
     QToolButton* m_drivesRefreshBtn = nullptr;

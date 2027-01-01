@@ -45,6 +45,7 @@
 #include "ui/views/infra_payloads_view.h"
 #include "ui/views/ops_loot_view.h"
 #include "ui/views/screen_wall_view.h"
+#include "ui/views/sessions_view.h"
 #include "ui/views/settings_view.h"
 #include "ui/workspaces/terminal_workspace.h"
 
@@ -2797,6 +2798,132 @@ private slots:
             }
         }
         QVERIFY(sawCleanSave);
+    }
+
+    void serverSwitchResetsSessionsInfraOpsAiAndScreenWall() {
+        zshell::core::AppState state;
+        MockTransport transport;
+
+        // 1. SessionsView: pending approval tasks + stale refreshBeacons response dropped on reset.
+        transport.routes[QStringLiteral("/api/agents")] = {
+            QByteArrayLiteral(R"({"agents":[{"id":"old-agent","hostname":"OLD-HOST","status":"online"}]})"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/tasks?status=pending_approval&page_size=50")] = {
+            QByteArrayLiteral(R"({"tasks":[{"id":77,"type":"kill","command":"exit","status":"pending_approval","created_by":"alice"}]})"),
+            200, {}
+        };
+        zshell::ui::SessionsView sessionsView(&state, &transport);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            sessionsView.findChild<QPushButton*>(QStringLiteral("pendingApprove_77")) != nullptr, 1500);
+        auto* pendingPanel = sessionsView.findChild<QFrame*>(QStringLiteral("sessionsPendingTasksPanel"));
+        QVERIFY(pendingPanel && !pendingPanel->isHidden());
+
+        transport.deferGets = true;
+        sessionsView.refreshBeacons();
+        QCOMPARE(transport.deferredGets.size(), 1);
+        sessionsView.resetForServerSwitch();
+        QVERIFY(pendingPanel->isHidden());
+        QVERIFY(sessionsView.findChild<QPushButton*>(QStringLiteral("sessionsRefreshBtn"))->isEnabled());
+
+        // Deliver Server A's stale /api/agents after switch -> must NOT overwrite AppState.
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+        transport.deferredGets.clear();
+        QCOMPARE(state.beacons().size(), 0);
+
+        // 2. InfraPayloadsView: clears stale builds and drops in-flight refreshBuilds.
+        transport.routes[QStringLiteral("/builds?format=json")] = {
+            QByteArrayLiteral("{\"Logs\":[{\"id\":9,\"platform\":\"windows\",\"format\":\"exe\",\"filename\":\"old.exe\",\"status\":\"completed\",\"created_at\":\"2026-01-01\"}]}"),
+            200, {}
+        };
+        zshell::ui::InfraPayloadsView infraView(&state, &transport);
+        infraView.refreshBuilds();
+        auto* payloadsPage = infraView.findChild<QWidget*>(QStringLiteral("infraPayloadsPage"));
+        QVERIFY(payloadsPage != nullptr);
+        auto* buildsTable = payloadsPage->findChild<QTableView*>();
+        QVERIFY(buildsTable != nullptr);
+        QCOMPARE(buildsTable->model()->rowCount(), 1);
+
+        transport.deferGets = true;
+        infraView.refreshBuilds();
+        QCOMPARE(transport.deferredGets.size(), 1);
+        infraView.resetForServerSwitch();
+        QCOMPARE(buildsTable->model()->rowCount(), 0);
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+        transport.deferredGets.clear();
+        QCOMPARE(buildsTable->model()->rowCount(), 0);
+
+        // 3. OpsLootView: clears stale credentials and drops in-flight refreshCredentials.
+        transport.routes[QStringLiteral("/credentials?format=json")] = {
+            QByteArrayLiteral("{\"VaultEntries\":[{\"id\":1,\"domain\":\"CORP\",\"username\":\"admin\",\"type\":\"cleartext\",\"password\":\"pw\",\"source\":\"dump\",\"confirmed\":true}]}"),
+            200, {}
+        };
+        zshell::ui::OpsLootView opsView(&state, &transport);
+        opsView.refreshCredentials();
+        auto* credsPage = opsView.findChild<QWidget*>(QStringLiteral("opsCredentialsPage"));
+        QVERIFY(credsPage != nullptr);
+        auto* credsTable = credsPage->findChild<QTableView*>();
+        QVERIFY(credsTable != nullptr);
+        QCOMPARE(credsTable->model()->rowCount(), 1);
+
+        transport.deferGets = true;
+        opsView.refreshCredentials();
+        QCOMPARE(transport.deferredGets.size(), 1);
+        opsView.resetForServerSwitch();
+        QCOMPARE(credsTable->model()->rowCount(), 0);
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+        transport.deferredGets.clear();
+        QCOMPARE(credsTable->model()->rowCount(), 0);
+
+        // 4. AiConsoleView: clears stale session list and drops in-flight loadSessions.
+        transport.routes[QStringLiteral("/ai/sessions")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"sessions\":[{\"id\":\"sess-old\",\"title\":\"Server A Chat\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/intents?status=pending")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[]}"),
+            200, {}
+        };
+        zshell::ui::AiConsoleView aiView(&state, &transport);
+        aiView.loadSessions();
+        auto* aiList = aiView.findChild<QListWidget*>(QStringLiteral("aiSessionList"));
+        QVERIFY(aiList != nullptr);
+        QCOMPARE(aiList->count(), 1);
+
+        transport.deferGets = true;
+        aiView.loadSessions();
+        QCOMPARE(transport.deferredGets.size(), 2);
+        aiView.resetForServerSwitch();
+        QCOMPARE(aiList->count(), 0);
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+        transport.flushDeferredGet(1);
+        transport.deferredGets.clear();
+        QCOMPARE(aiList->count(), 0);
+
+        // 5. ScreenWallView: clears cached thumbnail map on resetForServerSwitch.
+        zshell::core::Beacon b;
+        b.id = QStringLiteral("b-same-id");
+        b.hostname = QStringLiteral("HOST-A");
+        b.status = QStringLiteral("online");
+        state.setBeacons({b});
+
+        QImage img(16, 16, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+
+        zshell::ui::ScreenWallView wallView(&state, &transport);
+        emit state.screenFrameReceived(b.id, png, QString());
+        QVERIFY(wallView.hasThumbnail(b.id));
+
+        wallView.resetForServerSwitch();
+        QVERIFY(!wallView.hasThumbnail(b.id));
     }
 
 };

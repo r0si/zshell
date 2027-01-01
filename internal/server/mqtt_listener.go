@@ -61,20 +61,22 @@ func NewMQTTBeaconListener(addr string, embedded bool, username, password, prefi
 
 // SetHandler wires the envelope handler shared with every other listener.
 func (l *MQTTBeaconListener) SetHandler(h func(agentID string, reqJSON []byte) []byte) {
+	l.mu.Lock()
 	l.handler = h
+	l.mu.Unlock()
 }
 
 // Start binds the embedded broker (or dials the external one), subscribes to
 // the agent inbound topic filter and returns a bind/connect error synchronously.
 func (l *MQTTBeaconListener) Start() error {
-	if l.handler == nil {
-		return fmt.Errorf("mqtt listener has no envelope handler")
-	}
 	if l.addr == "" {
 		return fmt.Errorf("mqtt listener addr is empty")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.handler == nil {
+		return fmt.Errorf("mqtt listener has no envelope handler")
+	}
 	if l.running {
 		return nil
 	}
@@ -122,6 +124,7 @@ func (l *MQTTBeaconListener) Start() error {
 	if !strings.Contains(brokerURL, "://") {
 		brokerURL = "tcp://" + brokerURL
 	}
+	filter := l.prefix + "/+/up"
 	opts := mqtt.NewClientOptions().
 		AddBroker(brokerURL).
 		SetClientID(fmt.Sprintf("zshell-mqtt-%d", time.Now().UnixNano())).
@@ -129,7 +132,17 @@ func (l *MQTTBeaconListener) Start() error {
 		SetAutoReconnect(true).
 		SetConnectTimeout(10 * time.Second).
 		SetKeepAlive(30 * time.Second).
-		SetOrderMatters(false)
+		SetOrderMatters(false).
+		SetOnConnectHandler(func(c mqtt.Client) {
+			// CleanSession=true wipes broker-side subscriptions on reconnect;
+			// re-subscribe here so transient broker restarts never blackhole beacons.
+			stok := c.Subscribe(filter, 1, func(_ mqtt.Client, msg mqtt.Message) {
+				l.handleInbound(msg.Topic(), msg.Payload())
+			})
+			if !stok.WaitTimeout(10*time.Second) || stok.Error() != nil {
+				slog.Warn("mqtt resubscribe failed on connect", "filter", filter, "err", stok.Error())
+			}
+		})
 	if l.username != "" {
 		opts.SetUsername(l.username)
 		opts.SetPassword(l.password)
@@ -148,16 +161,22 @@ func (l *MQTTBeaconListener) Start() error {
 		return fmt.Errorf("mqtt client connect: %w", err)
 	}
 	l.client = client
-	// Subscribe to every agent's inbound topic. The UUID is parsed from the
-	// topic and passed to handleListenerBeacon which authenticates the frame.
-	filter := l.prefix + "/+/up"
+	// Subscribe synchronously on initial start so Start() fails fast on broker ACL errors.
 	stok := client.Subscribe(filter, 1, func(_ mqtt.Client, msg mqtt.Message) {
 		l.handleInbound(msg.Topic(), msg.Payload())
 	})
 	if !stok.WaitTimeout(10*time.Second) || stok.Error() != nil {
+		subErr := stok.Error()
+		if subErr == nil {
+			subErr = fmt.Errorf("subscribe timed out")
+		}
 		l.client.Disconnect(250)
 		l.client = nil
-		return fmt.Errorf("mqtt subscribe %s: %w", filter, stok.Error())
+		if l.broker != nil {
+			_ = l.broker.Close()
+			l.broker = nil
+		}
+		return fmt.Errorf("mqtt subscribe %s: %w", filter, subErr)
 	}
 	l.running = true
 	slog.Info("MQTT beacon listener started", "addr", l.addr, "embedded", l.embedded, "prefix", l.prefix)
@@ -182,7 +201,13 @@ func (l *MQTTBeaconListener) handleInbound(topic string, payload []byte) {
 			slog.Error("mqtt inbound handler panicked", "recover", r)
 		}
 	}()
-	resp := l.handler(agentUUID, payload)
+	l.mu.Lock()
+	handler := l.handler
+	l.mu.Unlock()
+	if handler == nil {
+		return
+	}
+	resp := handler(agentUUID, payload)
 	if len(resp) == 0 {
 		return
 	}
@@ -208,7 +233,9 @@ func (l *MQTTBeaconListener) Stop() error {
 	l.broker = nil
 	l.running = false
 	l.mu.Unlock()
-	if client != nil && client.IsConnected() {
+	if client != nil {
+		// Always disconnect even when mid-reconnect (!IsConnected), otherwise
+		// Paho's background auto-reconnect loop leaks indefinitely.
 		client.Disconnect(250)
 	}
 	if broker != nil {
@@ -266,9 +293,9 @@ func (s *Server) startExtraMQTTListener(key string) error {
 	if err := ml.Start(); err != nil {
 		return fmt.Errorf("starting extra mqtt listener: %w", err)
 	}
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = ml
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, ml); err != nil {
+		return err
+	}
 	slog.Info("Extra MQTT listener started", "addr", brokerAddr, "embedded", embedded)
 	return nil
 }

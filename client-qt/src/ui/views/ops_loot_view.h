@@ -48,6 +48,7 @@ public:
     // its own; the view swaps its host header and stacked page in place.
     void setActiveSection(Section section);
     Section activeSection() const { return m_activeSection; }
+    void resetForServerSwitch();
 
 public slots:
     void refreshCredentials();
@@ -132,6 +133,7 @@ private:
     QStandardItemModel* m_uploadsModel = nullptr;
     QString m_lastSavedUploadPath;
     quint64 m_uploadsGeneration = 0;
+    quint64 m_viewGen = 0;
 
     // Delivery instrumentation (P5 §7.2), on the Loot page: recent landing-page
     // opens / payload downloads plus copy-link and copy-QR actions.

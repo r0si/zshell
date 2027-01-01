@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -29,14 +30,26 @@ func (s *Server) shutdown() {
 	// Stop accepting new connections
 	s.stopPprof()
 	s.extraListenersMu.Lock()
+	s.extraListenersClosed = true
+	extraClosers := make([]struct {
+		key string
+		srv io.Closer
+	}, 0, len(s.extraListeners))
 	for key, srv := range s.extraListeners {
-		slog.Info("Shutting down extra listener", "key", key)
 		if srv != nil {
-			srv.Close()
+			extraClosers = append(extraClosers, struct {
+				key string
+				srv io.Closer
+			}{key: key, srv: srv})
 		}
 	}
 	clear(s.extraListeners)
+	clear(s.extraListenersAborted)
 	s.extraListenersMu.Unlock()
+	for _, item := range extraClosers {
+		slog.Info("Shutting down extra listener", "key", item.key)
+		_ = item.srv.Close()
+	}
 	s.transportMu.Lock()
 	s.transportsClosed = true
 	tcpLn := s.tcpLn

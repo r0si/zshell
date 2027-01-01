@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -10,6 +12,12 @@ import (
 	"time"
 
 	"github.com/r0si/zshell/internal/db"
+)
+
+const (
+	maxSIEMBatchSize     = 10000
+	maxCorrelatorEntries = 10000
+	correlatorSweepGap   = 30 * time.Second
 )
 
 type SIEMEvent struct {
@@ -36,7 +44,10 @@ type SIEMWebhook struct {
 	batch       []SIEMEvent
 	batchMu     sync.Mutex
 	batchTicker *time.Ticker
+	ctx         context.Context
+	cancel      context.CancelFunc
 	stopCh      chan struct{}
+	done        chan struct{}
 	stopOnce    sync.Once
 }
 
@@ -44,6 +55,7 @@ func NewSIEMWebhook(s *Server, url, token, actions string) *SIEMWebhook {
 	if url == "" {
 		return nil
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	sw := &SIEMWebhook{
 		URL:         url,
 		Token:       token,
@@ -52,7 +64,10 @@ func NewSIEMWebhook(s *Server, url, token, actions string) *SIEMWebhook {
 		client:      &http.Client{Timeout: 10 * time.Second},
 		correlator:  NewEventCorrelator(),
 		batch:       make([]SIEMEvent, 0, 100),
+		ctx:         ctx,
+		cancel:      cancel,
 		stopCh:      make(chan struct{}),
+		done:        make(chan struct{}),
 		batchTicker: time.NewTicker(10 * time.Second),
 	}
 	if actions != "" {
@@ -134,16 +149,23 @@ func (sw *SIEMWebhook) Send(event SIEMEvent) {
 	sw.batchMu.Lock()
 	sw.batch = append(sw.batch, event)
 	sw.batch = append(sw.batch, alerts...)
+	if overflow := len(sw.batch) - maxSIEMBatchSize; overflow > 0 {
+		// Shed the oldest events so an unreachable SIEM endpoint cannot grow
+		// heap memory without bound while retries back off.
+		copy(sw.batch, sw.batch[overflow:])
+		sw.batch = sw.batch[:maxSIEMBatchSize]
+		slog.Warn("SIEM batch full, shed oldest events", "dropped", overflow, "cap", maxSIEMBatchSize)
+	}
 	sw.batchMu.Unlock()
 }
 
 func (sw *SIEMWebhook) flushLoop() {
+	defer close(sw.done)
 	for {
 		select {
 		case <-sw.batchTicker.C:
 			sw.flush()
 		case <-sw.stopCh:
-			sw.flush()
 			return
 		}
 	}
@@ -176,9 +198,17 @@ func (sw *SIEMWebhook) flush() {
 }
 
 func (sw *SIEMWebhook) sendWithRetry(targetURL, token string, data []byte) {
+	const maxAttempts = 3
+	ctx := sw.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	backoff := time.Second
-	for attempt := 0; attempt < 3; attempt++ {
-		req, err := http.NewRequest("POST", targetURL, bytes.NewReader(data))
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(data))
 		if err != nil {
 			return
 		}
@@ -188,26 +218,28 @@ func (sw *SIEMWebhook) sendWithRetry(targetURL, token string, data []byte) {
 		}
 		resp, err := sw.client.Do(req)
 		if err != nil {
-			slog.Warn("SIEM webhook delivery failed", "attempt", attempt+1, "err", err)
-			timer := time.NewTimer(backoff)
-			select {
-			case <-timer.C:
-			case <-sw.stopCh:
-				timer.Stop()
+			if ctx.Err() != nil {
 				return
 			}
-			backoff *= 2
-			continue
+			slog.Warn("SIEM webhook delivery failed", "attempt", attempt+1, "err", err)
+		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return
+			}
+			slog.Warn("SIEM webhook returned non-2xx", "status", resp.StatusCode, "attempt", attempt+1)
 		}
-		resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if attempt+1 >= maxAttempts {
 			return
 		}
-		slog.Warn("SIEM webhook returned non-2xx", "status", resp.StatusCode, "attempt", attempt+1)
 		timer := time.NewTimer(backoff)
 		select {
 		case <-timer.C:
 		case <-sw.stopCh:
+			timer.Stop()
+			return
+		case <-ctx.Done():
 			timer.Stop()
 			return
 		}
@@ -220,9 +252,15 @@ func (sw *SIEMWebhook) Stop() {
 		return
 	}
 	sw.stopOnce.Do(func() {
+		if sw.cancel != nil {
+			sw.cancel()
+		}
 		close(sw.stopCh)
 		if sw.batchTicker != nil {
 			sw.batchTicker.Stop()
+		}
+		if sw.done != nil {
+			<-sw.done
 		}
 	})
 }
@@ -242,11 +280,12 @@ type eventWindow struct {
 }
 
 type EventCorrelator struct {
-	mu        sync.Mutex
-	rules     []CorrelationRule
-	windows   map[string]*eventWindow
-	dedup     map[string]time.Time
-	maxWindow time.Duration
+	mu          sync.Mutex
+	rules       []CorrelationRule
+	windows     map[string]*eventWindow
+	dedup       map[string]time.Time
+	maxWindow   time.Duration
+	lastCleanup time.Time
 }
 
 func defaultCorrelationRules() []CorrelationRule {
@@ -325,8 +364,12 @@ func (ec *EventCorrelator) SetRules(rules []CorrelationRule) {
 	}
 }
 
-func (ec *EventCorrelator) cleanup() {
-	now := time.Now()
+func (ec *EventCorrelator) cleanupLocked(now time.Time) {
+	force := len(ec.windows) > maxCorrelatorEntries || len(ec.dedup) > maxCorrelatorEntries
+	if !force && !ec.lastCleanup.IsZero() && now.Sub(ec.lastCleanup) < correlatorSweepGap {
+		return
+	}
+	ec.lastCleanup = now
 	for key, w := range ec.windows {
 		if now.Sub(w.Latest) > ec.maxWindow && ec.maxWindow > 0 {
 			delete(ec.windows, key)
@@ -339,13 +382,44 @@ func (ec *EventCorrelator) cleanup() {
 			delete(ec.dedup, key)
 		}
 	}
+	// Hard cardinality cap: evict oldest entries if a flood of distinct agent
+	// IDs arrives within a single maxWindow.
+	for len(ec.windows) > maxCorrelatorEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, w := range ec.windows {
+			if oldestKey == "" || w.Latest.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = w.Latest
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(ec.windows, oldestKey)
+	}
+	for len(ec.dedup) > maxCorrelatorEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, ts := range ec.dedup {
+			if oldestKey == "" || ts.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = ts
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(ec.dedup, oldestKey)
+	}
 }
 
 func (ec *EventCorrelator) ProcessEvent(event SIEMEvent) []SIEMEvent {
 	ec.mu.Lock()
 	defer ec.mu.Unlock()
 
-	ec.cleanup()
+	now := time.Now()
+	ec.cleanupLocked(now)
 
 	var alerts []SIEMEvent
 	for _, rule := range ec.rules {
@@ -358,7 +432,6 @@ func (ec *EventCorrelator) ProcessEvent(event SIEMEvent) []SIEMEvent {
 			w = &eventWindow{}
 			ec.windows[key] = w
 		}
-		now := time.Now()
 		cutoff := now.Add(-rule.Window)
 		filtered := w.events[:0]
 		for _, e := range w.events {

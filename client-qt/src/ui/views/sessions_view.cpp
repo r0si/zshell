@@ -345,8 +345,10 @@ void SessionsView::setupUi() {
     connect(m_tableView, &QTableView::customContextMenuRequested,
             this, &SessionsView::onTableContextMenuRequested);
     if (m_state) {
-        connect(m_state, &core::AppState::taskUpdated, this, [this](const core::Task&) {
-            refreshAgentTasks();
+        connect(m_state, &core::AppState::taskUpdated, this, [this](const core::Task& task) {
+            if (task.status == QLatin1String("pending_approval") || !m_pendingTasks.isEmpty()) {
+                refreshAgentTasks();
+            }
         });
     }
 }
@@ -421,15 +423,28 @@ QList<core::Beacon> SessionsView::selectedBeacons() const {
     return out;
 }
 
+void SessionsView::resetForServerSwitch() {
+    ++m_refreshGen;
+    m_tasksRefreshInFlight = false;
+    m_pendingTasks.clear();
+    if (m_refreshBtn) {
+        m_refreshBtn->setEnabled(true);
+    }
+    clearErrorBanner();
+    clearActionNotice();
+    rebuildPendingTasksPanel();
+}
+
 void SessionsView::refreshBeacons() {
     if (!m_api || !m_state) {
         return;
     }
     clearErrorBanner();
     m_refreshBtn->setEnabled(false);
+    const quint64 gen = m_refreshGen;
     QPointer<SessionsView> guard(this);
-    m_api->get(QStringLiteral("/api/agents"), [guard](const QByteArray& body, int status, const QString& err) {
-        if (!guard) {
+    m_api->get(QStringLiteral("/api/agents"), [guard, gen](const QByteArray& body, int status, const QString& err) {
+        if (!guard || guard->m_refreshGen != gen) {
             return;
         }
         guard->m_refreshBtn->setEnabled(true);
@@ -591,10 +606,11 @@ void SessionsView::refreshAgentTasks() {
         return;
     }
     m_tasksRefreshInFlight = true;
+    const quint64 gen = m_refreshGen;
     QPointer<SessionsView> guard(this);
     m_api->get(QStringLiteral("/tasks?status=pending_approval&page_size=50"),
-               [guard](const QByteArray& body, int status, const QString&) {
-                   if (!guard) {
+               [guard, gen](const QByteArray& body, int status, const QString&) {
+                   if (!guard || guard->m_refreshGen != gen) {
                        return;
                    }
                    guard->m_tasksRefreshInFlight = false;
@@ -603,7 +619,10 @@ void SessionsView::refreshAgentTasks() {
                    }
                    QList<core::Task> pending;
                    const QJsonObject root = QJsonDocument::fromJson(body).object();
-                   const QJsonArray rows = root.value(QStringLiteral("tasks")).toArray();
+                   QJsonArray rows = root.value(QStringLiteral("tasks")).toArray();
+                   if (rows.isEmpty() && root.value(QStringLiteral("data")).isObject()) {
+                       rows = root.value(QStringLiteral("data")).toObject().value(QStringLiteral("tasks")).toArray();
+                   }
                    for (const QJsonValue& v : rows) {
                        const QJsonObject obj = v.toObject();
                        if (obj.value(QStringLiteral("status")).toString() != QStringLiteral("pending_approval")) {
@@ -650,15 +669,27 @@ void SessionsView::rebuildPendingTasksPanel() {
         rowLayout->addWidget(desc, 1);
         auto* approveBtn = new QPushButton(tr("批准"), row);
         approveBtn->setObjectName(QStringLiteral("pendingApprove_%1").arg(task.id));
-        connect(approveBtn, &QPushButton::clicked, this, [this, task]() {
+        auto* rejectBtn = new QPushButton(tr("拒绝"), row);
+        rejectBtn->setObjectName(QStringLiteral("pendingReject_%1").arg(task.id));
+        connect(approveBtn, &QPushButton::clicked, this, [this, task, approveBtn, rejectBtn]() {
+            if (!m_api) {
+                return;
+            }
             clearErrorBanner();
+            approveBtn->setEnabled(false);
+            rejectBtn->setEnabled(false);
             const QString tid = task.id;
+            const quint64 gen = m_refreshGen;
             QPointer<SessionsView> guard(this);
+            QPointer<QPushButton> approveGuard(approveBtn);
+            QPointer<QPushButton> rejectGuard(rejectBtn);
             m_api->postJson(QStringLiteral("/tasks/%1/approve").arg(QString::fromLatin1(QUrl::toPercentEncoding(tid))), QJsonObject{},
-                            [guard, tid](const QByteArray&, int status, const QString& err) {
-                                if (!guard) {
+                            [guard, approveGuard, rejectGuard, tid, gen](const QByteArray&, int status, const QString& err) {
+                                if (!guard || guard->m_refreshGen != gen) {
                                     return;
                                 }
+                                if (approveGuard) approveGuard->setEnabled(true);
+                                if (rejectGuard) rejectGuard->setEnabled(true);
                                 if (!err.isEmpty() || status < 200 || status >= 300) {
                                     const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
                                     guard->showErrorBanner(tr("批准任务 #%1 失败: %2").arg(tid, reason));
@@ -667,17 +698,25 @@ void SessionsView::rebuildPendingTasksPanel() {
                             });
         });
         rowLayout->addWidget(approveBtn);
-        auto* rejectBtn = new QPushButton(tr("拒绝"), row);
-        rejectBtn->setObjectName(QStringLiteral("pendingReject_%1").arg(task.id));
-        connect(rejectBtn, &QPushButton::clicked, this, [this, task]() {
+        connect(rejectBtn, &QPushButton::clicked, this, [this, task, approveBtn, rejectBtn]() {
+            if (!m_api) {
+                return;
+            }
             clearErrorBanner();
+            approveBtn->setEnabled(false);
+            rejectBtn->setEnabled(false);
             const QString tid = task.id;
+            const quint64 gen = m_refreshGen;
             QPointer<SessionsView> guard(this);
+            QPointer<QPushButton> approveGuard(approveBtn);
+            QPointer<QPushButton> rejectGuard(rejectBtn);
             m_api->postJson(QStringLiteral("/tasks/%1/reject").arg(QString::fromLatin1(QUrl::toPercentEncoding(tid))), QJsonObject{},
-                            [guard, tid](const QByteArray&, int status, const QString& err) {
-                                if (!guard) {
+                            [guard, approveGuard, rejectGuard, tid, gen](const QByteArray&, int status, const QString& err) {
+                                if (!guard || guard->m_refreshGen != gen) {
                                     return;
                                 }
+                                if (approveGuard) approveGuard->setEnabled(true);
+                                if (rejectGuard) rejectGuard->setEnabled(true);
                                 if (!err.isEmpty() || status < 200 || status >= 300) {
                                     const QString reason = err.isEmpty() ? tr("HTTP %1").arg(status) : err;
                                     guard->showErrorBanner(tr("拒绝任务 #%1 失败: %2").arg(tid, reason));

@@ -112,15 +112,41 @@ func (s *Server) lportfwdConnect(agentID string, connID uint64, target string) {
 
 	t := &lportfwdTarget{agentID: agentID, target: target, tcpConn: conn, lastActive: time.Now()}
 	key := lportfwdKey(agentID, connID)
+	allowed := s.lportFwdAllowed()
 	s.lportfwdMu.Lock()
-	// Duplicate connect for the same connID (replay/retry): close the existing
-	// leg first so its socket + read pump are not orphaned, keeping the map
-	// entry unique and preventing cross-talk on a reused connID.
-	if prev, exists := s.lportfwdTargets[key]; exists {
-		prev.tcpConn.Close()
+	// Re-check declaration and per-agent cap after dialing: concurrent
+	// connects or an agent disconnect/cleanup can race the 10s dial window.
+	declared := s.lportfwdDeclared != nil && s.lportfwdDeclared[agentID][target]
+	if !declared || !allowed {
+		s.lportfwdMu.Unlock()
+		_ = conn.Close()
+		s.socksEngine.enqueueLPortFwdFrame(agentID, socksFrame{ConnID: connID, Action: "lportfwd_close"})
+		return
+	}
+	prev, replacing := s.lportfwdTargets[key]
+	if !replacing {
+		activeForAgent := 0
+		for _, cur := range s.lportfwdTargets {
+			if cur.agentID == agentID {
+				activeForAgent++
+			}
+		}
+		if activeForAgent >= lportfwdMaxConnsPerAgent {
+			s.lportfwdMu.Unlock()
+			_ = conn.Close()
+			slog.Warn("lportfwd: at connection cap after dial, refusing", "agent_id", agentID, "cap", lportfwdMaxConnsPerAgent)
+			s.socksEngine.enqueueLPortFwdFrame(agentID, socksFrame{ConnID: connID, Action: "lportfwd_close"})
+			return
+		}
 	}
 	s.lportfwdTargets[key] = t
 	s.lportfwdMu.Unlock()
+	// Duplicate connect for the same connID (replay/retry): close the existing
+	// leg after swapping so its read pump sees our identity mismatch and does
+	// not tear down the replacement leg.
+	if replacing {
+		_ = prev.tcpConn.Close()
+	}
 
 	slog.Info("lportfwd: target connected", "agent_id", agentID, "conn", connID, "target", target)
 
@@ -131,7 +157,7 @@ func (s *Server) lportfwdConnect(agentID string, connID uint64, target string) {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("lportfwd read pump panicked", "agent_id", agentID, "conn", connID, "panic", r)
-				s.lportfwdClose(agentID, connID)
+				s.lportfwdCloseTarget(agentID, connID, t)
 			}
 		}()
 		buf := make([]byte, 16*1024)
@@ -150,12 +176,12 @@ func (s *Server) lportfwdConnect(agentID string, connID uint64, target string) {
 				s.lportfwdMu.Unlock()
 				if !ok {
 					slog.Warn("lportfwd: queue overflow, closing leg", "agent_id", agentID, "conn", connID)
-					s.lportfwdClose(agentID, connID)
+					s.lportfwdCloseTarget(agentID, connID, t)
 					return
 				}
 			}
 			if rerr != nil {
-				s.lportfwdClose(agentID, connID)
+				s.lportfwdCloseTarget(agentID, connID, t)
 				return
 			}
 		}
@@ -173,7 +199,7 @@ func (s *Server) lportfwdWrite(agentID string, connID uint64, data []byte) {
 	t.tcpConn.SetWriteDeadline(time.Now().Add(lportfwdWriteTimeout))
 	if _, err := t.tcpConn.Write(data); err != nil {
 		slog.Warn("lportfwd: write to target failed, closing", "conn", connID, "error", err)
-		s.lportfwdClose(t.agentID, connID)
+		s.lportfwdCloseTarget(t.agentID, connID, t)
 		return
 	}
 	t.tcpConn.SetWriteDeadline(time.Time{})
@@ -185,14 +211,26 @@ func (s *Server) lportfwdWrite(agentID string, connID uint64, data []byte) {
 }
 
 func (s *Server) lportfwdClose(agentID string, connID uint64) {
+	s.lportfwdCloseTarget(agentID, connID, nil)
+}
+
+// lportfwdCloseTarget tears down a tunneled leg. When expected is non-nil it
+// only removes and notifies if the map still points to expected, so a
+// superseded connection's exiting read pump cannot close its replacement.
+func (s *Server) lportfwdCloseTarget(agentID string, connID uint64, expected *lportfwdTarget) {
 	key := lportfwdKey(agentID, connID)
 	s.lportfwdMu.Lock()
 	t, ok := s.lportfwdTargets[key]
-	if ok {
+	if ok && (expected == nil || t == expected) {
 		delete(s.lportfwdTargets, key)
+	} else {
+		ok = false
 	}
 	s.lportfwdMu.Unlock()
 	if !ok {
+		if expected != nil {
+			_ = expected.tcpConn.Close()
+		}
 		return
 	}
 	_ = t.tcpConn.Close()

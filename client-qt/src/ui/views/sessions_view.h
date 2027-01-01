@@ -49,6 +49,7 @@ public:
     void setTopologyWidget(QWidget* widget);
     void selectBeaconById(const QString& id);
     QList<core::Beacon> selectedBeacons() const;
+    void resetForServerSwitch();
 
 public slots:
     void refreshBeacons();
@@ -116,6 +117,7 @@ private:
     QWidget* m_pendingTasksHost = nullptr;
     QList<core::Task> m_pendingTasks;
     bool m_tasksRefreshInFlight = false;
+    quint64 m_refreshGen = 0;
 
     QStackedWidget* m_stack = nullptr;
     QTableView* m_tableView = nullptr;

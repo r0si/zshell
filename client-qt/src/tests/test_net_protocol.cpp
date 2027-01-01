@@ -703,6 +703,38 @@ private slots:
         const ConnectionProfile cp{"prod", "https://10.0.0.1:8000", "op", false, "AA:BB", "client.p12"};
         QCOMPARE(ConnectionProfile::fromJson(cp.toJson()), cp);
     }
+
+    void stale401FromPreviousServerDoesNotEmitSessionExpired() {
+        MiniHttpServer serverA;
+        QVERIFY(serverA.start());
+        serverA.setHandler([](const MiniHttpServer::RecordedRequest&) -> QByteArray {
+            return httpResponse(401, "Unauthorized", R"({"error":"server A expired"})");
+        });
+
+        MiniHttpServer serverB;
+        QVERIFY(serverB.start());
+        serverB.setHandler([](const MiniHttpServer::RecordedRequest&) -> QByteArray {
+            return httpResponse(200, "OK", R"({"success":true})");
+        });
+
+        zshell::net::ApiClient api;
+        api.setBaseUrl(serverA.baseUrl());
+
+        QSignalSpy expiredSpy(&api, &zshell::net::TransportIface::sessionExpired);
+
+        bool reqADone = false;
+        api.get(QStringLiteral("/api/agents"), [&](const QByteArray&, int status, const QString&) {
+            QCOMPARE(status, 401);
+            reqADone = true;
+        });
+
+        // Switch server BEFORE Server A's 401 reply finishes.
+        api.setBaseUrl(serverB.baseUrl());
+
+        QTRY_VERIFY_WITH_TIMEOUT(reqADone, 3000);
+        // The stale 401 from Server A must NOT trigger sessionExpired() on Server B.
+        QCOMPARE(expiredSpy.count(), 0);
+    }
 };
 
 QTEST_MAIN(NetProtocolTest)

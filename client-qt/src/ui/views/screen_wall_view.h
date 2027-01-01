@@ -58,6 +58,7 @@ public:
     QStringList wallBeaconIds() const { return m_order; }
     // Short status text of the last refresh (for tests / the header line).
     QString statusText() const;
+    void resetForServerSwitch();
 
 public slots:
     // Rebuild the tile list from AppState's beacons and fetch a thumbnail for

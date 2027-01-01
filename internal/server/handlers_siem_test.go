@@ -451,6 +451,90 @@ func TestSIEMWebhookUpdateConfigAndStopRaceFree(t *testing.T) {
 	}
 }
 
+// TestSIEMWebhookBatchCapAndPromptStop verifies that the batch queue drops
+// oldest events above maxSIEMBatchSize and Stop() cancels an in-flight stalled
+// HTTP delivery promptly instead of blocking for client timeout + backoffs.
+func TestSIEMWebhookBatchCapAndPromptStop(t *testing.T) {
+	reqStarted := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reqStarted <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	sw := NewSIEMWebhook(nil, srv.URL, "tok", "")
+	defer sw.Stop()
+
+	for i := 0; i < maxSIEMBatchSize+25; i++ {
+		sw.Send(SIEMEvent{
+			Timestamp: time.Now(),
+			Action:    "login",
+			User:      fmt.Sprintf("u-%d", i),
+			Success:   true,
+		})
+	}
+	sw.batchMu.Lock()
+	gotLen := len(sw.batch)
+	firstUser := sw.batch[0].User
+	sw.batchMu.Unlock()
+	if gotLen != maxSIEMBatchSize {
+		t.Fatalf("batch len = %d, want %d", gotLen, maxSIEMBatchSize)
+	}
+	if firstUser != "u-25" {
+		t.Fatalf("oldest surviving user = %q, want u-25", firstUser)
+	}
+
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		sw.flush()
+	}()
+	select {
+	case <-reqStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled SIEM request never reached test server")
+	}
+
+	stopStart := time.Now()
+	sw.Stop()
+	if elapsed := time.Since(stopStart); elapsed > 2*time.Second {
+		t.Fatalf("Stop() stalled for %v on an in-flight SIEM request", elapsed)
+	}
+	select {
+	case <-flushDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight flush did not exit after Stop()")
+	}
+}
+
+// TestEventCorrelatorBoundsCardinality verifies that a high-cardinality burst
+// of distinct agent IDs cannot grow EventCorrelator maps beyond the cap.
+func TestEventCorrelatorBoundsCardinality(t *testing.T) {
+	ec := NewEventCorrelator()
+	now := time.Now()
+	for i := 0; i < maxCorrelatorEntries+150; i++ {
+		ec.ProcessEvent(SIEMEvent{
+			Timestamp: now.Add(time.Duration(i) * time.Microsecond),
+			Action:    "agent_elevated",
+			AgentID:   fmt.Sprintf("agent-%d", i),
+			Success:   true,
+		})
+	}
+	ec.mu.Lock()
+	winLen := len(ec.windows)
+	dedupLen := len(ec.dedup)
+	ec.mu.Unlock()
+	if winLen > maxCorrelatorEntries {
+		t.Fatalf("windows map grew to %d, want <= %d", winLen, maxCorrelatorEntries)
+	}
+	if dedupLen > maxCorrelatorEntries {
+		t.Fatalf("dedup map grew to %d, want <= %d", dedupLen, maxCorrelatorEntries)
+	}
+}
+
 // ── Small local helpers ─────────────────────────────────────────────────────
 
 func strconvOf(id uint) string {

@@ -428,27 +428,28 @@ func (s *Server) startExtraUDPListener(key string) error {
 	if err != nil {
 		return err
 	}
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = &udpPacketCloser{pc: pc}
-	s.extraListenersMu.Unlock()
+	closer := &udpPacketCloser{pc: pc}
+	if err := s.commitExtraListener(key, closer); err != nil {
+		return err
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer pc.Close()
+		defer func() {
+			_ = pc.Close()
+			s.removeExtraListenerIfMatch(key, closer)
+		}()
 		buf := make([]byte, maxUDPDatagramBytes)
 		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			default:
-			}
-			n, raddr, readErr := pc.ReadFrom(buf)
-			if readErr != nil {
+			if s.ctx != nil {
 				select {
 				case <-s.ctx.Done():
 					return
 				default:
 				}
+			}
+			n, raddr, readErr := pc.ReadFrom(buf)
+			if readErr != nil {
 				return
 			}
 			if n == 0 {

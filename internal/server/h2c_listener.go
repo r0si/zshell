@@ -62,7 +62,11 @@ func (l *H2CBeaconListener) Start() error {
 			slog.Error("H2C listener error", "addr", l.addr, "err", serveErr)
 		}
 		l.mu.Lock()
-		l.running = false
+		if l.srv == srv {
+			l.running = false
+			l.srv = nil
+			l.ln = nil
+		}
 		l.mu.Unlock()
 	}()
 	return nil
@@ -82,17 +86,23 @@ func (l *H2CBeaconListener) Addr() string {
 func (l *H2CBeaconListener) Stop() error {
 	l.mu.Lock()
 	srv := l.srv
+	ln := l.ln
+	l.srv = nil
+	l.ln = nil
+	l.running = false
 	l.mu.Unlock()
 	if srv == nil {
+		if ln != nil {
+			_ = ln.Close()
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := srv.Shutdown(ctx)
-	l.mu.Lock()
-	l.srv = nil
-	l.running = false
-	l.mu.Unlock()
+	if err != nil {
+		_ = srv.Close()
+	}
 	return err
 }
 
@@ -116,9 +126,9 @@ func (s *Server) startExtraH2CListener(key string) error {
 	if err := hl.Start(); err != nil {
 		return err
 	}
-	s.extraListenersMu.Lock()
-	s.extraListeners[key] = hl
-	s.extraListenersMu.Unlock()
+	if err := s.commitExtraListener(key, hl); err != nil {
+		return err
+	}
 	slog.Info("Extra H2C listener started", "addr", addr, "key", key)
 	return nil
 }

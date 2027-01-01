@@ -211,3 +211,30 @@ func TestAuditSpillIgnoresUnrelatedFiles(t *testing.T) {
 		t.Fatalf("the drain touched an unrelated file: %v", err)
 	}
 }
+
+// TestAuditSpillCorruptFileRecordsDroppedMetric verifies that an unreadable
+// spill file increments auditDropped (previously passed len(batch)==0) and is
+// quarantined as .bad.
+func TestAuditSpillCorruptFileRecordsDroppedMetric(t *testing.T) {
+	s := mustTenantServer(t)
+	dataDir := t.TempDir()
+	s.cfg.Server.DataDir = dataDir
+	spillDir := filepath.Join(dataDir, "audit-spill")
+	if err := os.MkdirAll(spillDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(spillDir, "spill-00000000000000000001-0001.json")
+	if err := os.WriteFile(badPath, []byte("{corrupt-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if recovered := s.drainAuditSpill(); recovered != 0 {
+		t.Fatalf("recovered = %d, want 0", recovered)
+	}
+	if dropped := s.auditDropped.Load(); dropped < 1 {
+		t.Fatalf("auditDropped = %d, want >= 1 for corrupt spill file", dropped)
+	}
+	if _, err := os.Stat(badPath + ".bad"); err != nil {
+		t.Fatalf("corrupt spill file was not moved aside to .bad: %v", err)
+	}
+}

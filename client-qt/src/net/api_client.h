@@ -81,13 +81,17 @@ private:
                      bool isMutation,
                      bool emitExpiredOn401,
                      ApiCallback cb);
-    void handleFinishedReply(QNetworkReply* reply, bool emitExpiredOn401, const ApiCallback& cb);
+    void handleFinishedReply(QNetworkReply* reply,
+                             bool emitExpiredOn401,
+                             quint64 connectionGen,
+                             const ApiCallback& cb);
     void notifyUnauthorizedOnce();
 
     QUrl m_baseUrl;
     QNetworkAccessManager* m_nam = nullptr;
     QNetworkCookieJar* m_cookieJar = nullptr;
     QHash<QString, QString> m_trustedFingerprints;
+    quint64 m_connectionGen = 0;
     bool m_sessionExpiredEmitted = false;
 
     bool m_hasClientCert = false;

@@ -118,6 +118,9 @@ ApiClient::ApiClient(QObject* parent)
 }
 
 void ApiClient::setBaseUrl(const QUrl& url) {
+    if (m_baseUrl != url) {
+        ++m_connectionGen;
+    }
     m_baseUrl = url;
     m_sessionExpiredEmitted = false;
 }
@@ -135,6 +138,9 @@ ApiClient::ConnectionSnapshot ApiClient::snapshotConnection() const {
 }
 
 void ApiClient::restoreConnection(const ConnectionSnapshot& snapshot) {
+    if (m_baseUrl != snapshot.baseUrl) {
+        ++m_connectionGen;
+    }
     m_baseUrl = snapshot.baseUrl;
     m_trustedFingerprints = snapshot.trustedFingerprints;
     m_hasClientCert = snapshot.hasClientCert;
@@ -392,9 +398,13 @@ void ApiClient::postRaw(const QString& path,
 QNetworkReply* ApiClient::getStream(const QString& path) {
     const QUrl url = resolveUrl(path);
     QNetworkRequest req = buildRequest(url, false);
+    const quint64 connGen = m_connectionGen;
 
     QNetworkReply* reply = m_nam->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, connGen]() {
+        if (connGen != m_connectionGen) {
+            return;
+        }
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status == 401) {
             notifyUnauthorizedOnce();
@@ -408,9 +418,13 @@ QNetworkReply* ApiClient::postSseStream(const QString& path, const QJsonValue& b
     QNetworkRequest req = buildRequest(url, true);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("Accept", "text/event-stream");
+    const quint64 connGen = m_connectionGen;
 
     QNetworkReply* reply = m_nam->post(req, serializeJsonValue(body));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, connGen]() {
+        if (connGen != m_connectionGen) {
+            return;
+        }
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status == 401) {
             notifyUnauthorizedOnce();
@@ -431,6 +445,7 @@ void ApiClient::sendRequest(const QByteArray& verb,
     if (!contentType.isEmpty()) {
         req.setHeader(QNetworkRequest::ContentTypeHeader, contentType);
     }
+    const quint64 connGen = m_connectionGen;
 
     QNetworkReply* reply = nullptr;
     if (verb == QByteArrayLiteral("GET")) {
@@ -445,19 +460,23 @@ void ApiClient::sendRequest(const QByteArray& verb,
         reply = m_nam->sendCustomRequest(req, verb, payload);
     }
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, emitExpiredOn401, cb = std::move(cb)]() {
-        handleFinishedReply(reply, emitExpiredOn401, cb);
-    });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, emitExpiredOn401, connGen, cb = std::move(cb)]() {
+                handleFinishedReply(reply, emitExpiredOn401, connGen, cb);
+            });
 }
 
-void ApiClient::handleFinishedReply(QNetworkReply* reply, bool emitExpiredOn401, const ApiCallback& cb) {
+void ApiClient::handleFinishedReply(QNetworkReply* reply,
+                                    bool emitExpiredOn401,
+                                    quint64 connectionGen,
+                                    const ApiCallback& cb) {
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray body = reply->readAll();
     const QNetworkReply::NetworkError netErr = reply->error();
     const QString netErrStr = reply->errorString();
     reply->deleteLater();
 
-    if (httpStatus == 401 && emitExpiredOn401) {
+    if (httpStatus == 401 && emitExpiredOn401 && connectionGen == m_connectionGen) {
         notifyUnauthorizedOnce();
     }
 

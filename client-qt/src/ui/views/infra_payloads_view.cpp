@@ -387,12 +387,27 @@ void InfraPayloadsView::syncListenersFromState() {
     }
 }
 
+void InfraPayloadsView::resetForServerSwitch() {
+    ++m_viewGen;
+    if (m_quickPollTimer) m_quickPollTimer->stop();
+    m_quickPollInFlight = false;
+    m_quickBuildId.clear();
+    m_quickFilename.clear();
+    if (m_quickBuildBtn) m_quickBuildBtn->setEnabled(true);
+    if (m_quickSaveBtn) m_quickSaveBtn->setEnabled(false);
+    setQuickStatus(QString());
+    if (m_listenersModel) m_listenersModel->removeRows(0, m_listenersModel->rowCount());
+    if (m_buildsModel) m_buildsModel->removeRows(0, m_buildsModel->rowCount());
+    clearErrorBanner();
+}
+
 void InfraPayloadsView::refreshListeners() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->get(QStringLiteral("/api/listeners"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载监听器失败：%1").arg(detail));
@@ -421,10 +436,11 @@ void InfraPayloadsView::refreshListeners() {
 
 void InfraPayloadsView::refreshBuilds() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->get(QStringLiteral("/builds?format=json"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("加载构建日志失败：%1").arg(detail));
@@ -654,12 +670,13 @@ void InfraPayloadsView::quickBuild() {
     m_quickFilename = filename;
     setQuickStatus(tr("快速构建：正在提交 %1/%2...").arg(fmt, arch));
 
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->postRaw(endpoint,
                    form.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
                    QStringLiteral("application/x-www-form-urlencoded"),
-                   [self, fmt](const QByteArray& body, int status, const QString& err) {
-                       if (!self) return;
+                   [self, fmt, gen](const QByteArray& body, int status, const QString& err) {
+                       if (!self || self->m_viewGen != gen) return;
                        self->m_quickBuildBtn->setEnabled(true);
                        if (status < 200 || status >= 300 || !err.isEmpty()) {
                            const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
@@ -710,10 +727,11 @@ void InfraPayloadsView::pollQuickBuild() {
     }
     m_quickPollInFlight = true;
     const QString bid = m_quickBuildId;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->get(QStringLiteral("/generate/builds/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(bid))),
-               [self, bid](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, bid, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    // Ignore a late poll response for a build that has since
                    // been replaced by a newer quick build.
                    if (self->m_quickBuildId != bid) {

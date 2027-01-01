@@ -455,11 +455,18 @@ void LiveDesktopClient::onSocketConnected() {
             const QString actualFp = formatCertSha256(peerCertFromSocket(m_socket));
             if (verifyTlsFingerprint(host, actualFp, m_apiClient->trustedFingerprints()) ==
                 TlsTrustDecision::FingerprintMismatch) {
+                const QString sid = m_sessionId;
                 m_error = QStringLiteral("实时桌面 TLS 指纹不匹配");
                 setStatus(QStringLiteral("error"));
                 resetLocal();
                 m_socketOpen = false;
                 m_socket->abort();
+                if (m_api && !sid.isEmpty() && !m_beaconId.isEmpty()) {
+                    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_beaconId));
+                    m_api->postJson(QStringLiteral("/agents/%1/webrtc/stop").arg(encodedId),
+                                    QJsonObject{{QStringLiteral("session_id"), sid}},
+                                    nullptr);
+                }
                 m_apiClient->reportTlsMismatch(host, expectedFp, actualFp);
                 emit sessionFailed(m_error);
                 return;
@@ -500,6 +507,7 @@ void LiveDesktopClient::onSocketSslErrors(const QList<QSslError>& errors) {
         m_socket->ignoreSslErrors(errors);
         return;
     }
+    const QString sid = m_sessionId;
     m_error = QStringLiteral("实时桌面 TLS 校验失败");
     setStatus(QStringLiteral("error"));
     // Clear the local session before aborting: the abort synchronously emits
@@ -508,6 +516,12 @@ void LiveDesktopClient::onSocketSslErrors(const QList<QSslError>& errors) {
     resetLocal();
     m_socketOpen = false;
     m_socket->abort();
+    if (m_api && !sid.isEmpty() && !m_beaconId.isEmpty()) {
+        const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_beaconId));
+        m_api->postJson(QStringLiteral("/agents/%1/webrtc/stop").arg(encodedId),
+                        QJsonObject{{QStringLiteral("session_id"), sid}},
+                        nullptr);
+    }
     if (decision == TlsTrustDecision::FingerprintMismatch) {
         m_apiClient->reportTlsMismatch(host, m_apiClient->lookupExpectedFingerprint(host), actualFp);
     } else {

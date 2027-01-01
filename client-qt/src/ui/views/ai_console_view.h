@@ -42,6 +42,7 @@ public:
     bool isToolApprovalVisible() const;
     void approvePendingTool(bool approved);
     QString renderedConversationText() const;
+    void resetForServerSwitch();
 
 public slots:
     void loadSessions();
@@ -121,6 +122,7 @@ private:
     QString m_streamingReasoning;
     QString m_activeRunId;
     quint64 m_sessionGen = 0;
+    quint64 m_viewGen = 0;
     bool m_streaming = false;
     bool m_approvalInFlight = false;
 

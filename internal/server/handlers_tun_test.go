@@ -206,3 +206,52 @@ func TestTunHandleAgentFrameNoPeerDrops(t *testing.T) {
 		t.Fatal("auto-create must still register the session")
 	}
 }
+
+// TestTunDrainDropsOversizePacketInsteadOfHeadOfLineBlocking proves a single
+// datagram larger than a low-MTU transport budget is dropped loudly instead of
+// requeueing at index 0 forever and stalling all subsequent packets.
+func TestTunDrainDropsOversizePacketInsteadOfHeadOfLineBlocking(t *testing.T) {
+	e := newTunEngine()
+	oversize := make([]byte, 1200)
+	small := []byte("hello-tun")
+	e.sessions["mtu"] = &tunSession{
+		agentID:      "mtu",
+		pending:      [][]byte{oversize, small},
+		pendingBytes: len(oversize) + len(small),
+	}
+
+	frames := e.drain("mtu", 512)
+	if len(frames) != 1 || string(frames[0].Data) != "hello-tun" {
+		t.Fatalf("drain returned %d frames (%+v), want only the small packet", len(frames), frames)
+	}
+	if rest := e.drain("mtu", 512); len(rest) != 0 {
+		t.Fatalf("oversize packet was requeued instead of dropped: %d frames remaining", len(rest))
+	}
+}
+
+// TestTunHandleAgentFrameDoesNotOverwriteLiveUDPSession verifies that racing
+// handleAgentFrame calls cannot clobber a live UDP helper session.
+func TestTunHandleAgentFrameDoesNotOverwriteLiveUDPSession(t *testing.T) {
+	e := newTunEngine()
+	const agentID = "tun-concurrent-up"
+	if _, err := e.startUDP(nil, agentID, "10.66.0.2/24", 0); err != nil {
+		t.Fatalf("startUDP: %v", err)
+	}
+	defer func() { _ = e.stop(agentID) }()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.handleAgentFrame(agentID, "tun_up", []byte("tun0"))
+			e.handleAgentFrame(agentID, "tun_data", []byte("pkt"))
+		}()
+	}
+	wg.Wait()
+
+	sess := e.get(agentID)
+	if sess == nil || sess.udpConn == nil {
+		t.Fatal("live UDP helper session was overwritten or lost")
+	}
+}

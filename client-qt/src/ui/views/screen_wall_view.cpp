@@ -515,6 +515,17 @@ void ScreenWallView::onScreenFrame(const QString& beaconId, const QByteArray& im
     onThumbnail(beaconId, pix);
 }
 
+void ScreenWallView::resetForServerSwitch() {
+    ++m_wallGen;
+    m_aggregateInFlight = false;
+    m_aggregatePendingForce = false;
+    m_pix.clear();
+    m_failed.clear();
+    m_errorText.clear();
+    clearErrorBanner();
+    reconcileTiles();
+}
+
 void ScreenWallView::onBeaconsReset() {
     ++m_wallGen;
     m_aggregateInFlight = false;

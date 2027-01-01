@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -38,30 +40,40 @@ func (l *ICMPBeaconListener) SetHandler(h func(agentID string, reqJSON []byte) [
 }
 
 func (l *ICMPBeaconListener) Start() error {
+	l.mu.Lock()
+	if l.started {
+		l.mu.Unlock()
+		return nil
+	}
 	conn, err := icmp.ListenPacket("ip4:icmp", l.addr)
 	if err != nil {
+		l.mu.Unlock()
 		return err
 	}
 	l.conn = conn
+	l.stop = make(chan struct{})
+	l.stopOne = sync.Once{}
+	l.started = true
+	stopCh := l.stop
+	l.wg.Add(2)
+	l.mu.Unlock()
+
 	slog.Info("ICMP C2 listener started", "addr", l.addr)
 
-	l.wg.Add(1)
-	l.started = true
 	go func() {
 		defer l.wg.Done()
-		l.serve()
+		l.serve(conn, stopCh)
 	}()
 	// Periodic sweep of expired fragment assemblies (same cadence as the DNS
 	// listener): lazy TTL sweeping alone lets a stopped flood pin its
 	// expired-but-unreaped entries in memory until the next Add.
-	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-l.stop:
+			case <-stopCh:
 				return
 			case <-ticker.C:
 				l.asm.GC()
@@ -71,12 +83,27 @@ func (l *ICMPBeaconListener) Start() error {
 	return nil
 }
 
+// IsRunning reports whether the ICMP listener is currently serving packets.
+func (l *ICMPBeaconListener) IsRunning() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.started && l.conn != nil
+}
+
 func (l *ICMPBeaconListener) Stop() {
-	if l.conn != nil {
-		l.conn.Close()
-	}
-	if l.started {
+	l.mu.Lock()
+	conn := l.conn
+	started := l.started
+	l.conn = nil
+	l.started = false
+	if started {
 		l.stopOne.Do(func() { close(l.stop) })
+	}
+	l.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if started {
 		l.wg.Wait()
 	}
 }
@@ -86,11 +113,19 @@ func (l *ICMPBeaconListener) Close() error {
 	return nil
 }
 
-func (l *ICMPBeaconListener) serve() {
+func (l *ICMPBeaconListener) serve(conn *icmp.PacketConn, stopCh <-chan struct{}) {
 	buf := make([]byte, 8192)
 	for {
-		n, peer, err := l.conn.ReadFrom(buf)
+		n, peer, err := conn.ReadFrom(buf)
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
 			if isTemporaryNetErr(err) {
 				continue
 			}
@@ -161,7 +196,7 @@ func (l *ICMPBeaconListener) serve() {
 			if err != nil {
 				continue
 			}
-			if _, err := l.conn.WriteTo(rb, peer); err != nil {
+			if _, err := conn.WriteTo(rb, peer); err != nil {
 				slog.Debug("ICMP write reply failed", "peer", peer, "err", err)
 			}
 		}

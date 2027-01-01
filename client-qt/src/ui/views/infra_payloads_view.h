@@ -48,6 +48,7 @@ public:
     QString quickBuildId() const { return m_quickBuildId; }
     /** Current quick-build status line text (read-only accessor for tests). */
     QString quickBuildStatusText() const;
+    void resetForServerSwitch();
 
 public slots:
     void refreshListeners();
@@ -112,6 +113,7 @@ private:
     QTimer* m_quickPollTimer = nullptr;
     bool m_quickPollInFlight = false;
     bool m_openingPayloadDialog = false;
+    quint64 m_viewGen = 0;
     QString m_quickBuildId;
     QString m_quickFilename;
 
