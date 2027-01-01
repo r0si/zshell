@@ -64,6 +64,30 @@ func TestControlLeaseExpiryAndTakeover(t *testing.T) {
 	}
 }
 
+// TestControlLeaseLazyEvictionOnClaim verifies that expired leases for
+// ephemeral agents are lazily evicted on subsequent claims instead of growing
+// s.controlLeases without bound.
+func TestControlLeaseLazyEvictionOnClaim(t *testing.T) {
+	s := &Server{}
+	start := time.Now()
+	for i := 0; i < 12; i++ {
+		if _, ok := s.claimControlAt(strings.Repeat("a", i+1), uint(i+1), "op", false, start); !ok {
+			t.Fatalf("claim %d failed", i)
+		}
+	}
+	later := start.Add(ControlLeaseTTL + 2*time.Second)
+	if _, ok := s.claimControlAt("fresh-agent", 99, "fresh", false, later); !ok {
+		t.Fatal("fresh claim failed")
+	}
+	s.controlMu.Lock()
+	remaining := len(s.controlLeases)
+	_, hasFresh := s.controlLeases["fresh-agent"]
+	s.controlMu.Unlock()
+	if remaining != 1 || !hasFresh {
+		t.Fatalf("remaining control leases = %d (hasFresh=%v), want 1", remaining, hasFresh)
+	}
+}
+
 // TestAgentControlAPI covers the read/take/release surface the console badge
 // uses, including "release by a non-holder is a no-op".
 func TestAgentControlAPI(t *testing.T) {

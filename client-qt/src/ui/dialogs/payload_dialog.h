@@ -207,6 +207,9 @@ private:
     QString m_rolloutSelectedStatus;
     QString m_rolloutStatusNote;
     bool m_rolloutActionBusy = false;
+    quint64 m_rolloutsGen = 0;
+    quint64 m_rolloutDetailGen = 0;
+    quint64 m_exportGen = 0;
     QFrame* m_errorBanner = nullptr;
     QLabel* m_errorLabel = nullptr;
     QTabWidget* m_tabs = nullptr;

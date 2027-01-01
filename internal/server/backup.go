@@ -487,7 +487,10 @@ func (bm *BackupManager) cleanupOldBackups() {
 	if err != nil {
 		return
 	}
+	bm.cleanupOldBackupsFromEntries(files)
+}
 
+func (bm *BackupManager) cleanupOldBackupsFromEntries(files []os.DirEntry) {
 	bm.removeStaleTempFiles(files)
 
 	keepCount := bm.retention()
@@ -495,7 +498,10 @@ func (bm *BackupManager) cleanupOldBackups() {
 
 	for _, file := range files {
 		if !file.IsDir() && filepath.Ext(file.Name()) == ".fbk" {
-			info, _ := file.Info()
+			info, err := file.Info()
+			if err != nil || info == nil {
+				continue
+			}
 			backupFiles = append(backupFiles, info)
 		}
 	}
@@ -542,7 +548,7 @@ func (bm *BackupManager) removeStaleTempFiles(files []os.DirEntry) {
 			continue
 		}
 		info, err := file.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
+		if err != nil || info == nil || !info.ModTime().Before(cutoff) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(bm.backupDir, name)); err != nil {

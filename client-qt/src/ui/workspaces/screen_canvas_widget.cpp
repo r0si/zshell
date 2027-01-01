@@ -74,6 +74,13 @@ void JpegDecodeWorker::submitFrame(const QByteArray& jpegBytes) {
     }
 }
 
+quint64 JpegDecodeWorker::clearPending() {
+    QMutexLocker lock(&m_mutex);
+    m_pendingJpeg.clear();
+    m_hasPending = false;
+    return ++m_generation;
+}
+
 void JpegDecodeWorker::setPaused(bool paused) {
     QMutexLocker lock(&m_mutex);
     m_paused = paused;
@@ -113,6 +120,7 @@ void JpegDecodeWorker::processPending() {
         }
 
         QByteArray bytes;
+        quint64 generation = 0;
         {
             QMutexLocker lock(&m_mutex);
             if (m_paused || !m_hasPending) {
@@ -122,16 +130,25 @@ void JpegDecodeWorker::processPending() {
             bytes = std::move(m_pendingJpeg);
             m_pendingJpeg.clear();
             m_hasPending = false;
+            generation = m_generation;
         }
 
         if (!bytes.isEmpty()) {
             const QImage img = QImage::fromData(bytes);
             if (!img.isNull()) {
+                bool stale = false;
                 {
                     QMutexLocker lock(&m_mutex);
-                    ++m_decodedCount;
+                    if (generation != m_generation) {
+                        stale = true;
+                    } else {
+                        ++m_decodedCount;
+                    }
                 }
-                emit frameDecoded(img);
+                if (!stale) {
+                    emit frameDecoded(img);
+                    emit frameDecodedWithGeneration(img, generation);
+                }
             }
         }
     }
@@ -148,7 +165,7 @@ ScreenCanvasWidget::ScreenCanvasWidget(QWidget* parent)
     setAttribute(Qt::WA_OpaquePaintEvent, true);
 
     m_worker->moveToThread(m_decodeThread);
-    connect(m_worker, &JpegDecodeWorker::frameDecoded,
+    connect(m_worker, &JpegDecodeWorker::frameDecodedWithGeneration,
             this, &ScreenCanvasWidget::onFrameDecoded);
     m_decodeThread->start();
     m_moveThrottleTimer.start();
@@ -231,12 +248,13 @@ void ScreenCanvasWidget::setInteractiveInputEnabled(bool enabled) {
 }
 
 void ScreenCanvasWidget::clearFrame() {
+    m_frameGeneration = m_worker ? m_worker->clearPending() : (m_frameGeneration + 1);
     m_currentFrame = QImage();
     update();
 }
 
-void ScreenCanvasWidget::onFrameDecoded(const QImage& image) {
-    if (image.isNull()) {
+void ScreenCanvasWidget::onFrameDecoded(const QImage& image, quint64 generation) {
+    if (generation != m_frameGeneration || image.isNull()) {
         return;
     }
     m_currentFrame = image;

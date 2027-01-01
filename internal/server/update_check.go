@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -151,7 +152,7 @@ func (s *Server) checkForUpdate() {
 	s.configMu.RLock()
 	repo := s.cfg.Server.UpdateCheckRepo
 	s.configMu.RUnlock()
-	latest, err := fetchLatestVersion(repo)
+	latest, err := fetchLatestVersionContext(s.ctx, repo)
 	s.updateState.mu.Lock()
 	s.updateState.CheckedAt = time.Now()
 	if err != nil {
@@ -192,13 +193,23 @@ func (s *Server) checkForUpdate() {
 // mistyped repository silently disabled every update check. The repository
 // endpoint disambiguates the two.
 func fetchLatestVersion(repo string) (string, error) {
+	return fetchLatestVersionContext(context.Background(), repo)
+}
+
+func fetchLatestVersionContext(ctx context.Context, repo string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := fmt.Sprintf(updateCheckURLFmt, repo)
 	client := ssrfSafeClient(&http.Client{Timeout: GitHubAPITimeout})
 
 	backoff := []time.Duration{time.Second, 3 * time.Second}
 	var lastErr error
 	for attempt := 0; attempt <= 2; attempt++ {
-		req, err := http.NewRequest("GET", url, nil)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 		if err != nil {
 			return "", fmt.Errorf("create request: %w", err)
 		}
@@ -207,16 +218,25 @@ func fetchLatestVersion(repo string) (string, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			lastErr = fmt.Errorf("github api: %w", err)
 			if attempt < 2 {
-				time.Sleep(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				timer := time.NewTimer(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return "", ctx.Err()
+				}
 				continue
 			}
 			return "", lastErr
 		}
 
-		defer resp.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		resp.Body.Close()
 		if err != nil {
 			return "", fmt.Errorf("read response: %w", err)
 		}
@@ -226,7 +246,7 @@ func fetchLatestVersion(repo string) (string, error) {
 			// and for "no such repository". Probe the repository so a
 			// mistyped update_check_repo is reported instead of silently
 			// reading as "you are up to date".
-			exists, probeErr := releaseRepoExists(repo)
+			exists, probeErr := releaseRepoExistsContext(ctx, repo)
 			if probeErr != nil {
 				return "", probeErr
 			}
@@ -238,7 +258,13 @@ func fetchLatestVersion(repo string) (string, error) {
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("github api status %d", resp.StatusCode)
 			if attempt < 2 && resp.StatusCode >= 500 {
-				time.Sleep(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				timer := time.NewTimer(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return "", ctx.Err()
+				}
 				continue
 			}
 			return "", lastErr
@@ -416,6 +442,8 @@ func (s *Server) handleHotUpdate(c *gin.Context) {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("recovered from panic", "err", r, "stack", string(debug.Stack()))
+				s.setUpdateProgress(updateStageFailed, 0, 0, 0, latest, fmt.Sprintf("hot update panicked: %v", r))
+				s.clearUpdateInFlight()
 			}
 		}()
 		if err := s.performHotUpdate(latest); err != nil {
@@ -501,7 +529,10 @@ func (s *Server) performHotUpdate(latest string) error {
 	}
 	s.setUpdateProgress(updateStageDownloading, 0, 0, 0, latest, "")
 
-	assets, err := fetchReleaseAssets(s.cfg.Server.UpdateCheckRepo, latest)
+	s.configMu.RLock()
+	repo := s.cfg.Server.UpdateCheckRepo
+	s.configMu.RUnlock()
+	assets, err := fetchReleaseAssetsContext(s.ctx, repo, latest)
 	if err != nil {
 		return fail(fmt.Errorf("fetch release assets: %w", err))
 	}
@@ -823,10 +854,13 @@ var (
 // releaseRepoExists reports whether the configured repository is reachable.
 // It is only consulted when the releases endpoint answers 404, so it costs
 // one request per failed check and never runs on the happy path.
-func releaseRepoExists(repo string) (bool, error) {
+func releaseRepoExistsContext(ctx context.Context, repo string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := fmt.Sprintf(releaseRepoURLFmt, repo)
 	client := ssrfSafeClient(&http.Client{Timeout: GitHubAPITimeout})
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return false, fmt.Errorf("create repository request: %w", err)
 	}
@@ -850,13 +884,23 @@ func releaseRepoExists(repo string) (bool, error) {
 
 // fetchReleaseAssets gets the asset list for a given tag
 func fetchReleaseAssets(repo, tag string) ([]GitHubAsset, error) {
+	return fetchReleaseAssetsContext(context.Background(), repo, tag)
+}
+
+func fetchReleaseAssetsContext(ctx context.Context, repo, tag string) ([]GitHubAsset, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	url := fmt.Sprintf(releaseAssetsURLFmt, repo, tag)
 	client := ssrfSafeClient(&http.Client{Timeout: GitHubAPITimeout})
 
 	backoff := []time.Duration{time.Second, 3 * time.Second}
 	var lastErr error
 	for attempt := 0; attempt <= 2; attempt++ {
-		req, err := http.NewRequest("GET", url, nil)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 		if err != nil {
 			return nil, fmt.Errorf("create request: %w", err)
 		}
@@ -865,16 +909,25 @@ func fetchReleaseAssets(repo, tag string) ([]GitHubAsset, error) {
 
 		resp, err := client.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = fmt.Errorf("github api: %w", err)
 			if attempt < 2 {
-				time.Sleep(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				timer := time.NewTimer(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				}
 				continue
 			}
 			return nil, lastErr
 		}
 
-		defer resp.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("read response: %w", err)
 		}
@@ -882,7 +935,13 @@ func fetchReleaseAssets(repo, tag string) ([]GitHubAsset, error) {
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("github api status %d", resp.StatusCode)
 			if attempt < 2 && resp.StatusCode >= 500 {
-				time.Sleep(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				timer := time.NewTimer(backoff[attempt]) // #nosec G602 -- guarded by attempt < 2, backoff has 2 entries
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				}
 				continue
 			}
 			return nil, lastErr

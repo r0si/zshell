@@ -53,6 +53,7 @@ type BuildCache struct {
 	hitCount         atomic.Int64
 	missCount        atomic.Int64
 	stopCh           chan struct{}
+	done             chan struct{}
 	stopOnce         sync.Once
 }
 
@@ -102,6 +103,7 @@ func NewBuildCache(config BuildCacheConfig) (*BuildCache, error) {
 		pendingPuts:      make(map[string]int64),
 		pendingPutDeltas: make(map[string]int64),
 		stopCh:           make(chan struct{}),
+		done:             make(chan struct{}),
 	}
 	if err := cache.loadFromDisk(); err != nil {
 		slog.Warn("Failed to load build cache from disk", "error", err)
@@ -276,9 +278,13 @@ func (c *BuildCache) Put(key, sourcePath string) error {
 		os.Remove(backupPath)
 		if err := os.Rename(old.OutputPath, backupPath); err != nil {
 			os.Remove(backupPath)
-			c.mu.Unlock()
-			c.rollbackPutLocked(key)
-			return fmt.Errorf("backup old cache file: %w", err)
+			if os.IsNotExist(err) {
+				backupPath = ""
+			} else {
+				c.mu.Unlock()
+				c.rollbackPutLocked(key)
+				return fmt.Errorf("backup old cache file: %w", err)
+			}
 		}
 	}
 	if err := replaceFile(tempPath, destPath); err != nil {
@@ -292,6 +298,10 @@ func (c *BuildCache) Put(key, sourcePath string) error {
 	}
 	if backupPath != "" {
 		_ = os.Remove(backupPath)
+	} else if old != nil && old.OutputPath != "" && old.OutputPath != destPath {
+		// Replacing a cache key with a different file extension on non-Windows
+		// publishes to a new path; remove the superseded file so it cannot leak.
+		c.removeInvalidEntryFile(old.OutputPath)
 	}
 	now := time.Now()
 	entry := &BuildCacheEntry{Key: key, OutputPath: destPath, CreatedAt: now, LastAccessed: now, Size: info.Size()}
@@ -554,19 +564,25 @@ func (c *BuildCache) removeInvalidEntryFile(path string) {
 	}
 }
 
-// Close stops the background expiration goroutine. It is safe to call
-// multiple times and on a zero-value or nil BuildCache.
+// Close stops the background expiration goroutine and waits for it to exit.
+// It is safe to call multiple times and on a zero-value or nil BuildCache.
 func (c *BuildCache) Close() {
 	if c == nil || c.stopCh == nil {
 		return
 	}
 	c.stopOnce.Do(func() {
 		close(c.stopCh)
+		if c.done != nil {
+			<-c.done
+		}
 	})
 }
 
 // cleanupLoop periodically cleans up expired entries until Close is called.
 func (c *BuildCache) cleanupLoop() {
+	if c.done != nil {
+		defer close(c.done)
+	}
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 

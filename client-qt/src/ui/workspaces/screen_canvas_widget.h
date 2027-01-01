@@ -37,6 +37,7 @@ public:
     ~JpegDecodeWorker() override = default;
 
     void submitFrame(const QByteArray& jpegBytes);
+    quint64 clearPending();
     void setPaused(bool paused);
     bool isPaused() const;
 
@@ -46,6 +47,7 @@ public:
 
 signals:
     void frameDecoded(QImage image);
+    void frameDecodedWithGeneration(QImage image, quint64 generation);
 
 private slots:
     void processPending();
@@ -56,6 +58,7 @@ private:
     bool m_hasPending = false;
     bool m_scheduled = false;
     bool m_paused = false;
+    quint64 m_generation = 0;
     int m_decodedCount = 0;
     int m_droppedCount = 0;
 };
@@ -102,13 +105,14 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
 
 private slots:
-    void onFrameDecoded(const QImage& image);
+    void onFrameDecoded(const QImage& image, quint64 generation);
 
 private:
     static QString mapQtKeyToRemoteKey(const QKeyEvent* event);
 
     QThread* m_decodeThread = nullptr;
     JpegDecodeWorker* m_worker = nullptr;
+    quint64 m_frameGeneration = 0;
     QImage m_currentFrame;
     bool m_interactiveInputEnabled = false;
     int m_lastTilePaintCount = 0;

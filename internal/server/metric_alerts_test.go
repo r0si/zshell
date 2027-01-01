@@ -102,3 +102,35 @@ func TestMetricAlertLoopDisabledWithoutConfig(t *testing.T) {
 	s.cfg.Monitoring.AlertsEnabled = true
 	s.startMetricAlertLoop() // starts cleanly
 }
+
+// TestMetricAlertEvaluateAndFireNilEventManagerAndConcurrentReload verifies
+// that evaluateAndFire handles a nil eventManager without panicking and that
+// concurrent evaluate() vs config reload of Monitoring is race-free.
+func TestMetricAlertEvaluateAndFireNilEventManagerAndConcurrentReload(t *testing.T) {
+	s, engine, _ := metricAlertTestServer(t)
+	s.metrics.AgentsTotal.Set(2)
+	s.metrics.AgentsOnline.Set(0)
+	s.metrics.TasksPending.Set(150)
+	s.cfg.Monitoring.TaskFailureRateMaxPct = 50
+	s.cfg.Monitoring.FailureWindowMinutes = 10
+	s.cfg.Monitoring.FailureMinSamples = 20
+
+	// Must not panic when eventManager is nil.
+	engine.evaluateAndFire(s)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50; i++ {
+			s.configMu.Lock()
+			s.cfg.Monitoring.TaskFailureRateMaxPct = float64(40 + i%20)
+			s.cfg.Monitoring.FailureWindowMinutes = 5 + i%10
+			s.cfg.Monitoring.FailureMinSamples = 10 + i%10
+			s.configMu.Unlock()
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		_ = engine.evaluate(s)
+	}
+	<-done
+}

@@ -41,6 +41,7 @@ func (s *Server) runPeriodicCleanup() {
 			// otherwise a stopped fragment flood pins its tables for a day.
 			udpFragments.GC()
 			gcTransportMigrations()
+			s.sweepExpiredControlLeases()
 		case <-ticker.C:
 			s.cleanupOldData()
 		}

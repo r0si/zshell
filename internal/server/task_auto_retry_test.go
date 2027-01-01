@@ -67,3 +67,17 @@ func TestAutoRetryOnlyReadOnlyTasks(t *testing.T) {
 		t.Fatalf("task_auto_retry rows = %d, want 1", audited)
 	}
 }
+
+// TestCreateRetryTaskWithNilContext ensures createRetryTask falls back to
+// context.Background() when Server.ctx is nil instead of panicking.
+func TestCreateRetryTaskWithNilContext(t *testing.T) {
+	server := mustTenantServer(t)
+	server.ctx = nil
+	if err := server.db.Create(&db.Implant{ID: "a-nil-ctx", TenantID: 1, Hostname: "web-nil", Status: "online"}).Error; err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	retryID, created := server.maybeAutoRetryTask(1, "a-nil-ctx", "ps", "ps", "", "op", 0, 1)
+	if !created || retryID == 0 {
+		t.Fatalf("retry with nil s.ctx failed: created=%v id=%d", created, retryID)
+	}
+}

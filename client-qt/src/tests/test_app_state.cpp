@@ -296,6 +296,17 @@ private slots:
         QCOMPARE(api.baseUrl(), QUrl(QStringLiteral("https://original.local:8443")));
         QCOMPARE(api.lookupExpectedFingerprint(QStringLiteral("original.local")),
                  QStringLiteral("AA:BB:CC:DD"));
+
+        // Destroying ConnectDialog after reject() must not call restoreConnection()
+        // a second time and overwrite a newer URL set on ApiClient.
+        {
+            zshell::ui::ConnectDialog dlg2(&api, &launcher);
+            api.setBaseUrl(QUrl(QStringLiteral("http://127.0.0.1:2")));
+            dlg2.reject();
+            QCOMPARE(api.baseUrl(), QUrl(QStringLiteral("https://original.local:8443")));
+            api.setBaseUrl(QUrl(QStringLiteral("https://switched-later.local:8443")));
+        }
+        QCOMPARE(api.baseUrl(), QUrl(QStringLiteral("https://switched-later.local:8443")));
     }
 };
 

@@ -87,7 +87,7 @@ func (e *metricAlertEngine) evaluate(s *Server) []metricAlertHit {
 			Detail: fmt.Sprintf("pending tasks %d > threshold %d", int(pending), mon.TasksPendingMax),
 		})
 	}
-	if hit, ok := s.evaluateTaskFailureRate(s.cfg); ok {
+	if hit, ok := s.evaluateTaskFailureRateParams(mon.TaskFailureRateMaxPct, mon.FailureWindowMinutes, mon.FailureMinSamples); ok {
 		candidates = append(candidates, hit)
 	}
 
@@ -121,11 +121,13 @@ func (e *metricAlertEngine) evaluateAndFire(s *Server) {
 				Severity: "warning",
 			})
 		}
-		s.eventManager.Emit(Event{
-			Type:      EventAlertTriggered,
-			Timestamp: time.Now(),
-			Data:      map[string]interface{}{"rule": hit.Rule, "detail": hit.Detail},
-		})
+		if s.eventManager != nil {
+			s.eventManager.Emit(Event{
+				Type:      EventAlertTriggered,
+				Timestamp: time.Now(),
+				Data:      map[string]interface{}{"rule": hit.Rule, "detail": hit.Detail},
+			})
+		}
 		s.triggerWebhooks(Event{
 			Type:      EventAlertTriggered,
 			Timestamp: time.Now(),
@@ -138,14 +140,33 @@ func (e *metricAlertEngine) evaluateAndFire(s *Server) {
 // the configured look-back window. Returns ok=false when below the minimum
 // sample count (silence beats noise) or on query errors.
 func (s *Server) evaluateTaskFailureRate(cfg *config.Config) (metricAlertHit, bool) {
-	if cfg == nil || cfg.Monitoring.TaskFailureRateMaxPct <= 0 || s.db == nil {
+	if cfg == nil {
 		return metricAlertHit{}, false
 	}
-	window := time.Duration(cfg.Monitoring.FailureWindowMinutes) * time.Minute
+	var maxPct float64
+	var windowMinutes, minSamples int
+	if s != nil && cfg == s.cfg {
+		s.configMu.RLock()
+		maxPct = cfg.Monitoring.TaskFailureRateMaxPct
+		windowMinutes = cfg.Monitoring.FailureWindowMinutes
+		minSamples = cfg.Monitoring.FailureMinSamples
+		s.configMu.RUnlock()
+	} else {
+		maxPct = cfg.Monitoring.TaskFailureRateMaxPct
+		windowMinutes = cfg.Monitoring.FailureWindowMinutes
+		minSamples = cfg.Monitoring.FailureMinSamples
+	}
+	return s.evaluateTaskFailureRateParams(maxPct, windowMinutes, minSamples)
+}
+
+func (s *Server) evaluateTaskFailureRateParams(maxPct float64, windowMinutes, minSamples int) (metricAlertHit, bool) {
+	if s == nil || maxPct <= 0 || s.db == nil {
+		return metricAlertHit{}, false
+	}
+	window := time.Duration(windowMinutes) * time.Minute
 	if window <= 0 {
 		window = 10 * time.Minute
 	}
-	minSamples := cfg.Monitoring.FailureMinSamples
 	if minSamples <= 0 {
 		minSamples = 20
 	}
@@ -163,13 +184,13 @@ func (s *Server) evaluateTaskFailureRate(cfg *config.Config) (metricAlertHit, bo
 		return metricAlertHit{}, false
 	}
 	pct := float64(failed) / float64(total) * 100
-	if pct <= cfg.Monitoring.TaskFailureRateMaxPct {
+	if pct <= maxPct {
 		return metricAlertHit{}, false
 	}
 	return metricAlertHit{
 		Rule: "task_failure_rate",
 		Detail: fmt.Sprintf("task failure rate %.1f%% (%d/%d over %dm) > threshold %.0f%%",
-			pct, failed, total, cfg.Monitoring.FailureWindowMinutes, cfg.Monitoring.TaskFailureRateMaxPct),
+			pct, failed, total, windowMinutes, maxPct),
 	}, true
 }
 
@@ -192,6 +213,11 @@ func (s *Server) startMetricAlertLoop() { // config-lock: boot, all cfg reads ca
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("Metric alert loop panicked", "recover", r)
+			}
+		}()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {

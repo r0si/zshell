@@ -140,16 +140,17 @@ void postSelected(QWidget* dialogParent,
                   const PostSpec& spec,
                   const InteractionNotice& onSuccess,
                   const InteractionNotice& onError) {
-    Q_UNUSED(dialogParent);
     if (!api || beacon.id.isEmpty()) {
         return;
     }
-    QPointer<QObject> guard(api);
+    QPointer<QObject> apiGuard(api);
+    const bool hasParent = (dialogParent != nullptr);
+    QPointer<QWidget> parentGuard(dialogParent);
     const QString label = spec.label;
     api->postJson(encodedAgentPath(beacon.id, spec.path),
                   spec.payload,
-                  [guard, label, onSuccess, onError](const QByteArray& body, int status, const QString& err) {
-                      if (!guard) {
+                  [apiGuard, hasParent, parentGuard, label, onSuccess, onError](const QByteArray& body, int status, const QString& err) {
+                      if (!apiGuard || (hasParent && !parentGuard)) {
                           return;
                       }
                       if (!err.isEmpty() || status < 200 || status >= 300) {

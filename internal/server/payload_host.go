@@ -35,8 +35,9 @@ type payloadHost struct {
 	// is then a no-op.
 	events *payloadEventLog
 
-	srv *http.Server
-	ln  net.Listener
+	srv  *http.Server
+	ln   net.Listener
+	done chan struct{}
 }
 
 // StartPayloadHost binds the dedicated payload-hosting listener when
@@ -67,6 +68,7 @@ func (s *Server) StartPayloadHost() {
 	key := s.payloadHostKey(serverCfg.DataDir)
 	ttl := time.Duration(cfg.URLTTLHours) * time.Hour
 	host := payloadHostFromConfig(cfg.Host, addr)
+	s.StopPayloadHost()
 	ph := &payloadHost{
 		addr:       addr,
 		publicHost: host,
@@ -76,6 +78,7 @@ func (s *Server) StartPayloadHost() {
 		decoyTitle: cfg.DecoyTitle,
 		payloadDir: filepath.Join(dir, "payloads"),
 		events:     &s.payloadEvents,
+		done:       make(chan struct{}),
 	}
 	mux := http.HandlerFunc(ph.serveHTTP)
 	ln, err := net.Listen("tcp", addr)
@@ -92,14 +95,26 @@ func (s *Server) StartPayloadHost() {
 		IdleTimeout:       60 * time.Second,
 	}
 	s.payloadHostMu.Lock()
+	prev := s.payloadHostSrv
 	s.payloadHostSrv = ph
+	s.wg.Add(1)
 	s.payloadHostMu.Unlock()
 	go func() {
+		defer s.wg.Done()
+		defer close(ph.done)
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("payload_host panicked", "recover", r)
+			}
+		}()
 		slog.Info("payload_host listening", "addr", ln.Addr().String(), "prefix", prefix)
 		if serveErr := ph.srv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			slog.Error("payload_host server stopped", "err", serveErr)
 		}
 	}()
+	if prev != nil {
+		stopPayloadHostInstance(prev)
+	}
 }
 
 // StopPayloadHost closes the dedicated listener during shutdown.
@@ -108,13 +123,23 @@ func (s *Server) StopPayloadHost() {
 	ph := s.payloadHostSrv
 	s.payloadHostSrv = nil
 	s.payloadHostMu.Unlock()
-	if ph != nil && ph.srv != nil {
+	stopPayloadHostInstance(ph)
+}
+
+func stopPayloadHostInstance(ph *payloadHost) {
+	if ph == nil {
+		return
+	}
+	if ph.srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = ph.srv.Shutdown(ctx)
-		if ph.ln != nil {
-			_ = ph.ln.Close()
-		}
+	}
+	if ph.ln != nil {
+		_ = ph.ln.Close()
+	}
+	if ph.done != nil {
+		<-ph.done
 	}
 }
 

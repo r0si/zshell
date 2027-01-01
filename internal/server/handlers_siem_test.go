@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -456,14 +457,20 @@ func TestSIEMWebhookUpdateConfigAndStopRaceFree(t *testing.T) {
 // HTTP delivery promptly instead of blocking for client timeout + backoffs.
 func TestSIEMWebhookBatchCapAndPromptStop(t *testing.T) {
 	reqStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case reqStarted <- struct{}{}:
 		default:
 		}
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
 	}))
 	defer srv.Close()
+	defer close(release)
 
 	sw := NewSIEMWebhook(nil, srv.URL, "tok", "")
 	defer sw.Stop()

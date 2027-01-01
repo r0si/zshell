@@ -90,9 +90,11 @@ ConnectDialog::ConnectDialog(zshell::net::ApiClient* apiClient,
 ConnectDialog::~ConnectDialog() {
     if (result() != QDialog::Accepted) {
         if (m_localLaunchInFlight && m_launcher) {
+            m_localLaunchInFlight = false;
             m_launcher->stopGracefully(2000);
         }
-        if (m_apiClient) {
+        if (m_apiClient && !m_restoredPrevConnection) {
+            m_restoredPrevConnection = true;
             m_apiClient->restoreConnection(m_prevApiSnapshot);
         }
     }
@@ -105,7 +107,8 @@ void ConnectDialog::reject() {
     }
     m_remoteLoginInFlight = false;
     ++m_loginAttemptId;
-    if (m_apiClient) {
+    if (m_apiClient && !m_restoredPrevConnection) {
+        m_restoredPrevConnection = true;
         m_apiClient->restoreConnection(m_prevApiSnapshot);
     }
     QDialog::reject();
@@ -503,6 +506,8 @@ void ConnectDialog::onStartLocalClicked() {
 
     m_localLaunchInFlight = true;
     m_remoteLoginInFlight = false;
+    m_restoredPrevConnection = false;
+    ++m_loginAttemptId;
     setBusy(true, tr("正在启动本地 Teamserver 并等待回环接口就绪..."));
     m_launcher->startLocalServer(exePath, dataDir);
 }
@@ -513,6 +518,7 @@ void ConnectDialog::onLauncherReady(const QUrl& url) {
     }
 
     const QPointer<ConnectDialog> self(this);
+    const int attemptId = m_loginAttemptId;
     m_apiClient->clearClientCertificate();
     const QString loopbackFp = m_launcher ? m_launcher->loopbackCertFingerprint() : QString();
     if (!loopbackFp.isEmpty()) {
@@ -520,8 +526,8 @@ void ConnectDialog::onLauncherReady(const QUrl& url) {
     }
     m_apiClient->setBaseUrl(url);
     m_apiClient->get(QStringLiteral("/api/me"),
-                     [self, url](const QByteArray&, int status, const QString& err) {
-                         if (!self || !self->m_localLaunchInFlight) {
+                     [self, url, attemptId](const QByteArray&, int status, const QString& err) {
+                         if (!self || !self->m_localLaunchInFlight || self->m_loginAttemptId != attemptId) {
                              return;
                          }
                          self->m_localLaunchInFlight = false;
@@ -663,6 +669,7 @@ void ConnectDialog::onConnectRemoteClicked() {
 
 void ConnectDialog::startRemoteLogin() {
     m_remoteLoginInFlight = true;
+    m_restoredPrevConnection = false;
     const int attemptId = ++m_loginAttemptId;
     const QPointer<ConnectDialog> self(this);
     m_apiClient->setBaseUrl(m_pendingRemoteUrl);

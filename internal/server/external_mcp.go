@@ -53,6 +53,7 @@ type mcpServer struct {
 	inFlight  atomic.Int64
 	srv       *http.Server
 	ln        net.Listener
+	done      chan struct{}
 	auditMu   sync.Mutex
 	startedAt time.Time
 }
@@ -105,6 +106,7 @@ func (s *Server) StartMCPServer() {
 		slog.Error("mcp.enabled is true but mcp.token is empty; external MCP listener refused to start")
 		return
 	}
+	s.StopMCPServer()
 	m := &mcpServer{
 		server:    s,
 		addr:      addr,
@@ -112,6 +114,7 @@ func (s *Server) StartMCPServer() {
 		origins:   append([]string(nil), cfg.Origins...),
 		rate:      cfg.RatePerMin,
 		maxConc:   cfg.MaxConcurrent,
+		done:      make(chan struct{}),
 		startedAt: time.Now(),
 	}
 	if m.rate <= 0 {
@@ -162,9 +165,13 @@ func (s *Server) StartMCPServer() {
 		IdleTimeout:       60 * time.Second,
 	}
 	s.mcpMu.Lock()
+	prev := s.mcpSrv
 	s.mcpSrv = m
+	s.wg.Add(1)
 	s.mcpMu.Unlock()
 	go func() {
+		defer s.wg.Done()
+		defer close(m.done)
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("mcp listener panicked", "recover", r)
@@ -175,6 +182,9 @@ func (s *Server) StartMCPServer() {
 			slog.Error("mcp listener stopped", "err", serveErr)
 		}
 	}()
+	if prev != nil {
+		stopMCPServerInstance(prev)
+	}
 }
 
 // StopMCPServer closes the dedicated MCP listener during shutdown.
@@ -183,17 +193,27 @@ func (s *Server) StopMCPServer() {
 	m := s.mcpSrv
 	s.mcpSrv = nil
 	s.mcpMu.Unlock()
-	if m != nil && m.srv != nil {
+	stopMCPServerInstance(m)
+}
+
+func stopMCPServerInstance(m *mcpServer) {
+	if m == nil {
+		return
+	}
+	if m.srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := m.srv.Shutdown(ctx); err != nil {
 			slog.Warn("mcp shutdown timed out", "err", err)
 		}
-		if m.ln != nil {
-			if err := m.ln.Close(); err != nil && !isClosedNetErr(err) {
-				slog.Warn("mcp listener close failed", "err", err)
-			}
+	}
+	if m.ln != nil {
+		if err := m.ln.Close(); err != nil && !isClosedNetErr(err) {
+			slog.Warn("mcp listener close failed", "err", err)
 		}
+	}
+	if m.done != nil {
+		<-m.done
 	}
 }
 

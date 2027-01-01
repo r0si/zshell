@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -158,5 +159,29 @@ func TestWebRTCTURNUsesConfiguredRealmFallback(t *testing.T) {
 func TestDetectLocalIPv4(t *testing.T) {
 	if got := detectLocalIPv4(); got == "" {
 		t.Fatal("detectLocalIPv4 returned empty")
+	}
+}
+
+// TestWebRTCEnsureTURNRetriesAfterTransientFailure verifies that a transient
+// TURN startup failure is not permanently cached and a subsequent attempt
+// succeeds once configuration/port state is valid.
+func TestWebRTCEnsureTURNRetriesAfterTransientFailure(t *testing.T) {
+	cfg := testWebRTCConfig()
+	cfg.WebRTC.PublicIP = "not-an-ip"
+	cfg.WebRTC.TurnAddr = "127.0.0.1:0"
+	var mu sync.RWMutex
+	h := newWebRTCHubWithLock(cfg, &mu)
+	defer h.close()
+
+	if err := h.ensureTURN(); err == nil {
+		t.Fatal("expected invalid public_ip to fail ensureTURN")
+	}
+
+	mu.Lock()
+	cfg.WebRTC.PublicIP = "127.0.0.1"
+	mu.Unlock()
+
+	if err := h.ensureTURN(); err != nil {
+		t.Fatalf("ensureTURN did not recover after transient failure: %v", err)
 	}
 }

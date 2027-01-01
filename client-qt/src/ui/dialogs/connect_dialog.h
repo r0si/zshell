@@ -103,6 +103,7 @@ private:
 
     bool m_localLaunchInFlight = false;
     bool m_remoteLoginInFlight = false;
+    bool m_restoredPrevConnection = false;
     int m_loginAttemptId = 0;
 
     bool m_awaitingTofuDecision = false;

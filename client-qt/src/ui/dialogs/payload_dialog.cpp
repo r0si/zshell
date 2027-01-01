@@ -736,13 +736,14 @@ void PayloadDialog::populateModules(const QJsonArray& modules) {
 
 void PayloadDialog::refreshRollouts() {
     if (!m_api) return;
+    const quint64 gen = ++m_rolloutsGen;
     if (m_refreshRolloutsBtn) m_refreshRolloutsBtn->setEnabled(false);
     if (m_rolloutStatusLabel) m_rolloutStatusLabel->setText(tr("正在加载 Rollouts..."));
     updateRolloutControls();
     QPointer<PayloadDialog> self(this);
     m_api->get(QStringLiteral("/api/rollouts"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_rolloutsGen != gen) return;
                    if (self->m_refreshRolloutsBtn) self->m_refreshRolloutsBtn->setEnabled(true);
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
@@ -905,11 +906,12 @@ void PayloadDialog::rollbackSelectedRollout() { postRolloutAction(QStringLiteral
 void PayloadDialog::loadRolloutDetail() {
     if (!m_api || m_rolloutSelectedId.isEmpty() || !m_rolloutAssignmentsTable) return;
     const QString id = m_rolloutSelectedId;
+    const quint64 gen = ++m_rolloutDetailGen;
     if (m_rolloutAssignmentsLabel) m_rolloutAssignmentsLabel->setText(tr("正在读取 Rollout %1 的分配...").arg(id));
     QPointer<PayloadDialog> self(this);
     m_api->get(QStringLiteral("/api/rollouts/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
-               [self, id](const QByteArray& body, int status, const QString& err) {
-                   if (!self || !self->m_rolloutAssignmentsTable) return;
+               [self, id, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || !self->m_rolloutAssignmentsTable || self->m_rolloutDetailGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        if (self->m_rolloutAssignmentsLabel) self->m_rolloutAssignmentsLabel->setText(tr("加载 Rollout 分配失败：%1").arg(detail));
@@ -1319,7 +1321,10 @@ void PayloadDialog::requestBuildPayload(const QString& continuation) {
     m_fetchingBuildPayload = true;
     m_autoPayloadContinuation = continuation;
     if (continuation == QLatin1String("kit") && m_kitGenerateBtn) m_kitGenerateBtn->setEnabled(false);
-    if (continuation.startsWith(QLatin1String("export:")) && m_kitExportSaveBtn) m_kitExportSaveBtn->setEnabled(false);
+    if (continuation.startsWith(QLatin1String("export:"))) {
+        if (m_kitExportBtn) m_kitExportBtn->setEnabled(false);
+        if (m_kitExportSaveBtn) m_kitExportSaveBtn->setEnabled(false);
+    }
     QPointer<PayloadDialog> self(this);
     m_api->get(QStringLiteral("/generate/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(buildId))),
                [self, buildId, continuation](const QByteArray& body, int status, const QString& err) {
@@ -1327,6 +1332,7 @@ void PayloadDialog::requestBuildPayload(const QString& continuation) {
                    self->m_fetchingBuildPayload = false;
                    self->m_autoPayloadContinuation.clear();
                    if (self->m_kitGenerateBtn) self->m_kitGenerateBtn->setEnabled(true);
+                   if (self->m_kitExportBtn) self->m_kitExportBtn->setEnabled(true);
                    if (self->m_lastBuildId != buildId) {
                        // A newer build was submitted while this artifact was in flight;
                        // never feed a stale artifact into the kit or wrapper export.
@@ -1532,12 +1538,15 @@ void PayloadDialog::exportDelivery() {
         body.insert(QStringLiteral("data_b64"), QString::fromLatin1(m_kitPayloadBytes.toBase64()));
     }
     clearErrorBanner();
+    const quint64 gen = ++m_exportGen;
+    if (m_kitExportBtn) m_kitExportBtn->setEnabled(false);
     if (m_kitExportSaveBtn) m_kitExportSaveBtn->setEnabled(false);
     setKitStatus(tr("正在生成 %1...").arg(fmt.toUpper()));
     QPointer<PayloadDialog> self(this);
     m_api->postJson(QStringLiteral("/generate/delivery"), body,
-                    [self, fmt](const QByteArray& resp, int status, const QString& err) {
-                        if (!self) return;
+                    [self, fmt, gen](const QByteArray& resp, int status, const QString& err) {
+                        if (!self || self->m_exportGen != gen) return;
+                        if (self->m_kitExportBtn) self->m_kitExportBtn->setEnabled(true);
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             self->setKitStatus(tr("生成 %1 失败：%2").arg(fmt.toUpper(), detail));

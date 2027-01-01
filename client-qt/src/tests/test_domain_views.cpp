@@ -98,6 +98,10 @@ public:
 
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST_JSON"), path, {}, body});
+        if (deferPosts) {
+            deferredPosts.append({path, std::move(cb)});
+            return;
+        }
         if (cb) {
             if (routes.contains(path)) {
                 const auto& r = routes[path];
@@ -105,6 +109,18 @@ public:
             } else {
                 cb(QByteArrayLiteral("{\"success\":true}"), defaultPostStatus, defaultPostError);
             }
+        }
+    }
+
+    void flushDeferredPost(int index) {
+        if (index < 0 || index >= deferredPosts.size()) return;
+        const auto item = deferredPosts.at(index);
+        if (!item.cb) return;
+        if (routes.contains(item.path)) {
+            const auto& r = routes[item.path];
+            item.cb(r.body, r.status, r.error);
+        } else {
+            item.cb(QByteArrayLiteral("{\"success\":true}"), defaultPostStatus, defaultPostError);
         }
     }
 
@@ -153,6 +169,8 @@ public:
     QString defaultPostError;
     bool deferGets = false;
     QList<DeferredGet> deferredGets;
+    bool deferPosts = false;
+    QList<DeferredGet> deferredPosts;
     QList<RecordedRequest> requests;
 
 private:
@@ -2924,6 +2942,72 @@ private slots:
 
         wallView.resetForServerSwitch();
         QVERIFY(!wallView.hasThumbnail(b.id));
+    }
+
+    void payloadDialogRolloutDetailAndExportGuards() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/generate/modules")] = {
+            QByteArrayLiteral("{\"modules\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/api/rollouts")] = {
+            QByteArrayLiteral("{\"rollouts\":[{\"id\":\"ro-1\",\"name\":\"Wave1\",\"status\":\"running\",\"current_wave\":1,\"max_failure_percent\":20,\"auto_rollback\":true,\"created_at\":\"2026-01-01\"},{\"id\":\"ro-2\",\"name\":\"Wave2\",\"status\":\"running\",\"current_wave\":1,\"max_failure_percent\":20,\"auto_rollback\":true,\"created_at\":\"2026-01-02\"}]}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/rollouts/ro-1")] = {
+            QByteArrayLiteral("{\"assignments\":[{\"wave\":1,\"agent_id\":\"a-old\",\"status\":\"failed\",\"from_version\":\"1\",\"target_version\":\"2\",\"detail\":\"old\"}]}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/rollouts/ro-2")] = {
+            QByteArrayLiteral("{\"assignments\":[{\"wave\":1,\"agent_id\":\"a-new-1\",\"status\":\"succeeded\",\"from_version\":\"1\",\"target_version\":\"2\",\"detail\":\"ok\"},{\"wave\":2,\"agent_id\":\"a-new-2\",\"status\":\"pending\",\"from_version\":\"1\",\"target_version\":\"2\",\"detail\":\"wait\"}]}"),
+            200, {}
+        };
+
+        zshell::ui::PayloadDialog dlg(&state, &transport);
+        dlg.refreshRollouts();
+
+        // Out-of-order rollout detail: request ro-1, then switch to ro-2 and finish ro-2 first.
+        transport.deferGets = true;
+        dlg.selectRolloutById(QStringLiteral("ro-1"));
+        dlg.loadRolloutDetail();
+        dlg.selectRolloutById(QStringLiteral("ro-2"));
+        dlg.loadRolloutDetail();
+        QCOMPARE(transport.deferredGets.size(), 2);
+
+        transport.deferGets = false;
+        transport.flushDeferredGet(1); // ro-2 arrives first (2 rows)
+        QCOMPARE(dlg.rolloutAssignmentCount(), 2);
+        transport.flushDeferredGet(0); // stale ro-1 arrives late (1 row) -> must be dropped
+        QCOMPARE(dlg.rolloutAssignmentCount(), 2);
+        transport.deferredGets.clear();
+
+        // Export button must disable while POST /generate/delivery is in flight and re-enable on completion.
+        auto* exportBtn = dlg.findChild<QPushButton*>(QStringLiteral("payloadKitExportBtn"));
+        QVERIFY(exportBtn != nullptr);
+        QVERIFY(exportBtn->isEnabled());
+
+        const QByteArray lnkOut = QByteArrayLiteral("LNK-BYTES");
+        QJsonObject deliveryResp;
+        deliveryResp.insert(QStringLiteral("data"), QString::fromLatin1(lnkOut.toBase64()));
+        deliveryResp.insert(QStringLiteral("filename"), QStringLiteral("shortcut.lnk"));
+        deliveryResp.insert(QStringLiteral("mime"), QStringLiteral("application/octet-stream"));
+        transport.routes[QStringLiteral("/generate/delivery")] = {
+            QJsonDocument(deliveryResp).toJson(QJsonDocument::Compact), 200, {}
+        };
+        dlg.setDeliveryFormat(QStringLiteral("lnk"));
+        auto* lnkEdit = dlg.findChild<QLineEdit*>(QStringLiteral("payloadKitLnkCommandEdit"));
+        QVERIFY(lnkEdit != nullptr);
+        lnkEdit->setText(QStringLiteral("cmd.exe /c whoami"));
+
+        transport.deferPosts = true;
+        dlg.exportDelivery();
+        QVERIFY(!exportBtn->isEnabled());
+        QCOMPARE(transport.deferredPosts.size(), 1);
+        transport.deferPosts = false;
+        transport.flushDeferredPost(0);
+        transport.deferredPosts.clear();
+        QVERIFY(exportBtn->isEnabled());
+        QCOMPARE(dlg.deliveryOutput(), lnkOut);
     }
 
 };

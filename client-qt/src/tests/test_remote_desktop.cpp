@@ -1717,6 +1717,26 @@ private slots:
         QVERIFY(sendBtn->isEnabled());
         QVERIFY(closeBtn->isEnabled());
     }
+
+    void screenCanvasClearFrameDropsQueuedDecode() {
+        zshell::ui::ScreenCanvasWidget canvas;
+        auto* worker = canvas.decodeWorker();
+        QVERIFY(worker != nullptr);
+
+        // Pause the decode worker, submit a stale red frame, then clearFrame()
+        // before unpausing: the stale frame must never paint onto the canvas.
+        worker->setPaused(true);
+        canvas.submitJpegFrame(makeSolidJpeg(QColor(230, 20, 20), QSize(320, 240)));
+        canvas.clearFrame();
+        worker->setPaused(false);
+        QTest::qWait(80);
+        QVERIFY(canvas.currentFrame().isNull());
+
+        // A fresh green frame submitted after clearFrame() must still decode and render.
+        canvas.submitJpegFrame(makeSolidJpeg(QColor(20, 210, 40), QSize(320, 240)));
+        QTRY_VERIFY_WITH_TIMEOUT(!canvas.currentFrame().isNull(), 3000);
+        QCOMPARE(canvas.remoteSize(), QSize(320, 240));
+    }
 };
 
 QTEST_MAIN(RemoteDesktopTest)

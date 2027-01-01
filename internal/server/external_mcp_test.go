@@ -378,3 +378,37 @@ func TestRuntimeModuleRegisterRequiresFeatureEnabled(t *testing.T) {
 		t.Fatal("enabled switch not honoured")
 	}
 }
+
+// TestMCPAndPayloadHostRepeatedStartStopTracked verifies that repeated
+// StartMCPServer / StartPayloadHost calls close the previous instance instead
+// of leaking listeners and that Stop* waits for the tracked goroutine to exit.
+func TestMCPAndPayloadHostRepeatedStartStopTracked(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.DataDir = t.TempDir()
+	cfg.MCP.Enabled = true
+	cfg.MCP.Bind = "127.0.0.1:0"
+	cfg.MCP.Token = "test-secret-token"
+	cfg.PayloadHost.Enabled = true
+	cfg.PayloadHost.Addr = "127.0.0.1:0"
+	cfg.PayloadHost.Prefix = "s"
+
+	s := &Server{cfg: cfg}
+	s.StartMCPServer()
+	s.StartMCPServer()
+	s.StartPayloadHost()
+	s.StartPayloadHost()
+
+	s.StopMCPServer()
+	s.StopPayloadHost()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server waitgroup did not drain after StopMCPServer/StopPayloadHost")
+	}
+}

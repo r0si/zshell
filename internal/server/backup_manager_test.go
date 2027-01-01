@@ -338,3 +338,48 @@ func TestCleanupRemovesStaleBackupTemps(t *testing.T) {
 		t.Error("a real backup was removed")
 	}
 }
+
+type vanishedDirEntry struct{ name string }
+
+func (v vanishedDirEntry) Name() string               { return v.name }
+func (v vanishedDirEntry) IsDir() bool                { return false }
+func (v vanishedDirEntry) Type() os.FileMode          { return 0 }
+func (v vanishedDirEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
+
+// TestCleanupOldBackupsSkipsVanishedDirEntry verifies that a .fbk file removed
+// concurrently after ReadDir cannot cause a nil-pointer panic in sort.Slice.
+func TestCleanupOldBackupsSkipsVanishedDirEntry(t *testing.T) {
+	conn := backupTestDB(t)
+	backupDir := t.TempDir()
+	bm, err := NewBackupManager(conn, "", backupDir, strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm.SetRetention(1)
+
+	older := filepath.Join(backupDir, "zshell_backup_20260101_000001.fbk")
+	newer := filepath.Join(backupDir, "zshell_backup_20260101_000002.fbk")
+	if err := os.WriteFile(older, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newer, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_ = os.Chtimes(older, now.Add(-time.Hour), now.Add(-time.Hour))
+	_ = os.Chtimes(newer, now, now)
+
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries = append(entries, vanishedDirEntry{name: "zshell_backup_vanished.fbk"})
+	bm.cleanupOldBackupsFromEntries(entries)
+
+	if _, err := os.Stat(older); !os.IsNotExist(err) {
+		t.Fatal("oldest real backup was not pruned")
+	}
+	if _, err := os.Stat(newer); err != nil {
+		t.Fatal("newest real backup was unexpectedly removed")
+	}
+}

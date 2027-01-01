@@ -347,7 +347,8 @@ func (s *webrtcSession) end(reason string) {
 }
 
 type webrtcHub struct {
-	cfg *config.Config
+	cfg      *config.Config
+	configMu *sync.RWMutex
 
 	mu       sync.Mutex
 	sessions map[string]*webrtcSession
@@ -357,19 +358,55 @@ type webrtcHub struct {
 
 	turnMu       sync.Mutex
 	turnServer   *turn.Server
-	turnErr      error
 	turnPublicIP string
 	turnPort     string
 }
 
 func newWebRTCHub(cfg *config.Config) *webrtcHub {
+	return newWebRTCHubWithLock(cfg, nil)
+}
+
+func newWebRTCHubWithLock(cfg *config.Config, configMu *sync.RWMutex) *webrtcHub {
 	return &webrtcHub{
 		cfg:      cfg,
+		configMu: configMu,
 		sessions: make(map[string]*webrtcSession),
 		byAgent:  make(map[string]*webrtcSession),
 		byToken:  make(map[string]*webrtcSession),
 		turn:     make(map[string]turnCredential),
 	}
+}
+
+type webrtcSettingsSnapshot struct {
+	Enabled           bool
+	TurnAddr          string
+	PublicIP          string
+	Realm             string
+	RelayMinPort      int
+	RelayMaxPort      int
+	SessionTTLSeconds int
+	MaxSessions       int
+}
+
+func (h *webrtcHub) webrtcConfig() (webrtcSettingsSnapshot, bool) {
+	if h == nil || h.cfg == nil {
+		return webrtcSettingsSnapshot{}, false
+	}
+	if h.configMu != nil {
+		h.configMu.RLock()
+		defer h.configMu.RUnlock()
+	}
+	w := h.cfg.WebRTC
+	return webrtcSettingsSnapshot{
+		Enabled:           w.Enabled,
+		TurnAddr:          w.TurnAddr,
+		PublicIP:          w.PublicIP,
+		Realm:             w.Realm,
+		RelayMinPort:      w.RelayMinPort,
+		RelayMaxPort:      w.RelayMaxPort,
+		SessionTTLSeconds: w.SessionTTLSeconds,
+		MaxSessions:       w.MaxSessions,
+	}, true
 }
 
 func randomToken(n int) (string, error) {
@@ -424,7 +461,8 @@ func (h *webrtcHub) createSession(agentID string, operatorID, tenantID uint, set
 		h.mu.Unlock()
 		return nil, "", fmt.Errorf("agent already has a live WebRTC session")
 	}
-	maxSessions := h.cfg.WebRTC.MaxSessions
+	wcfg, _ := h.webrtcConfig()
+	maxSessions := wcfg.MaxSessions
 	if maxSessions <= 0 {
 		maxSessions = 32
 	}
@@ -533,10 +571,11 @@ func (h *webrtcHub) authenticateAgent(sessionID, token, agentID string) (*webrtc
 // the same fallback as ensureTURN. Keeping one helper prevents an empty YAML
 // realm from making the auth key disagree with the realm Pion advertises.
 func (h *webrtcHub) turnRealm() string {
-	if h.cfg == nil {
+	wcfg, ok := h.webrtcConfig()
+	if !ok {
 		return "zshell"
 	}
-	realm := strings.TrimSpace(h.cfg.WebRTC.Realm)
+	realm := strings.TrimSpace(wcfg.Realm)
 	if realm == "" {
 		return "zshell"
 	}
@@ -559,9 +598,12 @@ func (h *webrtcHub) authenticateTURN(username, realm string) ([]byte, bool) {
 
 // ensureTURN starts the embedded TURN listener once. The listener is UDP-only
 // in the first pass; an operator behind a UDP-blocking network can still use
-// direct host candidates when both peers are reachable.
+// direct host candidates when both peers are reachable. Transient startup
+// failures are not cached permanently so a subsequent attempt can succeed once
+// the conflicting port or network interface settles.
 func (h *webrtcHub) ensureTURN() error {
-	if h.cfg == nil || !h.cfg.WebRTC.Enabled {
+	wcfg, ok := h.webrtcConfig()
+	if !ok || !wcfg.Enabled {
 		return errWebRTCDisabled
 	}
 	h.turnMu.Lock()
@@ -569,35 +611,33 @@ func (h *webrtcHub) ensureTURN() error {
 	if h.turnServer != nil {
 		return nil
 	}
-	if h.turnErr != nil {
-		return h.turnErr
-	}
-	addr := strings.TrimSpace(h.cfg.WebRTC.TurnAddr)
+	addr := strings.TrimSpace(wcfg.TurnAddr)
 	if addr == "" {
 		addr = ":3478"
 	}
 	pc, err := net.ListenPacket("udp", addr)
 	if err != nil {
-		h.turnErr = fmt.Errorf("TURN listen %s: %w", addr, err)
-		return h.turnErr
+		return fmt.Errorf("TURN listen %s: %w", addr, err)
 	}
-	publicIP := strings.TrimSpace(h.cfg.WebRTC.PublicIP)
+	publicIP := strings.TrimSpace(wcfg.PublicIP)
 	if publicIP == "" {
 		publicIP = detectLocalIPv4()
 	}
 	relayIP := net.ParseIP(publicIP)
 	if relayIP == nil {
 		_ = pc.Close()
-		h.turnErr = fmt.Errorf("invalid webrtc.public_ip %q", publicIP)
-		return h.turnErr
+		return fmt.Errorf("invalid webrtc.public_ip %q", publicIP)
 	}
 	port := "3478"
 	if _, p, splitErr := net.SplitHostPort(addr); splitErr == nil && p != "" {
 		port = p
 	}
-	realm := h.turnRealm()
-	minPort := h.cfg.WebRTC.RelayMinPort
-	maxPort := h.cfg.WebRTC.RelayMaxPort
+	realm := strings.TrimSpace(wcfg.Realm)
+	if realm == "" {
+		realm = "zshell"
+	}
+	minPort := wcfg.RelayMinPort
+	maxPort := wcfg.RelayMaxPort
 	if minPort <= 0 || maxPort <= 0 || minPort > maxPort {
 		minPort, maxPort = 49152, 65535
 	}
@@ -621,8 +661,7 @@ func (h *webrtcHub) ensureTURN() error {
 	})
 	if err != nil {
 		_ = pc.Close()
-		h.turnErr = fmt.Errorf("TURN server: %w", err)
-		return h.turnErr
+		return fmt.Errorf("TURN server: %w", err)
 	}
 	h.turnServer = srv
 	h.turnPublicIP = publicIP
@@ -699,7 +738,7 @@ func (s *Server) webRTCHub() *webrtcHub {
 	s.webrtcInitMu.Lock()
 	defer s.webrtcInitMu.Unlock()
 	if s.webrtc == nil {
-		s.webrtc = newWebRTCHub(s.cfg)
+		s.webrtc = newWebRTCHubWithLock(s.cfg, &s.configMu)
 	}
 	return s.webrtc
 }
@@ -835,7 +874,8 @@ func (s *Server) handleWebRTCStart(c *gin.Context) {
 	}
 
 	hub := s.webRTCHub()
-	if hub.cfg == nil || !hub.cfg.WebRTC.Enabled {
+	wcfg, ok := hub.webrtcConfig()
+	if !ok || !wcfg.Enabled {
 		respondError(c, http.StatusServiceUnavailable, errWebRTCDisabled.Error())
 		return
 	}
@@ -855,7 +895,7 @@ func (s *Server) handleWebRTCStart(c *gin.Context) {
 		respondError(c, http.StatusServiceUnavailable, sanitizeError(err, "WebRTC TURN relay"))
 		return
 	}
-	ttl := time.Duration(hub.cfg.WebRTC.SessionTTLSeconds) * time.Second
+	ttl := time.Duration(wcfg.SessionTTLSeconds) * time.Second
 	if ttl <= 0 {
 		ttl = webrtcDefaultTTL
 	}
@@ -1166,7 +1206,16 @@ func (s *Server) handleRDWebRTCSignal(c *gin.Context) {
 	})
 	pingDone := make(chan struct{})
 	defer close(pingDone)
+	var ctxDone <-chan struct{}
+	if s.ctx != nil {
+		ctxDone = s.ctx.Done()
+	}
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("WebRTC operator ping panicked", "recover", r)
+			}
+		}()
 		ticker := time.NewTicker(RemoteDesktopPingInterval)
 		defer ticker.Stop()
 		for {
@@ -1174,6 +1223,8 @@ func (s *Server) handleRDWebRTCSignal(c *gin.Context) {
 			case <-ticker.C:
 				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(RemoteDesktopWriteDeadline))
 			case <-pingDone:
+				return
+			case <-ctxDone:
 				return
 			}
 		}
@@ -1680,7 +1731,16 @@ func (s *Server) handleRDWebRTCAgent(c *gin.Context) {
 	})
 	pingDone := make(chan struct{})
 	defer close(pingDone)
+	var ctxDone <-chan struct{}
+	if s.ctx != nil {
+		ctxDone = s.ctx.Done()
+	}
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("WebRTC agent ping panicked", "recover", r)
+			}
+		}()
 		ticker := time.NewTicker(RemoteDesktopPingInterval)
 		defer ticker.Stop()
 		for {
@@ -1688,6 +1748,8 @@ func (s *Server) handleRDWebRTCAgent(c *gin.Context) {
 			case <-ticker.C:
 				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(RemoteDesktopWriteDeadline))
 			case <-pingDone:
+				return
+			case <-ctxDone:
 				return
 			}
 		}

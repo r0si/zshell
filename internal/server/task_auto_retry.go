@@ -1,12 +1,13 @@
 package server
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/r0si/zshell/internal/db"
-	"strings"
 )
 
 // Automatic retry of READ-ONLY tasks.
@@ -106,8 +107,12 @@ func (s *Server) createRetryTask(retry *dbTaskRetry) (uint, error) {
 	if task == nil {
 		return 0, fmt.Errorf("the retry task was not created")
 	}
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// The counter is written explicitly: the column's default would otherwise mask it on the insert.
-	if err := s.db.WithContext(s.ctx).Model(&db.Task{}).Where("id = ?", task.ID).
+	if err := s.db.WithContext(ctx).Model(&db.Task{}).Where("id = ?", task.ID).
 		Update("retry_count", retry.RetryCount).Error; err != nil {
 		return task.ID, nil // the task exists; a miscounted attempt is not worth failing the result path over
 	}

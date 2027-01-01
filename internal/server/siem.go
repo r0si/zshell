@@ -262,6 +262,9 @@ func (sw *SIEMWebhook) Stop() {
 		if sw.done != nil {
 			<-sw.done
 		}
+		if sw.client != nil {
+			sw.client.CloseIdleConnections()
+		}
 	})
 }
 
@@ -364,6 +367,34 @@ func (ec *EventCorrelator) SetRules(rules []CorrelationRule) {
 	}
 }
 
+func (ec *EventCorrelator) evictOldestWindowLocked() {
+	var oldestKey string
+	var oldestAt time.Time
+	for k, w := range ec.windows {
+		if oldestKey == "" || w.Latest.Before(oldestAt) {
+			oldestKey = k
+			oldestAt = w.Latest
+		}
+	}
+	if oldestKey != "" {
+		delete(ec.windows, oldestKey)
+	}
+}
+
+func (ec *EventCorrelator) evictOldestDedupLocked() {
+	var oldestKey string
+	var oldestAt time.Time
+	for k, ts := range ec.dedup {
+		if oldestKey == "" || ts.Before(oldestAt) {
+			oldestKey = k
+			oldestAt = ts
+		}
+	}
+	if oldestKey != "" {
+		delete(ec.dedup, oldestKey)
+	}
+}
+
 func (ec *EventCorrelator) cleanupLocked(now time.Time) {
 	force := len(ec.windows) > maxCorrelatorEntries || len(ec.dedup) > maxCorrelatorEntries
 	if !force && !ec.lastCleanup.IsZero() && now.Sub(ec.lastCleanup) < correlatorSweepGap {
@@ -385,32 +416,10 @@ func (ec *EventCorrelator) cleanupLocked(now time.Time) {
 	// Hard cardinality cap: evict oldest entries if a flood of distinct agent
 	// IDs arrives within a single maxWindow.
 	for len(ec.windows) > maxCorrelatorEntries {
-		var oldestKey string
-		var oldestAt time.Time
-		for k, w := range ec.windows {
-			if oldestKey == "" || w.Latest.Before(oldestAt) {
-				oldestKey = k
-				oldestAt = w.Latest
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(ec.windows, oldestKey)
+		ec.evictOldestWindowLocked()
 	}
 	for len(ec.dedup) > maxCorrelatorEntries {
-		var oldestKey string
-		var oldestAt time.Time
-		for k, ts := range ec.dedup {
-			if oldestKey == "" || ts.Before(oldestAt) {
-				oldestKey = k
-				oldestAt = ts
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(ec.dedup, oldestKey)
+		ec.evictOldestDedupLocked()
 	}
 }
 
@@ -429,6 +438,9 @@ func (ec *EventCorrelator) ProcessEvent(event SIEMEvent) []SIEMEvent {
 		key := rule.Name + ":" + event.AgentID
 		w, ok := ec.windows[key]
 		if !ok {
+			if len(ec.windows) >= maxCorrelatorEntries {
+				ec.evictOldestWindowLocked()
+			}
 			w = &eventWindow{}
 			ec.windows[key] = w
 		}
@@ -447,6 +459,9 @@ func (ec *EventCorrelator) ProcessEvent(event SIEMEvent) []SIEMEvent {
 			dedupKey := rule.Name + ":" + event.AgentID
 			if last, ok := ec.dedup[dedupKey]; ok && now.Sub(last) < rule.Window {
 				continue
+			}
+			if _, exists := ec.dedup[dedupKey]; !exists && len(ec.dedup) >= maxCorrelatorEntries {
+				ec.evictOldestDedupLocked()
 			}
 			ec.dedup[dedupKey] = now
 			alerts = append(alerts, SIEMEvent{

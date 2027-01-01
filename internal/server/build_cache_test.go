@@ -868,3 +868,47 @@ func TestBuildCacheCloseIdempotent(t *testing.T) {
 	cache.Close()
 	cache.Close()
 }
+
+// TestBuildCachePutExtensionChangeCleansOldFileAndCloseWaits verifies that
+// replacing a cache key with a different file extension removes the superseded
+// file on every OS, and Close() waits for cleanupLoop to exit.
+func TestBuildCachePutExtensionChangeCleansOldFileAndCloseWaits(t *testing.T) {
+	cache := newCacheForTest(t, 1<<20, 8)
+	key := cacheTestKey('e')
+
+	srcDir := t.TempDir()
+	srcExe := filepath.Join(srcDir, "payload.exe")
+	srcDll := filepath.Join(srcDir, "payload.dll")
+	if err := os.WriteFile(srcExe, []byte("exe-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcDll, []byte("dll-bytes-longer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cache.Put(key, srcExe); err != nil {
+		t.Fatalf("first Put: %v", err)
+	}
+	oldPath, ok := cache.Get(key)
+	if !ok || filepath.Ext(oldPath) != ".exe" {
+		t.Fatalf("first Get = %q ok=%v", oldPath, ok)
+	}
+
+	if err := cache.Put(key, srcDll); err != nil {
+		t.Fatalf("second Put: %v", err)
+	}
+	newPath, ok := cache.Get(key)
+	if !ok || filepath.Ext(newPath) != ".dll" {
+		t.Fatalf("second Get = %q ok=%v", newPath, ok)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("superseded artifact %q was leaked on disk", oldPath)
+	}
+
+	cache.Close()
+	select {
+	case <-cache.done:
+	default:
+		t.Fatal("Close() returned before cleanupLoop exited")
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -899,4 +900,71 @@ func TestInitUpdateCheckerStopsWithServerContext(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("update checker goroutine outlived server cancellation")
 	}
+}
+
+// TestFetchLatestVersionContextCancelsPromptly verifies that cancelling the
+// context aborts retry backoff promptly instead of sleeping through retries.
+func TestFetchLatestVersionContextCancelsPromptly(t *testing.T) {
+	firstHit := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case firstHit <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	prevURL := updateCheckURLFmt
+	updateCheckURLFmt = srv.URL + "/repos/%s/releases/latest"
+	t.Cleanup(func() { updateCheckURLFmt = prevURL })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := fetchLatestVersionContext(ctx, "acme/zshell")
+		errCh <- err
+	}()
+	select {
+	case <-firstHit:
+		cancel()
+	case <-time.After(2 * time.Second):
+		t.Fatal("request never reached stub server")
+	}
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Fatalf("fetchLatestVersionContext took %v after cancel, want prompt exit", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fetchLatestVersionContext did not exit after cancel")
+	}
+}
+
+// TestPerformHotUpdateConfigReadLocked ensures reading UpdateCheckRepo during
+// performHotUpdate does not race with concurrent config reloads.
+func TestPerformHotUpdateConfigReadLocked(t *testing.T) {
+	stubReleaseAssets(t, []GitHubAsset{
+		{Name: "zshell-server-plan9-amd64"},
+	})
+	s := newUpdateTestServer(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			s.configMu.Lock()
+			s.cfg.Server.UpdateCheckRepo = "acme/zshell"
+			s.configMu.Unlock()
+		}
+	}()
+	for i := 0; i < 10; i++ {
+		_ = s.performHotUpdate("v9.9.9")
+	}
+	<-done
 }

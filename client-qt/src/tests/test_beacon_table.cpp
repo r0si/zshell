@@ -1057,6 +1057,35 @@ private slots:
         auto* panel = view->findChild<QFrame*>(QStringLiteral("sessionsPendingTasksPanel"));
         QVERIFY(panel != nullptr && panel->isVisibleTo(view));
     }
+
+    void interactionActionDropsCallbackAfterParentDestroyed() {
+        RecordingTransport api;
+        api.deferPosts = true;
+        const auto beacon = makeBeacon(QStringLiteral("b-drop"), QStringLiteral("DROP-HOST"), QStringLiteral("10.0.0.55"),
+                                       QString(), QStringLiteral("CORP\\ops"), QStringLiteral("high"),
+                                       QStringLiteral("online"));
+        QMenu menu;
+        const auto acts = zshell::ui::addInteractionActions(menu);
+
+        int okCalls = 0;
+        int errCalls = 0;
+        auto parent = std::make_unique<QWidget>();
+        QVERIFY(zshell::ui::runInteractionMenuAction(
+            acts.recordStop,
+            acts,
+            parent.get(),
+            &api,
+            beacon,
+            [&okCalls](const QString&) { ++okCalls; },
+            [&errCalls](const QString&) { ++errCalls; }));
+        QCOMPARE(api.posts.size(), 1);
+
+        // Destroy the parent widget before the HTTP callback fires.
+        parent.reset();
+        api.flushDeferredPosts(200);
+        QCOMPARE(okCalls, 0);
+        QCOMPARE(errCalls, 0);
+    }
 };
 
 QTEST_MAIN(BeaconTableTest)

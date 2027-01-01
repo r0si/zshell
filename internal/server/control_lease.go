@@ -9,7 +9,10 @@ import (
 // sending input. It is renewed on every accepted event, so an operator who is
 // actually driving never loses it, while an abandoned tab stops blocking the
 // beacon after a minute.
-const ControlLeaseTTL = 60 * time.Second
+const (
+	ControlLeaseTTL          = 60 * time.Second
+	controlLeaseLazySweepMin = 64
+)
 
 // controlHolder is one operator's exclusive-control grant for an agent.
 type controlHolder struct {
@@ -24,6 +27,25 @@ func (h controlHolder) expired(now time.Time) bool {
 	return now.Sub(h.Renewed) > ControlLeaseTTL
 }
 
+func (s *Server) sweepExpiredControlLeasesLocked(now time.Time) {
+	for id, holder := range s.controlLeases {
+		if holder.expired(now) {
+			delete(s.controlLeases, id)
+		}
+	}
+	s.controlLastSweep = now
+}
+
+// sweepExpiredControlLeases prunes lapsed leases across all agents.
+func (s *Server) sweepExpiredControlLeases() {
+	s.controlMu.Lock()
+	defer s.controlMu.Unlock()
+	if len(s.controlLeases) == 0 {
+		return
+	}
+	s.sweepExpiredControlLeasesLocked(time.Now())
+}
+
 // claimControlAt is the testable core: take or renew the per-agent control
 // lease.
 //
@@ -36,6 +58,11 @@ func (s *Server) claimControlAt(agentID string, operatorID uint, username string
 	defer s.controlMu.Unlock()
 	if s.controlLeases == nil {
 		s.controlLeases = make(map[string]controlHolder)
+	}
+	if s.controlLastSweep.IsZero() {
+		s.controlLastSweep = now
+	} else if len(s.controlLeases) > 0 && (now.Sub(s.controlLastSweep) >= ControlLeaseTTL || len(s.controlLeases) >= controlLeaseLazySweepMin) {
+		s.sweepExpiredControlLeasesLocked(now)
 	}
 	cur, ok := s.controlLeases[agentID]
 	if ok && !cur.expired(now) && cur.OperatorID != operatorID && !force {
