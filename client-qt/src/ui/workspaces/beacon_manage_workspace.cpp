@@ -587,10 +587,11 @@ void BeaconManageWorkspace::loadAgentConfig() {
     }
     clearErrorBanner();
 
+    const quint64 gen = ++m_configLoadGeneration;
     QPointer<BeaconManageWorkspace> self(this);
     m_api->get(agentPath(QStringLiteral("/config")),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) {
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || gen != self->m_configLoadGeneration) {
                        return;
                    }
                    if (!err.isEmpty() || status >= 400) {
@@ -788,10 +789,11 @@ void BeaconManageWorkspace::refreshTokens() {
     }
     clearErrorBanner();
 
+    const quint64 gen = ++m_tokenRefreshGeneration;
     QPointer<BeaconManageWorkspace> self(this);
     m_api->get(agentPath(QStringLiteral("/token/list")),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self || !self->m_tokenModel) {
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || gen != self->m_tokenRefreshGeneration || !self->m_tokenModel) {
                        return;
                    }
                    if (!err.isEmpty() || status >= 400) {
@@ -1019,7 +1021,11 @@ void BeaconManageWorkspace::onTokenContextMenuRequested(const QPoint& pos) {
     QMenu menu(this);
     QAction* impAct = menu.addAction(tr("模拟此 Token"));
     QAction* dropAct = menu.addAction(tr("从 Vault 删除"));
+    QPointer<BeaconManageWorkspace> self(this);
     QAction* chosen = menu.exec(m_tokenTable->viewport()->mapToGlobal(pos));
+    if (!self || !chosen) {
+        return;
+    }
     if (chosen == impAct) {
         impersonateSelectedToken();
     } else if (chosen == dropAct) {
@@ -1060,9 +1066,14 @@ void BeaconManageWorkspace::onTaskUpdated(const core::Task& task) {
             m_tokenOutput->appendPlainText(QStringLiteral("[%1] %2\n%3")
                                                .arg(task.type, task.status, task.output));
         }
-        if (task.type == QLatin1String("token_steal") ||
-            task.type == QLatin1String("token_make") ||
-            task.type == QLatin1String("token_revert")) {
+        const QString statusLower = task.status.trimmed().toLower();
+        const bool completed = (statusLower == QLatin1String("completed") ||
+                                statusLower == QLatin1String("success") ||
+                                statusLower == QLatin1String("succeeded"));
+        if (completed &&
+            (task.type == QLatin1String("token_steal") ||
+             task.type == QLatin1String("token_make") ||
+             task.type == QLatin1String("token_revert"))) {
             refreshTokens();
         }
     }

@@ -177,8 +177,16 @@ type Server struct {
 
 	// AI runs are detached from individual HTTP requests. The broker only keeps
 	// live subscribers and cancellation handles; replayable events live in DB.
+	aiRunsMu      sync.Mutex
 	aiRuns        *aiRunBroker
 	aiRunCreateMu sync.Mutex
+
+	// Cached streaming Transport (cloned once per base Transport with
+	// ResponseHeaderTimeout) so LLM turns reuse TCP/TLS connections instead of
+	// leaking a fresh Transport pool per request.
+	aiStreamMu    sync.Mutex
+	aiStreamBase  *http.Transport
+	aiStreamTrans *http.Transport
 
 	// Automatic (headless) AI runs: budget state and lazy init. Trigger
 	// goroutines are tracked on s.wg so shutdown drains them. The gate

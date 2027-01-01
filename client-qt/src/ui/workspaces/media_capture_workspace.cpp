@@ -187,9 +187,20 @@ MediaCaptureWorkspace::~MediaCaptureWorkspace() {
     if (m_devicesTimer) m_devicesTimer->stop();
     if (m_photoTimer) m_photoTimer->stop();
     if (m_audioTimer) m_audioTimer->stop();
-    if (!m_audioPlaybackPath.isEmpty()) {
-        QFile::remove(m_audioPlaybackPath);
+    cleanupAudioPlaybackFiles();
+}
+
+void MediaCaptureWorkspace::cleanupAudioPlaybackFiles() {
+    QStringList remaining;
+    for (const QString& path : std::as_const(m_audioPlaybackPaths)) {
+        if (path.isEmpty() || !QFile::exists(path)) {
+            continue;
+        }
+        if (!QFile::remove(path)) {
+            remaining.append(path);
+        }
     }
+    m_audioPlaybackPaths = remaining;
 }
 
 QString MediaCaptureWorkspace::agentPath(const QString& suffix) const {
@@ -1008,21 +1019,22 @@ void MediaCaptureWorkspace::playAudio() {
         return;
     }
     const qint64 written = temp.write(m_lastAudioBytes);
+    const bool flushed = temp.flush();
     temp.close();
-    if (written != m_lastAudioBytes.size()) {
+    if (written != m_lastAudioBytes.size() || !flushed) {
         const QString failedPath = temp.fileName();
         temp.remove();
         showErrorBanner(tr("写入临时录音文件失败: %1").arg(failedPath));
         return;
     }
     const QString path = temp.fileName();
-    if (!m_audioPlaybackPath.isEmpty()) {
-        QFile::remove(m_audioPlaybackPath);
-    }
-    m_audioPlaybackPath = path;
+    cleanupAudioPlaybackFiles();
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+        QFile::remove(path);
         showErrorBanner(tr("无法调用系统默认播放器播放录音。"));
+        return;
     }
+    m_audioPlaybackPaths.append(path);
 }
 
 } // namespace zshell::ui

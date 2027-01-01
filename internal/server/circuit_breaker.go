@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -58,6 +61,9 @@ type CircuitBreaker struct {
 	done          chan struct{} // closed when probeLoop exits
 	started       bool
 	stopOnce      sync.Once
+
+	httpClientOnce sync.Once
+	httpClient     *http.Client
 }
 
 type TargetHealth struct {
@@ -137,16 +143,67 @@ func (cb *CircuitBreaker) Stop() {
 	}
 	cb.stopOnce.Do(func() {
 		cb.mu.Lock()
-		close(cb.stopCh)
+		if cb.stopCh != nil {
+			close(cb.stopCh)
+		}
 		done := cb.done
+		httpClient := cb.httpClient
 		cb.mu.Unlock()
 		if done != nil {
 			<-done
 		}
+		if httpClient != nil {
+			httpClient.CloseIdleConnections()
+		}
 	})
 }
 
+func (cb *CircuitBreaker) probeHTTPClient() *http.Client {
+	cb.httpClientOnce.Do(func() {
+		client := &http.Client{
+			Timeout: CBHealthCheckTimeout,
+			Transport: &http.Transport{
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 4,
+				IdleConnTimeout:     30 * time.Second,
+			},
+		}
+		cb.mu.Lock()
+		cb.httpClient = client
+		cb.mu.Unlock()
+	})
+	cb.mu.RLock()
+	client := cb.httpClient
+	cb.mu.RUnlock()
+	return client
+}
+
+func (cb *CircuitBreaker) probeContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if cb == nil || cb.stopCh == nil {
+		return ctx, cancel
+	}
+	stopCh := cb.stopCh
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-stopCh:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
+
 func (cb *CircuitBreaker) probeLoop() {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("Circuit breaker probe loop panicked", "panic", r)
+		}
+	}()
 	timer := time.NewTimer(cb.checkInterval)
 	defer timer.Stop()
 	for {
@@ -168,20 +225,20 @@ func (cb *CircuitBreaker) probeLoop() {
 
 func (cb *CircuitBreaker) probeAll() {
 	cb.mu.RLock()
-	targets := make([]*TargetHealth, 0, len(cb.targets))
+	targets := make([]ProbeTarget, 0, len(cb.targets))
 	for _, th := range cb.targets {
-		targets = append(targets, th)
+		targets = append(targets, th.Target)
 	}
 	cb.mu.RUnlock()
 
-	for _, th := range targets {
+	for _, target := range targets {
 		select {
 		case <-cb.stopCh:
 			return
 		default:
 		}
-		result := cb.probeTarget(th.Target)
-		cb.recordResult(th.Target.ID, result)
+		result := cb.probeTarget(target)
+		cb.recordResult(target.ID, result)
 	}
 }
 
@@ -199,13 +256,20 @@ func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
 	var conn net.Conn
 	var err error
 	hostPort := net.JoinHostPort(target.Host, strconv.Itoa(target.Port))
+	dialCtx, cancelDial := cb.probeContext(CBDialTimeout)
+	dialer := &net.Dialer{Timeout: CBDialTimeout}
 	switch target.Scheme {
 	case "https", "tls":
 		// #nosec G402 -- availability probe, not a secret-bearing session; the expired-leaf check below still applies.
-		conn, err = tls.DialWithDialer(&net.Dialer{Timeout: CBDialTimeout}, "tcp", hostPort, &tls.Config{InsecureSkipVerify: true}) // #nosec G402
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config:    &tls.Config{InsecureSkipVerify: true}, // #nosec G402
+		}
+		conn, err = tlsDialer.DialContext(dialCtx, "tcp", hostPort)
 	default:
-		conn, err = net.DialTimeout("tcp", hostPort, CBDialTimeout)
+		conn, err = dialer.DialContext(dialCtx, "tcp", hostPort)
 	}
+	cancelDial()
 	if err != nil {
 		result.Error = fmt.Sprintf("TCP dial failed: %v", err)
 		// Burned must describe the probe, not just the HTTP sub-check below:
@@ -236,13 +300,21 @@ func (cb *CircuitBreaker) probeTarget(target ProbeTarget) ProbeResult {
 	// HTTP check (plain http only)
 	if target.Scheme == "http" {
 		url := fmt.Sprintf("http://%s/health", hostPort)
-		client := &http.Client{Timeout: CBHealthCheckTimeout}
-		resp, err := client.Get(url)
-		if err == nil {
-			defer resp.Body.Close()
-			result.HTTPStatus = resp.StatusCode
+		httpCtx, cancelHTTP := cb.probeContext(CBHealthCheckTimeout)
+		req, reqErr := http.NewRequestWithContext(httpCtx, http.MethodGet, url, nil)
+		if reqErr != nil {
+			cancelHTTP()
+			result.Error = fmt.Sprintf("HTTP check failed: %v", reqErr)
 		} else {
-			result.Error = fmt.Sprintf("HTTP check failed: %v", err)
+			resp, err := cb.probeHTTPClient().Do(req)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
+				result.HTTPStatus = resp.StatusCode
+			} else {
+				result.Error = fmt.Sprintf("HTTP check failed: %v", err)
+			}
+			cancelHTTP()
 		}
 	}
 
@@ -308,8 +380,29 @@ func (cb *CircuitBreaker) recordResult(targetID string, result ProbeResult) {
 	// Outside the critical section: the handler itself queries the breaker
 	// and the database, so calling it under the lock would stall every probe.
 	if notifyBurned {
-		go handler(targetID)
+		go func(id string) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("Circuit breaker onBurned handler panicked", "target", id, "panic", r)
+				}
+			}()
+			handler(id)
+		}(targetID)
 	}
+}
+
+func cloneTargetHealth(th *TargetHealth) *TargetHealth {
+	if th == nil {
+		return nil
+	}
+	cp := *th
+	if len(th.Results) > 0 {
+		cp.Results = append([]ProbeResult(nil), th.Results...)
+	}
+	if len(th.FailReasons) > 0 {
+		cp.FailReasons = append([]string(nil), th.FailReasons...)
+	}
+	return &cp
 }
 
 func (cb *CircuitBreaker) GetStatus(targetID string) (ListenerHealth, *TargetHealth) {
@@ -319,7 +412,7 @@ func (cb *CircuitBreaker) GetStatus(targetID string) (ListenerHealth, *TargetHea
 	if !ok {
 		return HealthUnknown, nil
 	}
-	return th.Status, th
+	return th.Status, cloneTargetHealth(th)
 }
 
 func (cb *CircuitBreaker) GetAllStatus() map[string]ListenerHealth {

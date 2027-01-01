@@ -47,6 +47,7 @@
 #include "ui/views/screen_wall_view.h"
 #include "ui/views/sessions_view.h"
 #include "ui/views/settings_view.h"
+#include "ui/workspaces/beacon_manage_workspace.h"
 #include "ui/workspaces/terminal_workspace.h"
 
 namespace {
@@ -94,6 +95,13 @@ public:
         } else {
             item.cb(defaultGetBody, defaultGetStatus, defaultGetError);
         }
+    }
+
+    void flushDeferredGetWith(int index, const QByteArray& body, int status = 200, const QString& err = {}) {
+        if (index < 0 || index >= deferredGets.size()) return;
+        const auto item = deferredGets.at(index);
+        if (!item.cb) return;
+        item.cb(body, status, err);
     }
 
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
@@ -3008,6 +3016,129 @@ private slots:
         transport.deferredPosts.clear();
         QVERIFY(exportBtn->isEnabled());
         QCOMPARE(dlg.deliveryOutput(), lnkOut);
+    }
+
+    void settingsViewResetClearsAllFieldsAndDropsStaleSaveCallbacks() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        transport.routes[QStringLiteral("/settings")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"current_username\":\"alice\",\"server_address\":\"10.0.0.1:8000\",\"tls_enabled\":true,\"log_level\":\"debug\",\"tcp_enabled\":true,\"tcp_addr\":\"0.0.0.0:9999\",\"offline_threshold\":180,\"session_max_age\":72,\"cleanup_retention\":90,\"default_interval\":45,\"default_jitter\":40,\"default_skip_tls\":true,\"default_ua\":\"CustomUA\"}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"ai_config\":{\"enabled\":true,\"provider\":\"anthropic\",\"model\":\"claude\",\"endpoint\":\"https://example.invalid\",\"allow_execute\":true,\"has_api_key\":true}}}"),
+            200, {}
+        };
+
+        zshell::ui::SettingsView view(&state, &transport);
+        view.refreshSettings();
+
+        auto* logCombo = view.findChild<QComboBox*>(QStringLiteral("settingsLogLevelCombo"));
+        auto* aiProviderCombo = view.findChild<QComboBox*>(QStringLiteral("settingsAiProviderCombo"));
+        auto* saveServerBtn = view.findChild<QPushButton*>(QStringLiteral("settingsSaveServerBtn"));
+        auto* statusLabel = view.findChild<QLabel*>(QStringLiteral("settingsStatusLabel"));
+        QVERIFY(logCombo && aiProviderCombo && saveServerBtn && statusLabel);
+        QCOMPARE(logCombo->currentText(), QStringLiteral("debug"));
+        QCOMPARE(aiProviderCombo->currentText(), QStringLiteral("anthropic"));
+
+        // Start a server save on Server A, then switch servers while in flight.
+        transport.deferPosts = true;
+        view.saveServerConfig();
+        QVERIFY(!saveServerBtn->isEnabled());
+        QCOMPARE(transport.deferredPosts.size(), 1);
+
+        view.resetForServerSwitch();
+        QVERIFY(saveServerBtn->isEnabled());
+        QCOMPARE(logCombo->currentText(), QStringLiteral("info"));
+        QCOMPARE(aiProviderCombo->currentIndex(), 0);
+        // Verify spinboxes and checkboxes reset to defaults (no Server A leakage).
+        const auto spins = view.findChildren<QSpinBox*>();
+        QCOMPARE(spins.size(), 5);
+        QCOMPARE(spins.at(0)->value(), 60);
+        QCOMPARE(spins.at(1)->value(), 24);
+        QCOMPARE(spins.at(2)->value(), 30);
+        QCOMPARE(spins.at(3)->value(), 5);
+        QCOMPARE(spins.at(4)->value(), 10);
+        const auto checks = view.findChildren<QCheckBox*>();
+        for (QCheckBox* cb : checks) {
+            QVERIFY(!cb->isChecked());
+        }
+
+        // Start a new save on Server B while Server A's save is still pending.
+        view.saveServerConfig();
+        QVERIFY(!saveServerBtn->isEnabled());
+        QCOMPARE(transport.deferredPosts.size(), 2);
+
+        // Server A's late callback must NOT unlock Server B's in-flight save button.
+        transport.deferPosts = false;
+        transport.flushDeferredPost(0);
+        QVERIFY(!saveServerBtn->isEnabled());
+        QVERIFY(statusLabel->isHidden());
+
+        // Server B's callback completes normally and unlocks the button.
+        transport.flushDeferredPost(1);
+        transport.deferredPosts.clear();
+        QVERIFY(saveServerBtn->isEnabled());
+        QVERIFY(!statusLabel->isHidden());
+    }
+
+    void beaconManageWorkspaceGuardsOutOfOrderRefreshAndTaskStates() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        zshell::core::Beacon beacon;
+        beacon.id = QStringLiteral("b-manage-1");
+        beacon.hostname = QStringLiteral("MGR-01");
+        beacon.os = QStringLiteral("windows");
+        beacon.arch = QStringLiteral("amd64");
+        beacon.status = QStringLiteral("online");
+
+        transport.deferGets = true;
+        zshell::ui::BeaconManageWorkspace ws(beacon, &state, &transport);
+        // Constructor issued initial /config and /token/list (indices 0, 1).
+        QCOMPARE(transport.deferredGets.size(), 2);
+
+        // Issue newer /config and /token/list (indices 2, 3).
+        ws.loadAgentConfig();
+        ws.refreshTokens();
+        QCOMPARE(transport.deferredGets.size(), 4);
+
+        auto* sleepSpin = ws.findChild<QSpinBox*>(QStringLiteral("manageSleepSpin"));
+        auto* tokenTable = ws.findChild<QTableView*>(QStringLiteral("manageTokenTable"));
+        QVERIFY(sleepSpin && tokenTable && tokenTable->model());
+
+        // Newer responses arrive first, older responses arrive late -> older must be dropped.
+        transport.flushDeferredGetWith(
+            2, QByteArrayLiteral("{\"success\":true,\"data\":{\"effective\":{\"sleep\":15,\"jitter\":20}}}"));
+        QCOMPARE(sleepSpin->value(), 15);
+        transport.flushDeferredGetWith(
+            0, QByteArrayLiteral("{\"success\":true,\"data\":{\"effective\":{\"sleep\":99,\"jitter\":5}}}"));
+        QCOMPARE(sleepSpin->value(), 15);
+
+        transport.flushDeferredGetWith(
+            3, QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":1,\"pid\":100,\"process_name\":\"a.exe\",\"username\":\"u1\",\"active\":true},{\"id\":2,\"pid\":200,\"process_name\":\"b.exe\",\"username\":\"u2\",\"active\":false}]}"));
+        QCOMPARE(tokenTable->model()->rowCount(), 2);
+        transport.flushDeferredGetWith(
+            1, QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":99,\"pid\":9,\"process_name\":\"old.exe\",\"username\":\"old\",\"active\":false}]}"));
+        QCOMPARE(tokenTable->model()->rowCount(), 2);
+
+        transport.deferredGets.clear();
+        transport.deferGets = false;
+        const int reqsBefore = transport.requests.size();
+
+        // Non-terminal token_steal task update must NOT trigger redundant GET /token/list.
+        zshell::core::Task runningTask;
+        runningTask.id = QStringLiteral("t-tok-1");
+        runningTask.beaconId = beacon.id;
+        runningTask.type = QStringLiteral("token_steal");
+        runningTask.status = QStringLiteral("running");
+        emit state.taskUpdated(runningTask);
+        QCOMPARE(transport.requests.size(), reqsBefore);
+
+        // Terminal completed token_steal task update DOES refresh tokens.
+        runningTask.status = QStringLiteral("completed");
+        emit state.taskUpdated(runningTask);
+        QCOMPARE(transport.requests.size(), reqsBefore + 1);
+        QVERIFY(transport.requests.last().path.endsWith(QStringLiteral("/token/list")));
     }
 
 };

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ type ConfigReloader struct {
 	// that never wire a server.
 	liveMu   *sync.RWMutex
 	watcher  *fsnotify.Watcher
+	done     chan struct{}
 	mu       sync.Mutex
 	running  bool
 	onReload func(*config.Config, []string)
@@ -75,12 +77,14 @@ func (r *ConfigReloader) Start() error {
 		return err
 	}
 
+	done := make(chan struct{})
 	r.watcher = watcher
+	r.done = done
 	r.running = true
 
 	slog.Info("Config reloader started", "path", r.path)
 
-	go r.monitor(watcher)
+	go r.monitor(watcher, done)
 
 	return nil
 }
@@ -88,11 +92,17 @@ func (r *ConfigReloader) Start() error {
 func (r *ConfigReloader) Stop() {
 	r.mu.Lock()
 	r.running = false
-	if r.watcher != nil {
-		r.watcher.Close()
-		r.watcher = nil
-	}
+	watcher := r.watcher
+	r.watcher = nil
+	done := r.done
+	r.done = nil
 	r.mu.Unlock()
+	if watcher != nil {
+		_ = watcher.Close()
+	}
+	if done != nil {
+		<-done
+	}
 	slog.Info("Config reloader stopped")
 }
 
@@ -100,7 +110,13 @@ func (r *ConfigReloader) Stop() {
 // passed in rather than re-read from r.watcher: Stop() clears that field, and
 // a monitor goroutine that lost the scheduling race to Stop read nil and
 // crashed on the first select with a nil pointer dereference.
-func (r *ConfigReloader) monitor(w *fsnotify.Watcher) {
+func (r *ConfigReloader) monitor(w *fsnotify.Watcher, done chan struct{}) {
+	defer close(done)
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("Config reloader monitor panicked", "panic", rec)
+		}
+	}()
 	var debounceMu sync.Mutex
 	var debounce *time.Timer
 	defer func() {
@@ -117,6 +133,11 @@ func (r *ConfigReloader) monitor(w *fsnotify.Watcher) {
 			debounce.Stop()
 		}
 		debounce = time.AfterFunc(ConfigReloadDebounce, func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					slog.Error("Config reloader timer callback panicked", "panic", rec)
+				}
+			}()
 			r.reload()
 		})
 	}
@@ -150,10 +171,19 @@ func (r *ConfigReloader) monitor(w *fsnotify.Watcher) {
 	}
 }
 
+func pathsEqualForOS(a, b string, goos string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if goos == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
 // sameConfigFile matches the watched config path against an fsnotify
 // event name across symlinks, relative spellings and case (Windows).
 func sameConfigFile(eventName, watchPath string) bool {
-	if eventName == watchPath {
+	if pathsEqualForOS(eventName, watchPath, runtime.GOOS) {
 		return true
 	}
 	absEvent, err1 := filepath.Abs(eventName)
@@ -161,7 +191,7 @@ func sameConfigFile(eventName, watchPath string) bool {
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	if absEvent == absWatch {
+	if pathsEqualForOS(absEvent, absWatch, runtime.GOOS) {
 		return true
 	}
 	resolvedEvent, err1 := filepath.EvalSymlinks(absEvent)
@@ -169,9 +199,9 @@ func sameConfigFile(eventName, watchPath string) bool {
 	if err1 != nil || err2 != nil {
 		// Unresolvable (deleted mid-rename, dangling link): fall back to
 		// the absolute spelling instead of comparing two empty strings.
-		return absEvent == absWatch
+		return pathsEqualForOS(absEvent, absWatch, runtime.GOOS)
 	}
-	return resolvedEvent == resolvedWatch
+	return pathsEqualForOS(resolvedEvent, resolvedWatch, runtime.GOOS)
 }
 
 func (r *ConfigReloader) reload() {

@@ -8,6 +8,7 @@
 #include <QList>
 #include <QPair>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 class QComboBox;
@@ -113,6 +114,7 @@ private:
     void handlePhotoFailure(const QString& message);
     void handleAudioFailure(const QString& message);
     void handleDevicesFailure(const QString& message);
+    void cleanupAudioPlaybackFiles();
     QString agentPath(const QString& suffix) const;
 
     core::Beacon m_beacon;
@@ -155,7 +157,7 @@ private:
     bool m_devicesPollInFlight = false;
     bool m_photoPollInFlight = false;
     bool m_audioPollInFlight = false;
-    QString m_audioPlaybackPath;
+    QStringList m_audioPlaybackPaths;
 
     int m_cameraCount = 0;
     int m_microphoneCount = 0;

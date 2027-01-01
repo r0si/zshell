@@ -48,13 +48,15 @@ const maxConcurrentEventHandlers = 32
 const eventQueueSize = 256
 
 type EventManager struct {
-	mu         sync.RWMutex
-	handlers   map[EventType][]EventHandler
-	db         *gorm.DB
-	workerSem  chan struct{}
-	eventQueue chan Event
-	ctx        context.Context
-	cancel     context.CancelFunc
+	mu           sync.RWMutex
+	handlers     map[EventType][]EventHandler
+	db           *gorm.DB
+	workerSem    chan struct{}
+	eventQueue   chan Event
+	ctx          context.Context
+	cancel       context.CancelFunc
+	readerDone   chan struct{}
+	shutdownOnce sync.Once
 
 	// dropCounter, when set, counts silently-dropped internal events by
 	// reason (queue_full, handler_saturated). Wired by the server after
@@ -72,6 +74,7 @@ func NewEventManager(database *gorm.DB) *EventManager {
 		eventQueue: make(chan Event, eventQueueSize),
 		ctx:        ctx,
 		cancel:     cancel,
+		readerDone: make(chan struct{}),
 	}
 	go em.queueReader()
 	return em
@@ -81,7 +84,12 @@ func (em *EventManager) Shutdown() {
 	if em == nil || em.cancel == nil {
 		return
 	}
-	em.cancel()
+	em.shutdownOnce.Do(func() {
+		em.cancel()
+		if em.readerDone != nil {
+			<-em.readerDone
+		}
+	})
 }
 
 // SetDropCounter wires the drop metric. Safe to call concurrently with Emit.
@@ -105,6 +113,9 @@ func (em *EventManager) On(et EventType, handler EventHandler) {
 }
 
 func (em *EventManager) Emit(evt Event) {
+	if em == nil || em.ctx == nil || em.ctx.Err() != nil {
+		return
+	}
 	select {
 	case <-em.ctx.Done():
 		return
@@ -116,6 +127,16 @@ func (em *EventManager) Emit(evt Event) {
 }
 
 func (em *EventManager) queueReader() {
+	defer func() {
+		if em.readerDone != nil {
+			close(em.readerDone)
+		}
+	}()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("Event manager queue reader panicked", "panic", r)
+		}
+	}()
 	for {
 		select {
 		case <-em.ctx.Done():

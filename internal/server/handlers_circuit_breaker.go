@@ -32,6 +32,10 @@ func (s *Server) handleAPICircuitBreakerDetail(c *gin.Context) {
 	cb.mu.RLock()
 	var listeners []listenerDetail
 	for id, th := range cb.targets {
+		var reasons []string
+		if len(th.FailReasons) > 0 {
+			reasons = append([]string(nil), th.FailReasons...)
+		}
 		listeners = append(listeners, listenerDetail{
 			Target:           id,
 			Scheme:           th.Target.Scheme,
@@ -40,7 +44,7 @@ func (s *Server) handleAPICircuitBreakerDetail(c *gin.Context) {
 			Status:           circuitBreakerStateName(th.Status),
 			ConsecutiveFails: th.ConsecutiveFails,
 			LastProbe:        th.LastProbe.Format(time.RFC3339),
-			FailReasons:      th.FailReasons,
+			FailReasons:      reasons,
 		})
 	}
 	cb.mu.RUnlock()

@@ -814,7 +814,7 @@ bool TerminalWorkspace::exportLogToFile(const QString& filePath, QString* errorO
         return false;
     }
     const QByteArray utf8 = m_outputView ? m_outputView->toPlainText().toUtf8() : QByteArray();
-    if (file.write(utf8) != utf8.size()) {
+    if (file.write(utf8) != utf8.size() || !file.flush()) {
         if (errorOut) {
             *errorOut = file.errorString();
         }
@@ -1032,7 +1032,7 @@ void TerminalWorkspace::handleInlineTab(bool backward) {
 }
 
 bool TerminalWorkspace::handleConsoleKeyPress(QKeyEvent* event) {
-    if (!event) {
+    if (!event || !m_outputView) {
         return false;
     }
     const int key = event->key();

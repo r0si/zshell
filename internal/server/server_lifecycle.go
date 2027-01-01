@@ -226,6 +226,16 @@ func (s *Server) shutdown() {
 		s.ctxCancel()
 	}
 
+	// Close idle outbound HTTP connections (including the cached AI streaming
+	// transport) before waiting on background workers.
+	s.closeAIStreamTransport()
+	if s.httpClient != nil {
+		s.httpClient.CloseIdleConnections()
+	}
+	if s.httpClientLong != nil {
+		s.httpClientLong.CloseIdleConnections()
+	}
+
 	// Tear down live WebRTC sessions and the embedded TURN listener before
 	// waiting on background workers.
 	s.webrtcInitMu.Lock()

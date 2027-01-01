@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -121,11 +122,20 @@ func (s *Server) startWSAuthRecheck(tokenStr string, claims *middleware.Claims, 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("WS auth recheck goroutine panicked", "panic", r)
+			}
+		}()
+		var ctxDone <-chan struct{}
+		if s.ctx != nil {
+			ctxDone = s.ctx.Done()
+		}
 		ticker := time.NewTicker(wsAuthInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-ctxDone:
 				return
 			case <-done:
 				return

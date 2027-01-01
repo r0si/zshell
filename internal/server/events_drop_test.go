@@ -43,3 +43,31 @@ func TestEventDropsCounted(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+func TestEventManagerShutdownWaitsReaderAndIgnoresLateEmit(t *testing.T) {
+	em := NewEventManager(nil)
+	called := make(chan struct{}, 4)
+	em.On(EventTaskComplete, func(Event) {
+		called <- struct{}{}
+	})
+
+	em.Shutdown()
+	// Idempotent second Shutdown.
+	em.Shutdown()
+
+	select {
+	case <-em.readerDone:
+	default:
+		t.Fatal("Shutdown returned before queueReader exited")
+	}
+
+	// Late Emit after Shutdown must be a no-op and never dispatch handlers.
+	for i := 0; i < 16; i++ {
+		em.Emit(Event{Type: EventTaskComplete})
+	}
+	select {
+	case <-called:
+		t.Fatal("handler executed for event emitted after Shutdown")
+	case <-time.After(50 * time.Millisecond):
+	}
+}

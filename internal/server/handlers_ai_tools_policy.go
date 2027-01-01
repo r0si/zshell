@@ -352,8 +352,8 @@ func (s *Server) appendAIRunEvent(runID, eventType, payload string) {
 	event := db.AIChatRunEvent{RunID: runID, Sequence: sequence, Type: eventType, Payload: payload}
 	if s.db.Create(&event).Error == nil {
 		s.db.Model(&db.AIChatRun{}).Where("id = ?", runID).Update("last_event_seq", sequence)
-		if s.aiRuns != nil {
-			s.aiRuns.publish(runID, aiLiveEvent{Sequence: sequence, Type: eventType, Payload: payload}, false)
+		if broker := s.aiRunBrokerIfInit(); broker != nil {
+			broker.publish(runID, aiLiveEvent{Sequence: sequence, Type: eventType, Payload: payload}, false)
 		}
 	}
 }

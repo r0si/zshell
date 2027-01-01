@@ -160,6 +160,8 @@ private:
     QPushButton* m_remoteMsgSendBtn = nullptr;
     QPlainTextEdit* m_sysadminOutput = nullptr;
 
+    quint64 m_configLoadGeneration = 0;
+    quint64 m_tokenRefreshGeneration = 0;
 };
 
 } // namespace zshell::ui

@@ -39,6 +39,8 @@
 #include <QUrlQuery>
 #include <QVBoxLayout>
 
+#include <optional>
+
 namespace zshell::ui {
 namespace {
 
@@ -735,7 +737,12 @@ void FileBrowserWorkspace::onEntryDoubleClicked(const QModelIndex& index) {
 
 void FileBrowserWorkspace::onContextMenuRequested(const QPoint& pos) {
     const QModelIndex idx = m_treeView->indexAt(pos);
-    const core::FileEntry* entry = idx.isValid() ? m_model->entryAt(idx.row()) : nullptr;
+    std::optional<core::FileEntry> entryCopy;
+    if (idx.isValid()) {
+        if (const core::FileEntry* entry = m_model->entryAt(idx.row())) {
+            entryCopy = *entry;
+        }
+    }
 
     QMenu menu(this);
     QAction* openDirAct = menu.addAction(tr("打开目录"));
@@ -748,34 +755,35 @@ void FileBrowserWorkspace::onContextMenuRequested(const QPoint& pos) {
     QAction* renameAct = menu.addAction(tr("重命名"));
     QAction* deleteAct = menu.addAction(tr("删除"));
 
-    openDirAct->setEnabled(entry && entry->isDir);
-    readAct->setEnabled(entry && !entry->isDir);
-    downloadAct->setEnabled(entry && !entry->isDir);
-    renameAct->setEnabled(entry != nullptr);
-    deleteAct->setEnabled(entry != nullptr);
+    openDirAct->setEnabled(entryCopy.has_value() && entryCopy->isDir);
+    readAct->setEnabled(entryCopy.has_value() && !entryCopy->isDir);
+    downloadAct->setEnabled(entryCopy.has_value() && !entryCopy->isDir);
+    renameAct->setEnabled(entryCopy.has_value());
+    deleteAct->setEnabled(entryCopy.has_value());
 
+    QPointer<FileBrowserWorkspace> self(this);
     QAction* chosen = menu.exec(m_treeView->viewport()->mapToGlobal(pos));
-    if (!chosen) {
+    if (!self || !chosen) {
         return;
     }
 
-    if (chosen == openDirAct && entry && entry->isDir) {
-        const QString target = entry->path.isEmpty()
-            ? joinRemotePath(m_currentPath, entry->name, isUnixTarget())
-            : entry->path;
+    if (chosen == openDirAct && entryCopy.has_value() && entryCopy->isDir) {
+        const QString target = entryCopy->path.isEmpty()
+            ? joinRemotePath(m_currentPath, entryCopy->name, isUnixTarget())
+            : entryCopy->path;
         navigateTo(target);
-    } else if (chosen == readAct && entry && !entry->isDir) {
-        readRemoteFile(*entry);
-    } else if (chosen == downloadAct && entry && !entry->isDir) {
-        promptAndDownloadEntry(*entry);
+    } else if (chosen == readAct && entryCopy.has_value() && !entryCopy->isDir) {
+        readRemoteFile(*entryCopy);
+    } else if (chosen == downloadAct && entryCopy.has_value() && !entryCopy->isDir) {
+        promptAndDownloadEntry(*entryCopy);
     } else if (chosen == uploadAct) {
         promptAndUploadToCurrentDir();
     } else if (chosen == mkdirAct) {
         promptAndMkdir();
-    } else if (chosen == renameAct && entry) {
-        promptAndRenameEntry(*entry);
-    } else if (chosen == deleteAct && entry) {
-        confirmAndDeleteEntry(*entry);
+    } else if (chosen == renameAct && entryCopy.has_value()) {
+        promptAndRenameEntry(*entryCopy);
+    } else if (chosen == deleteAct && entryCopy.has_value()) {
+        confirmAndDeleteEntry(*entryCopy);
     }
 }
 

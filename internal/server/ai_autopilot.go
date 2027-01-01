@@ -60,6 +60,9 @@ const (
 	// aiAutoRunTimeout bounds one automatic run end to end. A stuck provider
 	// must not hold an automatic concurrency slot forever.
 	aiAutoRunTimeout = 6 * time.Minute
+	// maxAIAutoCooldownEntries caps the in-memory cooldown map under alert or
+	// enrollment storms when long cooldowns are configured.
+	maxAIAutoCooldownEntries = 10000
 )
 
 // aiAutoState is the in-process budget for automatic runs. All maps are
@@ -68,6 +71,7 @@ type aiAutoState struct {
 	mu        sync.Mutex
 	inFlight  int
 	lastFired map[string]time.Time
+	lastSweep time.Time
 	// day maps tenant id -> local date string ("2006-01-02") it was counted on.
 	day   map[uint]string
 	count map[uint]int
@@ -134,17 +138,31 @@ func (a *aiAutoState) reserve(tenantID uint, subject string, limit aiAutoSetting
 	// The cooldown subject is tenant-qualified: two tenants with the same
 	// agent id or hostname must not throttle each other.
 	key := fmt.Sprintf("%d:%s", tenantID, subject)
-	// Lazy eviction: anything older than the cooldown window is irrelevant.
-	for k, at := range a.lastFired {
-		if now.Sub(at) >= limit.Cooldown {
-			delete(a.lastFired, k)
+	// Lazy eviction: O(1) per-key check on every call, with a periodic full
+	// sweep once per cooldown window (or when at capacity) so storms stay O(1)
+	// amortized instead of scanning the entire map on every event.
+	if last, seen := a.lastFired[key]; seen {
+		if now.Sub(last) < limit.Cooldown {
+			return false, "cooldown"
 		}
+		delete(a.lastFired, key)
 	}
-	if last, seen := a.lastFired[key]; seen && now.Sub(last) < limit.Cooldown {
-		return false, "cooldown"
+	if a.lastSweep.IsZero() || now.Sub(a.lastSweep) >= limit.Cooldown || len(a.lastFired) >= maxAIAutoCooldownEntries {
+		for k, at := range a.lastFired {
+			if now.Sub(at) >= limit.Cooldown {
+				delete(a.lastFired, k)
+			}
+		}
+		a.lastSweep = now
 	}
 	today := now.Format("2006-01-02")
 	if a.day[tenantID] != today {
+		for tid, d := range a.day {
+			if d != today {
+				delete(a.day, tid)
+				delete(a.count, tid)
+			}
+		}
 		a.day[tenantID] = today
 		a.count[tenantID] = 0
 	}
@@ -153,6 +171,19 @@ func (a *aiAutoState) reserve(tenantID uint, subject string, limit aiAutoSetting
 	}
 	if limit.Concurrent > 0 && a.inFlight >= limit.Concurrent {
 		return false, "busy"
+	}
+	if _, exists := a.lastFired[key]; !exists && len(a.lastFired) >= maxAIAutoCooldownEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, at := range a.lastFired {
+			if oldestKey == "" || at.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = at
+			}
+		}
+		if oldestKey != "" {
+			delete(a.lastFired, oldestKey)
+		}
 	}
 	a.lastFired[key] = now
 	a.count[tenantID]++
@@ -419,17 +450,15 @@ func (s *Server) runAIAuto(owner aiPrincipal, profile aiResolvedProfile, spec ai
 // executeAIAutoRun is the provider loop for an automatic run. It returns the
 // assistant's final text and the terminal status; the caller persists delivery.
 func (s *Server) executeAIAutoRun(run db.AIChatRun, req aiRunRequest, owner aiPrincipal, profile aiResolvedProfile) (finalText, status, errCode, errMsg string) {
-	if s.aiRuns == nil {
-		s.aiRuns = newAIRunBroker()
-	}
+	broker := s.aiRunBroker()
 	base := s.ctx
 	if base == nil {
 		base = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(base, aiAutoRunTimeout)
 	defer cancel()
-	s.aiRuns.registerCancel(run.ID, cancel)
-	defer s.aiRuns.finish(run.ID)
+	broker.registerCancel(run.ID, cancel)
+	defer broker.finish(run.ID)
 
 	started := time.Now()
 	s.db.Model(&db.AIChatRun{}).Where("id = ?", run.ID).Updates(map[string]interface{}{"status": aiRunStatusRunning, "started_at": started})
@@ -443,7 +472,7 @@ func (s *Server) executeAIAutoRun(run db.AIChatRun, req aiRunRequest, owner aiPr
 				s.db.Model(&db.AIChatRun{}).Where("id = ?", run.ID).Update("last_event_seq", seq)
 			}
 		}
-		s.aiRuns.publish(run.ID, live, !persist)
+		broker.publish(run.ID, live, !persist)
 	}
 
 	emit("run", fmt.Sprintf(`{"id":%q,"status":"running","model":%q,"provider":%q,"origin":"auto","trigger":%q}`,
@@ -458,9 +487,13 @@ func (s *Server) executeAIAutoRun(run db.AIChatRun, req aiRunRequest, owner aiPr
 		return "", aiRunStatusFailed, "storage_encryption_unavailable", "Encrypted AI storage is unavailable"
 	}
 
-	s.configMu.RLock()
-	sysPrompt := effectiveAISystemPrompt(s.cfg.AI.SystemPrompt)
-	s.configMu.RUnlock()
+	var configuredPrompt string
+	if s.cfg != nil {
+		s.configMu.RLock()
+		configuredPrompt = s.cfg.AI.SystemPrompt
+		s.configMu.RUnlock()
+	}
+	sysPrompt := effectiveAISystemPrompt(configuredPrompt)
 	sysPrompt += "\n\n" + aiAutoSystemPrompt
 	if snap := s.buildSituationSnapshotFor(&aiReqCtx{Principal: owner}); snap != "" {
 		sysPrompt += "\n\n" + snap

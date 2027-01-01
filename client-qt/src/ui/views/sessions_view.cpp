@@ -793,8 +793,9 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
     QAction* terminateAct = menu.addAction(tr("卸载 / 终止"));
     QAction* deleteAct = menu.addAction(tr("从控制台移除（删除记录）"));
 
+    QPointer<SessionsView> self(this);
     QAction* chosen = menu.exec(m_tableView->viewport()->mapToGlobal(pos));
-    if (!chosen) {
+    if (!self || !chosen) {
         return;
     }
 
@@ -809,13 +810,16 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
     } else if (chosen == manageAct) {
         emit openWorkspaceRequested(QStringLiteral("manage"), primary);
     } else if (runInteractionMenuAction(chosen, m_interactionActions, this, m_api, primary,
-                                        [this](const QString& msg) {
-                                            clearErrorBanner();
-                                            showActionNotice(msg);
+                                        [self](const QString& msg) {
+                                            if (!self) return;
+                                            self->clearErrorBanner();
+                                            self->showActionNotice(msg);
                                         },
-                                        [this](const QString& msg) { showErrorBanner(msg); },
-                                        [this, primary](const QString& kind) {
-                                            emit openWorkspaceRequested(kind, primary);
+                                        [self](const QString& msg) {
+                                            if (self) self->showErrorBanner(msg);
+                                        },
+                                        [self, primary](const QString& kind) {
+                                            if (self) emit self->openWorkspaceRequested(kind, primary);
                                         })) {
         return;
     } else if (chosen == sleepAct) {

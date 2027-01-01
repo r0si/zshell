@@ -692,8 +692,9 @@ void ProcessTreeWorkspace::onContextMenuRequested(const QPoint& pos) {
     QAction* migrateAct = menu.addAction(tr("迁移到此进程"));
     QAction* injectAct = menu.addAction(tr("注入"));
 
+    QPointer<ProcessTreeWorkspace> self(this);
     QAction* chosen = menu.exec(m_treeView->viewport()->mapToGlobal(pos));
-    if (!chosen) {
+    if (!self || !chosen) {
         return;
     }
     if (chosen == killAct) {

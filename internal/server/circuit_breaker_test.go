@@ -218,6 +218,7 @@ func TestRecordResultStateMachineAndBoundedHistory(t *testing.T) {
 		cb.recordResult("11", ProbeResult{Target: cb.targets["11"].Target, Timestamp: time.Unix(int64(i), 0)})
 		cb.recordResult("11", ProbeResult{Target: cb.targets["11"].Target, Error: "e", Timestamp: time.Unix(int64(i), 0)})
 	}
+	_, th = cb.GetStatus("11")
 	if len(th.Results) != 10 {
 		t.Fatalf("results buffer holds %d entries, want the last 10", len(th.Results))
 	}
@@ -226,6 +227,7 @@ func TestRecordResultStateMachineAndBoundedHistory(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		cb.recordResult("11", ProbeResult{Target: cb.targets["11"].Target, Error: "run"})
 	}
+	_, th = cb.GetStatus("11")
 	if len(th.FailReasons) != 5 {
 		t.Fatalf("fail reasons hold %d entries, want the last 5", len(th.FailReasons))
 	}
@@ -988,5 +990,116 @@ func TestCircuitBreakerStartStopIdempotentAndIPv6Safe(t *testing.T) {
 	res := cb.probeTarget(ProbeTarget{ID: "v6", Scheme: "http", Host: "::1", Port: port})
 	if !res.TCPOK || res.HTTPStatus != http.StatusOK || res.Error != "" {
 		t.Fatalf("IPv6 HTTP probe failed: %+v", res)
+	}
+}
+
+func TestCircuitBreakerGetStatusDeepCopyAndStopCancelsProbe(t *testing.T) {
+	// 1. GetStatus returns an isolated deep copy: mutating it cannot corrupt
+	//    internal state or race with concurrent recordResult writes.
+	cb := newTestCircuitBreaker()
+	cb.RegisterTarget("11", "http", "127.0.0.1", 80)
+	recordProbe(cb, "11", "err-1", 3)
+
+	_, snap := cb.GetStatus("11")
+	if snap == nil || len(snap.FailReasons) != 3 || len(snap.Results) != 3 {
+		t.Fatalf("unexpected initial snapshot: %+v", snap)
+	}
+	snap.FailReasons[0] = "mutated"
+	snap.Results[0].Error = "mutated"
+	snap.Status = HealthHealthy
+
+	status, fresh := cb.GetStatus("11")
+	if status != HealthUnstable || fresh.FailReasons[0] != "err-1" || fresh.Results[0].Error != "err-1" {
+		t.Fatalf("GetStatus leaked mutable internal pointer: status=%v fresh=%+v", status, fresh)
+	}
+
+	// 2. Concurrent detail handler + recordResult must not data-race on FailReasons.
+	s := newCBTestServer(t)
+	withCircuitBreaker(t, cb)
+	var wg sync.WaitGroup
+	stopReaders := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 60; i++ {
+			cb.recordResult("11", ProbeResult{Error: "flaky"})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stopReaders:
+				return
+			default:
+				c, w := cbCtx(http.MethodGet, "", "")
+				s.handleAPICircuitBreakerDetail(c)
+				if w.Code != http.StatusOK {
+					t.Errorf("detail status = %d", w.Code)
+				}
+				if _, th := cb.GetStatus("11"); th != nil {
+					_ = len(th.FailReasons)
+					_ = len(th.Results)
+				}
+			}
+		}
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(stopReaders)
+	wg.Wait()
+
+	// 3. A panicking onBurned handler must be recovered instead of crashing.
+	panicCalled := make(chan struct{}, 1)
+	cbPanic := newTestCircuitBreaker()
+	cbPanic.SetOnBurnedHandler(func(string) {
+		panicCalled <- struct{}{}
+		panic("boom in burn handler")
+	})
+	cbPanic.RegisterTarget("p1", "tcp", "127.0.0.1", 80)
+	recordProbe(cbPanic, "p1", "down", 5)
+	select {
+	case <-panicCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onBurned handler did not fire")
+	}
+
+	// 4. Stop() must promptly cancel an in-flight stalled HTTP health probe.
+	release := make(chan struct{})
+	inHandler := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case inHandler <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	host, portStr, err := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatalf("split %q: %v", srv.URL, err)
+	}
+	port := 0
+	for _, ch := range portStr {
+		port = port*10 + int(ch-'0')
+	}
+
+	cbSlow := newTestCircuitBreaker()
+	cbSlow.RegisterTarget("slow", "http", host, port)
+	cbSlow.Start()
+	select {
+	case <-inHandler:
+	case <-time.After(3 * time.Second):
+		cbSlow.Stop()
+		t.Fatal("probe did not reach stalled /health handler")
+	}
+	stopStart := time.Now()
+	cbSlow.Stop()
+	if elapsed := time.Since(stopStart); elapsed > 2*time.Second {
+		t.Fatalf("Stop took %v waiting on stalled HTTP probe, want prompt cancellation", elapsed)
 	}
 }

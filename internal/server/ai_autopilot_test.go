@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -553,5 +554,59 @@ func TestAutoStartGateClosesBeforeShutdown(t *testing.T) {
 	s.closeAIAutoGate()
 	if s.startAIAuto() {
 		t.Fatal("startAIAuto admitted a run after the gate closed")
+	}
+}
+
+func TestAIAutoStateBoundsCooldownMapAndConcurrentRunBroker(t *testing.T) {
+	a := newAIAutoState()
+	set := aiAutoSettings{Cooldown: 24 * time.Hour, DailyLimit: 0, Concurrent: 10}
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	// Fill beyond maxAIAutoCooldownEntries with active (non-expired) entries.
+	for i := 0; i < maxAIAutoCooldownEntries+25; i++ {
+		ok, reason := a.reserve(1, fmt.Sprintf("host:h-%d", i), set, base.Add(time.Duration(i)*time.Millisecond))
+		if !ok {
+			t.Fatalf("reserve %d failed unexpectedly: %s", i, reason)
+		}
+		a.release()
+	}
+	a.mu.Lock()
+	gotLen := len(a.lastFired)
+	a.mu.Unlock()
+	if gotLen > maxAIAutoCooldownEntries {
+		t.Fatalf("lastFired grew to %d, want <= %d", gotLen, maxAIAutoCooldownEntries)
+	}
+
+	// Next day purges stale tenant day/count buckets.
+	ok, reason := a.reserve(2, "host:nextday", set, base.Add(48*time.Hour))
+	if !ok {
+		t.Fatalf("next day reserve failed: %s", reason)
+	}
+	a.release()
+	a.mu.Lock()
+	_, tenant1StillTracked := a.day[1]
+	a.mu.Unlock()
+	if tenant1StillTracked {
+		t.Fatal("stale previous-day tenant counter was not purged")
+	}
+
+	// Concurrent lazy initialization of aiRunBroker must be race-free and return
+	// one shared instance.
+	s := &Server{}
+	const goroutines = 16
+	brokers := make([]*aiRunBroker, goroutines)
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			brokers[idx] = s.aiRunBroker()
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < goroutines; i++ {
+		if brokers[i] == nil || brokers[i] != brokers[0] {
+			t.Fatalf("aiRunBroker returned distinct instances: [0]=%p [%d]=%p", brokers[0], i, brokers[i])
+		}
 	}
 }

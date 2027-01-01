@@ -107,6 +107,21 @@ func newAIRunBroker() *aiRunBroker {
 	}
 }
 
+func (s *Server) aiRunBroker() *aiRunBroker {
+	s.aiRunsMu.Lock()
+	defer s.aiRunsMu.Unlock()
+	if s.aiRuns == nil {
+		s.aiRuns = newAIRunBroker()
+	}
+	return s.aiRuns
+}
+
+func (s *Server) aiRunBrokerIfInit() *aiRunBroker {
+	s.aiRunsMu.Lock()
+	defer s.aiRunsMu.Unlock()
+	return s.aiRuns
+}
+
 // subscribe registers a live listener for runID. It returns the event stream,
 // a channel closed when the subscription ends, and an idempotent unsubscribe.
 func (b *aiRunBroker) subscribe(runID string) (<-chan aiLiveEvent, <-chan struct{}, func()) {
@@ -470,20 +485,18 @@ func (s *Server) handleAIRunsCreate(c *gin.Context) {
 }
 
 func (s *Server) startAIBackgroundRun(run db.AIChatRun, req aiRunRequest, principal aiPrincipal, profile aiResolvedProfile) {
-	if s.aiRuns == nil {
-		s.aiRuns = newAIRunBroker()
-	}
+	broker := s.aiRunBroker()
 	base := s.ctx
 	if base == nil {
 		base = context.Background()
 	}
 	ctx, cancel := context.WithCancel(base)
-	s.aiRuns.registerCancel(run.ID, cancel)
+	broker.registerCancel(run.ID, cancel)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		defer s.aiRuns.finish(run.ID)
+		defer broker.finish(run.ID)
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("AI background run panicked", "run_id", run.ID, "panic", r)
@@ -494,6 +507,7 @@ func (s *Server) startAIBackgroundRun(run db.AIChatRun, req aiRunRequest, princi
 }
 
 func (s *Server) executeAIBackgroundRun(ctx context.Context, run db.AIChatRun, req aiRunRequest, principal aiPrincipal, profile aiResolvedProfile) {
+	broker := s.aiRunBroker()
 	now := time.Now()
 	s.db.Model(&db.AIChatRun{}).Where("id = ?", run.ID).Updates(map[string]interface{}{"status": aiRunStatusRunning, "started_at": now})
 	seq := int64(0)
@@ -506,7 +520,7 @@ func (s *Server) executeAIBackgroundRun(ctx context.Context, run db.AIChatRun, r
 				s.db.Model(&db.AIChatRun{}).Where("id = ?", run.ID).Update("last_event_seq", seq)
 			}
 		}
-		s.aiRuns.publish(run.ID, live, !persist)
+		broker.publish(run.ID, live, !persist)
 	}
 	emit("run", fmt.Sprintf(`{"id":%q,"status":"running","model":%q,"provider":%q}`, run.ID, profile.Model, profile.Provider), true)
 
@@ -724,10 +738,7 @@ func (s *Server) handleAIRunEvents(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if s.aiRuns == nil {
-		s.aiRuns = newAIRunBroker()
-	}
-	live, gone, unsubscribe := s.aiRuns.subscribe(run.ID)
+	live, gone, unsubscribe := s.aiRunBroker().subscribe(run.ID)
 	defer unsubscribe()
 	send := func(event aiLiveEvent) bool {
 		if event.Sequence <= after {
@@ -802,8 +813,8 @@ func (s *Server) handleAIRunCancel(c *gin.Context) {
 		respond(c, run)
 		return
 	}
-	if s.aiRuns != nil {
-		s.aiRuns.cancel(run.ID)
+	if broker := s.aiRunBrokerIfInit(); broker != nil {
+		broker.cancel(run.ID)
 	}
 	now := time.Now()
 	s.db.Model(&db.AIChatRun{}).Where("id = ? AND status IN ?", run.ID, aiActiveRunStatuses).Updates(map[string]interface{}{
@@ -850,9 +861,7 @@ func (s *Server) reclaimStaleAIIntents(now time.Time) {
 }
 
 func (s *Server) initializeAIRuns() {
-	if s.aiRuns == nil {
-		s.aiRuns = newAIRunBroker()
-	}
+	s.aiRunBroker()
 	now := time.Now()
 	s.db.Model(&db.AIChatRun{}).Where("status IN ?", aiActiveRunStatuses).Updates(map[string]interface{}{
 		"status": aiRunStatusInterrupted, "completed_at": now,

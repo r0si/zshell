@@ -198,3 +198,45 @@ func TestConfigReloader_StartErrorResetsRunningState(t *testing.T) {
 		t.Fatal("reloader did not initialize watcher on retry after failed Start")
 	}
 }
+
+func TestConfigReloader_PathsEqualForOSAndStopWaitsMonitor(t *testing.T) {
+	if !pathsEqualForOS(`C:\Zshell\Config.yaml`, `c:\zshell\config.yaml`, "windows") {
+		t.Fatal("Windows config path match must be case-insensitive")
+	}
+	if pathsEqualForOS("/etc/zshell/Config.yaml", "/etc/zshell/config.yaml", "linux") {
+		t.Fatal("Linux config path match must remain case-sensitive")
+	}
+
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yaml")
+	cfg := config.DefaultConfig()
+	cfg.Server.JWTSecret = "test-secret-for-reloader-32chars!!"
+	setServerTestKeys(cfg)
+	if err := cfg.Save(cfgPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	reloader := NewConfigReloader(cfg, cfgPath, nil)
+	if err := reloader.Start(); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	reloader.mu.Lock()
+	done := reloader.done
+	reloader.mu.Unlock()
+	if done == nil {
+		t.Fatal("Start did not create monitor done channel")
+	}
+
+	reloader.Stop()
+	select {
+	case <-done:
+	default:
+		t.Fatal("Stop returned before monitor goroutine exited")
+	}
+	// Idempotent Stop + clean restart.
+	reloader.Stop()
+	if err := reloader.Start(); err != nil {
+		t.Fatalf("restart Start: %v", err)
+	}
+	reloader.Stop()
+}

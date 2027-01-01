@@ -67,7 +67,7 @@ private:
     friend class TopologyNodeItem;
 
     void setupUi();
-    void showBeaconContextMenu(const core::Beacon& beacon, const QPoint& globalPos);
+    void showBeaconContextMenu(core::Beacon beacon, const QPoint& globalPos);
     void clearEdges();
     QHash<QString, QPointF> computeHierarchicalLayout(
         const QList<core::Listener>& listeners,

@@ -210,3 +210,66 @@ func TestParseStreamChunksHandlesBadPayload(t *testing.T) {
 		t.Fatalf("skipped frame produced content: %q / %q / %d", content, reasoning, len(toolCalls))
 	}
 }
+
+func TestAIStreamClientReusesTransportAndBoundsMaliciousChunks(t *testing.T) {
+	s := assistTestServer(t)
+	s.httpClientLong = &http.Client{
+		Timeout: HTTPClientLongTimeout,
+		Transport: &http.Transport{
+			MaxIdleConns: 16,
+		},
+	}
+
+	c1 := s.aiStreamClient()
+	c2 := s.aiStreamClient()
+	tr1, ok1 := c1.Transport.(*http.Transport)
+	tr2, ok2 := c2.Transport.(*http.Transport)
+	if !ok1 || !ok2 || tr1 == nil || tr1 != tr2 {
+		t.Fatalf("aiStreamClient must reuse cached streaming transport: tr1=%p tr2=%p", tr1, tr2)
+	}
+	if tr1.ResponseHeaderTimeout != 45*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 45s", tr1.ResponseHeaderTimeout)
+	}
+	s.closeAIStreamTransport()
+	c3 := s.aiStreamClient()
+	if c3.Transport == tr1 {
+		t.Fatal("closeAIStreamTransport did not clear cached transport")
+	}
+	s.closeAIStreamTransport()
+
+	// Malicious negative or huge OpenAI tool_call index must fail cleanly, never panic/OOM.
+	for _, payload := range []string{
+		sseData(`{"choices":[{"delta":{"tool_calls":[{"index":-1,"id":"bad","function":{"name":"list_agents","arguments":"{}"}}]}}]}`),
+		sseData(`{"choices":[{"delta":{"tool_calls":[{"index":999999,"id":"huge","function":{"name":"list_agents","arguments":"{}"}}]}}]}`),
+	} {
+		srv, _ := fakeSSEProvider(t, payload)
+		resp, err := http.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := make(chan sseEvent, 16)
+		_, _, _, _, _, parseErr := s.parseStreamChunks(resp, ch, context.Background())
+		resp.Body.Close()
+		if parseErr == nil || !strings.Contains(parseErr.Error(), "invalid tool call index") {
+			t.Fatalf("expected invalid tool call index error for %s, got %v", payload, parseErr)
+		}
+	}
+
+	// Malicious Claude content_block index must fail cleanly, never panic/OOM.
+	for _, payload := range []string{
+		sseData(`{"type":"content_block_start","index":-2,"content_block":{"type":"tool_use","id":"t1","name":"list_agents"}}`),
+		sseData(`{"type":"content_block_delta","index":50000,"delta":{"type":"input_json_delta","partial_json":"{}"}}`),
+	} {
+		srv, _ := fakeSSEProvider(t, payload)
+		resp, err := http.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := make(chan sseEvent, 16)
+		_, _, _, _, _, parseErr := s.parseClaudeStream(resp, ch, context.Background())
+		resp.Body.Close()
+		if parseErr == nil || !strings.Contains(parseErr.Error(), "invalid Claude tool block index") {
+			t.Fatalf("expected invalid Claude tool block index error for %s, got %v", payload, parseErr)
+		}
+	}
+}

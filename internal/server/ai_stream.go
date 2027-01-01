@@ -19,7 +19,14 @@ import (
 	"github.com/r0si/zshell/internal/config"
 )
 
-// ── Conversation loop + provider streaming ────────────────────────────────
+const (
+	// maxAIStreamToolCalls bounds provider-supplied tool_calls/content_block
+	// indices so a malformed or hostile upstream stream cannot trigger a
+	// negative-index panic or unbounded slice allocation.
+	maxAIStreamToolCalls = 128
+	// maxAIStreamLineBytes bounds a single unterminated SSE line buffer.
+	maxAIStreamLineBytes = 4 << 20
+)
 
 // converse runs the LLM conversation loop with tool calling, returning SSE events
 func (s *Server) converse(model, systemPrompt string, userMessages []chatMessage, ctx context.Context, reqCtx *aiReqCtx, options aiConversationOptions) <-chan sseEvent {
@@ -232,6 +239,7 @@ func (s *Server) converse(model, systemPrompt string, userMessages []chatMessage
 						defer wg.Done()
 						defer func() {
 							if r := recover(); r != nil {
+								slog.Error("AI tool execution panicked", "tool", tc.Function.Name, "panic", r)
 								outcomes[i].result = `{"error":"tool panicked"}`
 							}
 						}()
@@ -361,6 +369,11 @@ func (s *Server) parseStreamChunks(resp *http.Response, ch chan<- sseEvent, ctx 
 			lines := strings.Split(data, "\n")
 			// Last element may be incomplete
 			leftover = lines[len(lines)-1]
+			if len(leftover) > maxAIStreamLineBytes {
+				flushBufferedSnapshots()
+				err = errors.New("AI stream line exceeded maximum size")
+				return
+			}
 			lines = lines[:len(lines)-1]
 
 			for _, line := range lines {
@@ -472,6 +485,11 @@ func (s *Server) parseStreamChunks(resp *http.Response, ch chan<- sseEvent, ctx 
 				}
 				// Accumulate tool calls
 				for _, tc := range delta.ToolCalls {
+					if tc.Index < 0 || tc.Index >= maxAIStreamToolCalls {
+						flushBufferedSnapshots()
+						err = fmt.Errorf("invalid tool call index %d", tc.Index)
+						return
+					}
 					for len(buildingTools) <= tc.Index {
 						buildingTools = append(buildingTools, &buildingTool{Index: len(buildingTools)})
 					}
@@ -572,6 +590,39 @@ func aiBuildChatURL(baseURL, provider string) string {
 	return baseURL + "/chat/completions"
 }
 
+func (s *Server) aiStreamTransport(base *http.Transport) *http.Transport {
+	if base == nil {
+		return nil
+	}
+	s.aiStreamMu.Lock()
+	defer s.aiStreamMu.Unlock()
+	if s.aiStreamTrans != nil && s.aiStreamBase == base {
+		return s.aiStreamTrans
+	}
+	if s.aiStreamTrans != nil {
+		s.aiStreamTrans.CloseIdleConnections()
+	}
+	cloned := base.Clone()
+	cloned.ResponseHeaderTimeout = 45 * time.Second
+	s.aiStreamBase = base
+	s.aiStreamTrans = cloned
+	return cloned
+}
+
+func (s *Server) closeAIStreamTransport() {
+	if s == nil {
+		return
+	}
+	s.aiStreamMu.Lock()
+	tr := s.aiStreamTrans
+	s.aiStreamBase = nil
+	s.aiStreamTrans = nil
+	s.aiStreamMu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
 // aiStreamClient is used for provider chat streams. The short httpClient
 // Timeout (30s) covers the entire request including body read, so a normal
 // streamed reply (or a tool round) would get canceled mid-token and leave
@@ -588,9 +639,7 @@ func (s *Server) aiStreamClient() *http.Client {
 	c := s.aiSSRFClient(base)
 	c.Timeout = 0
 	if t, ok := c.Transport.(*http.Transport); ok && t != nil {
-		cloned := t.Clone()
-		cloned.ResponseHeaderTimeout = 45 * time.Second
-		c.Transport = cloned
+		c.Transport = s.aiStreamTransport(t)
 	}
 	return c
 }
@@ -908,6 +957,11 @@ func (s *Server) parseClaudeStream(resp *http.Response, ch chan<- sseEvent, ctx 
 			}
 			lines := strings.Split(data, "\n")
 			leftover = lines[len(lines)-1]
+			if len(leftover) > maxAIStreamLineBytes {
+				flushBufferedSnapshots()
+				err = errors.New("AI stream line exceeded maximum size")
+				return
+			}
 			lines = lines[:len(lines)-1]
 
 			for _, line := range lines {
@@ -1013,6 +1067,11 @@ func (s *Server) parseClaudeStream(resp *http.Response, ch chan<- sseEvent, ctx 
 							return
 						}
 					} else if event.Delta.Type == "input_json_delta" && event.Delta.PartialJSON != "" {
+						if event.Index < 0 || event.Index >= maxAIStreamToolCalls {
+							flushBufferedSnapshots()
+							err = fmt.Errorf("invalid Claude tool block index %d", event.Index)
+							return
+						}
 						for len(buildingTools) <= event.Index {
 							buildingTools = append(buildingTools, &buildingClaudeTool{})
 						}
@@ -1020,6 +1079,11 @@ func (s *Server) parseClaudeStream(resp *http.Response, ch chan<- sseEvent, ctx 
 					}
 				case "content_block_start":
 					if event.ContentBlock.Type == "tool_use" {
+						if event.Index < 0 || event.Index >= maxAIStreamToolCalls {
+							flushBufferedSnapshots()
+							err = fmt.Errorf("invalid Claude tool block index %d", event.Index)
+							return
+						}
 						for len(buildingTools) <= event.Index {
 							buildingTools = append(buildingTools, &buildingClaudeTool{})
 						}

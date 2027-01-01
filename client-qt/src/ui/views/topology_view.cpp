@@ -22,6 +22,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
+#include <QPointer>
 #include <QSet>
 #include <QStyleOptionGraphicsItem>
 #include <QToolButton>
@@ -961,7 +962,7 @@ QGraphicsItem* TopologyView::nodeItem(const QString& key) const {
     return m_nodes.value(key, nullptr);
 }
 
-void TopologyView::showBeaconContextMenu(const core::Beacon& beacon, const QPoint& globalPos) {
+void TopologyView::showBeaconContextMenu(core::Beacon beacon, const QPoint& globalPos) {
     QMenu menu(this);
     QAction* termAct = menu.addAction(
         theme::svgIcon(QStringLiteral("terminal"), theme::Tokens::accent, 15),
@@ -984,16 +985,21 @@ void TopologyView::showBeaconContextMenu(const core::Beacon& beacon, const QPoin
     // reachable from a topology beacon node too.
     m_interactionActions = addInteractionActions(menu);
 
+    QPointer<TopologyView> self(this);
     QAction* chosen = menu.exec(globalPos);
-    if (!chosen) {
+    if (!self || !chosen) {
         return;
     }
 
     if (m_api && runInteractionMenuAction(chosen, m_interactionActions, this, m_api, beacon,
-                                          [this](const QString& msg) { emit interactionNotice(msg); },
-                                          [this](const QString& msg) { emit interactionError(msg); },
-                                          [this, beacon](const QString& kind) {
-                                              emit openWorkspaceRequested(kind, beacon);
+                                          [self](const QString& msg) {
+                                              if (self) emit self->interactionNotice(msg);
+                                          },
+                                          [self](const QString& msg) {
+                                              if (self) emit self->interactionError(msg);
+                                          },
+                                          [self, beacon](const QString& kind) {
+                                              if (self) emit self->openWorkspaceRequested(kind, beacon);
                                           })) {
         return;
     }
