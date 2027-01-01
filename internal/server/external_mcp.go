@@ -365,7 +365,9 @@ func (m *mcpServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m.rate > 0 {
-		key := "mcp:" + r.Header.Get("Authorization") + ":" + remoteHostOnly(r.RemoteAddr)
+		// Key on the canonical trimmed token (not the raw Authorization header)
+		// so whitespace variations around "Bearer <token>" cannot bypass limits.
+		key := "mcp:" + tok + ":" + remoteHostOnly(r.RemoteAddr)
 		if !mcpRateAllow(r.Context(), m.rate, key) {
 			w.Header().Set("Retry-After", "60")
 			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
@@ -435,6 +437,8 @@ type mcpLimiter struct {
 
 var mcpDefaultLimiter = &mcpLimiter{hits: map[string][]time.Time{}, nowFn: time.Now}
 
+const maxMCPLimiterKeys = 10000
+
 func (l *mcpLimiter) allow(key string, perMin int, window time.Duration) bool {
 	if perMin <= 0 {
 		return true
@@ -443,6 +447,9 @@ func (l *mcpLimiter) allow(key string, perMin int, window time.Duration) bool {
 	cutoff := now.Add(-window)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.hits == nil {
+		l.hits = map[string][]time.Time{}
+	}
 	if len(l.hits) > 64 {
 		for k, times := range l.hits {
 			if k == key {
@@ -459,6 +466,25 @@ func (l *mcpLimiter) allow(key string, perMin int, window time.Duration) bool {
 			} else {
 				l.hits[k] = alive
 			}
+		}
+	}
+	if _, exists := l.hits[key]; !exists && len(l.hits) >= maxMCPLimiterKeys {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, times := range l.hits {
+			last := time.Time{}
+			if len(times) > 0 {
+				last = times[len(times)-1]
+			}
+			if first || last.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = last
+				first = false
+			}
+		}
+		if !first {
+			delete(l.hits, oldestKey)
 		}
 	}
 	kept := l.hits[key][:0]

@@ -3,9 +3,13 @@
 #include <QApplication>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QUrl>
 
 #include "core/app_state.h"
@@ -307,6 +311,63 @@ private slots:
             api.setBaseUrl(QUrl(QStringLiteral("https://switched-later.local:8443")));
         }
         QCOMPARE(api.baseUrl(), QUrl(QStringLiteral("https://switched-later.local:8443")));
+    }
+
+    void connectDialogIgnoresCrossHostTlsMismatchDuringRemoteLogin() {
+        QTcpServer slowServer;
+        QVERIFY(slowServer.listen(QHostAddress::LocalHost, 0));
+        QList<QTcpSocket*> sockets;
+        QObject::connect(&slowServer, &QTcpServer::newConnection, &slowServer, [&]() {
+            while (QTcpSocket* s = slowServer.nextPendingConnection()) {
+                sockets.append(s);
+            }
+        });
+
+        zshell::net::ApiClient api;
+        zshell::net::ServerLauncher launcher;
+        zshell::ui::ConnectDialog dlg(&api, &launcher);
+
+        auto* tabs = dlg.findChild<QTabWidget*>();
+        QVERIFY(tabs != nullptr);
+        tabs->setCurrentIndex(1);
+
+        QLineEdit* urlEdit = nullptr;
+        QLineEdit* userEdit = nullptr;
+        QLineEdit* passEdit = nullptr;
+        for (QLineEdit* le : dlg.findChildren<QLineEdit*>()) {
+            if (le->placeholderText().contains(QStringLiteral("10.0.0.10"))) urlEdit = le;
+            else if (le->placeholderText().contains(QStringLiteral("用户名"))) userEdit = le;
+            else if (le->placeholderText().contains(QStringLiteral("操作员密码"))) passEdit = le;
+        }
+        QPushButton* connectBtn = nullptr;
+        for (QPushButton* btn : dlg.findChildren<QPushButton*>()) {
+            if (btn->text() == QStringLiteral("连接")) {
+                connectBtn = btn;
+                break;
+            }
+        }
+        QVERIFY(urlEdit && userEdit && passEdit && connectBtn);
+
+        urlEdit->setText(QStringLiteral("http://127.0.0.1:%1").arg(slowServer.serverPort()));
+        userEdit->setText(QStringLiteral("op"));
+        passEdit->setText(QStringLiteral("pw"));
+
+        connectBtn->click();
+        // Login is now in flight -> connect button is disabled (busy).
+        QVERIFY(!connectBtn->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(!sockets.isEmpty(), 3000);
+
+        // A stale TLS mismatch from a DIFFERENT host must NOT abort the active login.
+        api.reportTlsMismatch(QStringLiteral("other-server.example"),
+                              QStringLiteral("AA:BB"), QStringLiteral("CC:DD"));
+        QCoreApplication::processEvents();
+        QVERIFY(!connectBtn->isEnabled());
+
+        // Reject cleanly restores state and cancels the pending attempt.
+        dlg.reject();
+        for (QTcpSocket* s : sockets) {
+            s->close();
+        }
     }
 };
 

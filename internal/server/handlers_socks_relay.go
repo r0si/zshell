@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,15 +297,17 @@ func (e *socksRelayEngine) startSession(s *Server, agentID string, port int) (in
 	}
 
 	// Persist
-	session := db.SocksSession{
-		AgentID:    agentID,
-		ListenPort: actualPort,
-		Status:     "active",
+	if s != nil && s.db != nil {
+		session := db.SocksSession{
+			AgentID:    agentID,
+			ListenPort: actualPort,
+			Status:     "active",
+		}
+		if err := s.db.Create(&session).Error; err != nil {
+			slog.Error("Failed to persist SOCKS session", "agent_id", agentID, "err", err)
+		}
+		sess.dbID = session.ID
 	}
-	if err := s.db.Create(&session).Error; err != nil {
-		slog.Error("Failed to persist SOCKS session", "agent_id", agentID, "err", err)
-	}
-	sess.dbID = session.ID
 
 	e.sessions[agentID] = sess
 
@@ -360,12 +363,13 @@ func (e *socksRelayEngine) stopSession(s *Server, agentID string) error {
 	delete(e.tunnelGeneration, agentID)
 	e.tunnelAgentMu.Unlock()
 
-	if err := s.db.Model(&db.SocksSession{}).Where("id = ?", sess.dbID).Updates(map[string]interface{}{
-
-		"status":     "stopped",
-		"updated_at": time.Now(),
-	}).Error; err != nil {
-		slog.Error("Failed to update SOCKS session on stop", "session_id", sess.dbID, "err", err)
+	if s != nil && s.db != nil {
+		if err := s.db.Model(&db.SocksSession{}).Where("id = ?", sess.dbID).Updates(map[string]interface{}{
+			"status":     "stopped",
+			"updated_at": time.Now(),
+		}).Error; err != nil {
+			slog.Error("Failed to update SOCKS session on stop", "session_id", sess.dbID, "err", err)
+		}
 	}
 
 	slog.Info("SOCKS relay stopped", "agent_id", agentID, "port", sess.port)
@@ -488,6 +492,11 @@ func (e *socksRelayEngine) stopAll() {
 // ─── Accept Loop (Operator → Server) ─────────────────────────────────────────
 
 func (e *socksRelayEngine) acceptLoop(s *Server, sess *socksRelaySession) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("SOCKS relay accept loop panicked", "agent_id", sess.agentID, "err", r, "stack", string(debug.Stack()))
+		}
+	}()
 	slog.Info("SOCKS relay accept loop started", "agent_id", sess.agentID, "port", sess.port)
 	for {
 		conn, err := sess.listener.Accept()
@@ -498,7 +507,13 @@ func (e *socksRelayEngine) acceptLoop(s *Server, sess *socksRelaySession) {
 			default:
 			}
 			if isTemporaryNetErr(err) {
-				time.Sleep(50 * time.Millisecond)
+				backoff := time.NewTimer(50 * time.Millisecond)
+				select {
+				case <-sess.ctx.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
 				continue
 			}
 			slog.Error("SOCKS relay accept error", "agent_id", sess.agentID, "err", err)
@@ -511,6 +526,11 @@ func (e *socksRelayEngine) acceptLoop(s *Server, sess *socksRelaySession) {
 // handleOperatorConn performs the SOCKS5 handshake with the operator's client
 // locally, then relays the connection through the beacon tunnel to the agent.
 func (e *socksRelayEngine) handleOperatorConn(s *Server, sess *socksRelaySession, conn net.Conn) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("SOCKS operator connection panicked", "agent_id", sess.agentID, "err", r, "stack", string(debug.Stack()))
+		}
+	}()
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(SOCKSHandshakeTimeout)) // handshake timeout
 
@@ -631,11 +651,13 @@ func (e *socksRelayEngine) handleOperatorConn(s *Server, sess *socksRelaySession
 	sess.mu.Unlock()
 
 	// Update database atomically
-	if err := s.db.Model(&db.SocksSession{}).Where("id = ?", sess.dbID).Updates(map[string]interface{}{
-		"conn_count": countCopy,
-		"updated_at": time.Now(),
-	}).Error; err != nil {
-		slog.Error("Failed to update SOCKS conn_count", "session_id", sess.dbID, "err", err)
+	if s != nil && s.db != nil {
+		if err := s.db.Model(&db.SocksSession{}).Where("id = ?", sess.dbID).Updates(map[string]interface{}{
+			"conn_count": countCopy,
+			"updated_at": time.Now(),
+		}).Error; err != nil {
+			slog.Error("Failed to update SOCKS conn_count", "session_id", sess.dbID, "err", err)
+		}
 	}
 
 	if udpAssociate {

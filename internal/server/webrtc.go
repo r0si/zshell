@@ -25,10 +25,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -480,11 +482,23 @@ func (h *webrtcHub) createSession(agentID string, operatorID, tenantID uint, set
 	// held; end() only blocks on h.mu inside remove() until createSession
 	// unlocks, which is safe.
 	sess.awaitTimer = time.AfterFunc(webrtcAwaitAgent, func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("WebRTC await timer panicked", "session_id", sess.ID, "recover", r, "stack", string(debug.Stack()))
+			}
+		}()
 		if !sess.peersReady() {
 			sess.end("peer_timeout")
 		}
 	})
-	sess.maxTimer = time.AfterFunc(ttl, func() { sess.end("session_expired") })
+	sess.maxTimer = time.AfterFunc(ttl, func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("WebRTC expiry timer panicked", "session_id", sess.ID, "recover", r, "stack", string(debug.Stack()))
+			}
+		}()
+		sess.end("session_expired")
+	})
 	h.mu.Unlock()
 	return sess, token, nil
 }
@@ -587,10 +601,15 @@ func (h *webrtcHub) authenticateTURN(username, realm string) ([]byte, bool) {
 	if realm != "" && realm != effectiveRealm {
 		return nil, false
 	}
+	now := time.Now()
 	h.mu.Lock()
 	cred, ok := h.turn[username]
+	if ok && now.After(cred.expires) {
+		delete(h.turn, username)
+		ok = false
+	}
 	h.mu.Unlock()
-	if !ok || time.Now().After(cred.expires) {
+	if !ok {
 		return nil, false
 	}
 	return turn.GenerateAuthKey(username, effectiveRealm, cred.password), true
@@ -1206,14 +1225,13 @@ func (s *Server) handleRDWebRTCSignal(c *gin.Context) {
 	})
 	pingDone := make(chan struct{})
 	defer close(pingDone)
-	var ctxDone <-chan struct{}
-	if s.ctx != nil {
-		ctxDone = s.ctx.Done()
-	}
+	ctxDone := s.shutdownDone()
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("WebRTC operator ping panicked", "recover", r)
+				slog.Error("WebRTC operator ping panicked", "recover", r, "stack", string(debug.Stack()))
 			}
 		}()
 		ticker := time.NewTicker(RemoteDesktopPingInterval)
@@ -1221,10 +1239,14 @@ func (s *Server) handleRDWebRTCSignal(c *gin.Context) {
 		for {
 			select {
 			case <-ticker.C:
-				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(RemoteDesktopWriteDeadline))
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(RemoteDesktopWriteDeadline)); err != nil {
+					_ = conn.Close()
+					return
+				}
 			case <-pingDone:
 				return
 			case <-ctxDone:
+				sess.end("server_shutdown")
 				return
 			}
 		}
@@ -1731,14 +1753,13 @@ func (s *Server) handleRDWebRTCAgent(c *gin.Context) {
 	})
 	pingDone := make(chan struct{})
 	defer close(pingDone)
-	var ctxDone <-chan struct{}
-	if s.ctx != nil {
-		ctxDone = s.ctx.Done()
-	}
+	ctxDone := s.shutdownDone()
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("WebRTC agent ping panicked", "recover", r)
+				slog.Error("WebRTC agent ping panicked", "recover", r, "stack", string(debug.Stack()))
 			}
 		}()
 		ticker := time.NewTicker(RemoteDesktopPingInterval)
@@ -1746,10 +1767,14 @@ func (s *Server) handleRDWebRTCAgent(c *gin.Context) {
 		for {
 			select {
 			case <-ticker.C:
-				_ = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(RemoteDesktopWriteDeadline))
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(RemoteDesktopWriteDeadline)); err != nil {
+					_ = conn.Close()
+					return
+				}
 			case <-pingDone:
 				return
 			case <-ctxDone:
+				sess.end("server_shutdown")
 				return
 			}
 		}
@@ -1786,7 +1811,7 @@ func (s *Server) handleRDWebRTCAgent(c *gin.Context) {
 			// an injection that did not land, NOT a session failure - the
 			// console shows it without tearing the desktop down.
 			if len(msg.Reason) > 512 {
-				msg.Reason = msg.Reason[:512]
+				msg.Reason = truncateUTF8Bytes(msg.Reason, 512)
 				clipped, marshalErr := json.Marshal(msg)
 				if marshalErr != nil {
 					continue
@@ -1884,4 +1909,19 @@ func (s *Server) handleRDWebRTCAgent(c *gin.Context) {
 			return
 		}
 	}
+}
+
+// truncateUTF8Bytes caps s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

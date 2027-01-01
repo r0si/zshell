@@ -412,3 +412,44 @@ func TestMCPAndPayloadHostRepeatedStartStopTracked(t *testing.T) {
 		t.Fatal("server waitgroup did not drain after StopMCPServer/StopPayloadHost")
 	}
 }
+
+func TestMCPRateLimitCanonicalizesTokenWhitespaceAndCapsKeys(t *testing.T) {
+	// Unique token so parallel/prior tests do not collide in mcpDefaultLimiter.
+	tok := "mcp-ws-canon-tok-" + jsonNumber(uint(time.Now().UnixNano()&0xFFFFFF))
+	m := &mcpServer{
+		token:   []byte(tok),
+		rate:    2,
+		maxConc: 4,
+		server:  &Server{},
+	}
+	headers := []string{
+		"Bearer " + tok,
+		"Bearer   " + tok + "  ",
+		"Bearer " + tok + "   ",
+	}
+	for i, auth := range headers {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.RemoteAddr = "127.0.0.1:41234"
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		m.serveHTTP(rec, req)
+		if i < 2 && rec.Code != http.StatusOK {
+			t.Fatalf("req %d (%q) = %d, want 200", i, auth, rec.Code)
+		}
+		if i == 2 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("req %d (%q) = %d, want 429 (whitespace bypassed rate limit)", i, auth, rec.Code)
+		}
+	}
+
+	// Independent limiter instance must enforce maxMCPLimiterKeys cap.
+	lim := &mcpLimiter{hits: map[string][]time.Time{}, nowFn: time.Now}
+	for i := 0; i < maxMCPLimiterKeys+40; i++ {
+		lim.allow("k-"+jsonNumber(uint(i)), 10, time.Minute)
+	}
+	lim.mu.Lock()
+	nKeys := len(lim.hits)
+	lim.mu.Unlock()
+	if nKeys > maxMCPLimiterKeys {
+		t.Fatalf("mcpLimiter grew to %d keys, cap is %d", nKeys, maxMCPLimiterKeys)
+	}
+}

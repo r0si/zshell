@@ -602,6 +602,7 @@ void OpsLootView::resetForServerSwitch() {
     setUploadsStatus(QString());
     m_lastSavedUploadPath.clear();
     m_lastDeliveryQrSvg.clear();
+    m_lastCopied.clear();
     m_deliveryCounts.clear();
     clearErrorBanner();
 }
@@ -837,9 +838,11 @@ void OpsLootView::onSaveUploadClicked() {
         showErrorBanner(tr("请先选择一个已回传文件"));
         return;
     }
+    const quint64 gen = m_viewGen;
+    QPointer<OpsLootView> self(this);
     const QString savePath = QFileDialog::getSaveFileName(this, tr("保存已回传文件"), filename);
-    if (savePath.isEmpty()) return;
-    saveSelectedUploadTo(savePath);
+    if (!self || self->m_viewGen != gen || savePath.isEmpty()) return;
+    self->saveSelectedUploadTo(savePath);
 }
 
 QString OpsLootView::uploadsStatusText() const {
@@ -867,12 +870,13 @@ void OpsLootView::saveSelectedUploadTo(const QString& savePath) {
         showErrorBanner(tr("请先选择一个已回传文件"));
         return;
     }
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     const QString path = QStringLiteral("/agents/%1/uploads/%2")
                              .arg(QString::fromLatin1(QUrl::toPercentEncoding(agentId)),
                                   QString::fromLatin1(QUrl::toPercentEncoding(filename)));
-    m_api->get(path, [self, savePath, filename](const QByteArray& body, int status, const QString& err) {
-        if (!self) return;
+    m_api->get(path, [self, savePath, filename, gen](const QByteArray& body, int status, const QString& err) {
+        if (!self || self->m_viewGen != gen) return;
         if (status < 200 || status >= 300 || !err.isEmpty()) {
             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
             const QString msg = tr("保存已回传文件失败：%1").arg(detail);
@@ -910,11 +914,12 @@ void OpsLootView::onDeleteUploadClicked() {
     }
     QJsonArray array;
     for (const QString& id : ids) array.append(id);
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->postJson(QStringLiteral("/loot/bulk-delete"),
                     QJsonObject{{QStringLiteral("ids"), array}},
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) return;
+                    [self, gen](const QByteArray&, int status, const QString& err) {
+                        if (!self || self->m_viewGen != gen) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             const QString msg = tr("删除已回传文件失败：%1").arg(detail);
@@ -1178,9 +1183,10 @@ void OpsLootView::copyLandingQR() {
     q.addQueryItem(QStringLiteral("url"), raw);
     q.addQueryItem(QStringLiteral("format"), QStringLiteral("svg"));
     const QString path = QStringLiteral("/api/payloads/qr?") + q.toString(QUrl::FullyEncoded).replace(QLatin1Char('+'), QStringLiteral("%2B"));
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
-    m_api->get(path, [self](const QByteArray& body, int status, const QString& err) {
-        if (!self) return;
+    m_api->get(path, [self, gen](const QByteArray& body, int status, const QString& err) {
+        if (!self || self->m_viewGen != gen) return;
         if (status < 200 || status >= 300 || !err.isEmpty()) {
             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
             self->showErrorBanner(tr("获取二维码失败：%1").arg(detail));
@@ -1222,7 +1228,9 @@ void OpsLootView::onAddCredentialClicked() {
     connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     form->addRow(btns);
 
-    if (dlg.exec() != QDialog::Accepted || !m_api) return;
+    const quint64 gen = m_viewGen;
+    QPointer<OpsLootView> self(this);
+    if (dlg.exec() != QDialog::Accepted || !self || self->m_viewGen != gen || !self->m_api) return;
 
     QUrlQuery q;
     q.addQueryItem(QStringLiteral("domain"), domEdit->text().trimmed());
@@ -1231,29 +1239,29 @@ void OpsLootView::onAddCredentialClicked() {
     q.addQueryItem(QStringLiteral("hash"), hashEdit->text().trimmed());
     q.addQueryItem(QStringLiteral("type"), typeCombo->currentText());
 
-    QPointer<OpsLootView> self(this);
-    m_api->postRaw(QStringLiteral("/credentials/add"),
-                   q.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
-                   QStringLiteral("application/x-www-form-urlencoded"),
-                   [self](const QByteArray&, int status, const QString& err) {
-                       if (!self) return;
-                       if (status < 200 || status >= 300 || !err.isEmpty()) {
-                           const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
-                           self->showErrorBanner(tr("添加凭据失败：%1").arg(detail));
-                           return;
-                       }
-                       self->clearErrorBanner();
-                       self->refreshCredentials();
-                   });
+    self->m_api->postRaw(QStringLiteral("/credentials/add"),
+                         q.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
+                         QStringLiteral("application/x-www-form-urlencoded"),
+                         [self, gen](const QByteArray&, int status, const QString& err) {
+                             if (!self || self->m_viewGen != gen) return;
+                             if (status < 200 || status >= 300 || !err.isEmpty()) {
+                                 const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
+                                 self->showErrorBanner(tr("添加凭据失败：%1").arg(detail));
+                                 return;
+                             }
+                             self->clearErrorBanner();
+                             self->refreshCredentials();
+                         });
 }
 
 void OpsLootView::onConfirmCredentialClicked() {
     const QString id = selectedRowId(m_credsTable, m_credsModel);
     if (id.isEmpty() || !m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->postJson(QStringLiteral("/credentials/%1/confirm").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))), QJsonObject{},
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) return;
+                    [self, gen](const QByteArray&, int status, const QString& err) {
+                        if (!self || self->m_viewGen != gen) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             self->showErrorBanner(tr("更新凭据状态失败：%1").arg(detail));
@@ -1267,10 +1275,11 @@ void OpsLootView::onConfirmCredentialClicked() {
 void OpsLootView::onDeleteCredentialClicked() {
     const QString id = selectedRowId(m_credsTable, m_credsModel);
     if (id.isEmpty() || !m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->deleteReq(QStringLiteral("/credentials/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
-                     [self](const QByteArray&, int status, const QString& err) {
-                         if (!self) return;
+                     [self, gen](const QByteArray&, int status, const QString& err) {
+                         if (!self || self->m_viewGen != gen) return;
                          if (status < 200 || status >= 300 || !err.isEmpty()) {
                              const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                              self->showErrorBanner(tr("删除凭据失败：%1").arg(detail));
@@ -1305,11 +1314,12 @@ void OpsLootView::onLootBulkDeleteClicked() {
     }
     if (ids.isEmpty()) return;
 
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->postJson(QStringLiteral("/loot/bulk-delete"),
                     QJsonObject{{QStringLiteral("ids"), ids}},
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) return;
+                    [self, gen](const QByteArray&, int status, const QString& err) {
+                        if (!self || self->m_viewGen != gen) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             self->showErrorBanner(tr("批量删除战果失败：%1").arg(detail));
@@ -1335,43 +1345,45 @@ void OpsLootView::onRunBofClicked() {
         return;
     }
 
+    const quint64 gen = m_viewGen;
+    QPointer<OpsLootView> self(this);
     bool ok = false;
     const QString agentId = QInputDialog::getItem(this, tr("执行 BOF"), tr("目标 Beacon："),
                                                   beaconIds, 0, true, &ok);
-    if (!ok || agentId.trimmed().isEmpty()) return;
-    const QString args = QInputDialog::getText(this, tr("执行 BOF"), tr("BOF 参数（可选）："),
+    if (!self || self->m_viewGen != gen || !ok || agentId.trimmed().isEmpty()) return;
+    const QString args = QInputDialog::getText(self, tr("执行 BOF"), tr("BOF 参数（可选）："),
                                                QLineEdit::Normal, QString(), &ok);
-    if (!ok) return;
+    if (!self || self->m_viewGen != gen || !self->m_api || !ok) return;
 
     QUrlQuery q;
     q.addQueryItem(QStringLiteral("agent_id"), agentId.trimmed());
     q.addQueryItem(QStringLiteral("args"), args);
 
-    QPointer<OpsLootView> self(this);
     const QString encodedBofId = QString::fromLatin1(QUrl::toPercentEncoding(bofId));
-    m_api->postRaw(QStringLiteral("/api/bof/%1/run").arg(encodedBofId),
-                   q.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
-                   QStringLiteral("application/x-www-form-urlencoded"),
-                   [self](const QByteArray&, int status, const QString& err) {
-                       if (!self) return;
-                       if (status < 200 || status >= 300 || !err.isEmpty()) {
-                           const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
-                           self->showErrorBanner(tr("执行 BOF 失败：%1").arg(detail));
-                           return;
-                       }
-                       self->clearErrorBanner();
-                       self->refreshBofs();
-                   });
+    self->m_api->postRaw(QStringLiteral("/api/bof/%1/run").arg(encodedBofId),
+                         q.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
+                         QStringLiteral("application/x-www-form-urlencoded"),
+                         [self, gen](const QByteArray&, int status, const QString& err) {
+                             if (!self || self->m_viewGen != gen) return;
+                             if (status < 200 || status >= 300 || !err.isEmpty()) {
+                                 const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
+                                 self->showErrorBanner(tr("执行 BOF 失败：%1").arg(detail));
+                                 return;
+                             }
+                             self->clearErrorBanner();
+                             self->refreshBofs();
+                         });
 }
 
 void OpsLootView::onDeleteBofClicked() {
     const QString bofId = selectedRowId(m_bofTable, m_bofModel);
     if (bofId.isEmpty() || !m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     const QString encodedBofId = QString::fromLatin1(QUrl::toPercentEncoding(bofId));
     m_api->deleteReq(QStringLiteral("/api/bof/%1").arg(encodedBofId),
-                     [self](const QByteArray&, int status, const QString& err) {
-                         if (!self) return;
+                     [self, gen](const QByteArray&, int status, const QString& err) {
+                         if (!self || self->m_viewGen != gen) return;
                          if (status < 200 || status >= 300 || !err.isEmpty()) {
                              const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                              self->showErrorBanner(tr("删除 BOF 失败：%1").arg(detail));
@@ -1392,10 +1404,11 @@ void OpsLootView::onRunOpsecCheckClicked() {
         {QStringLiteral("is_da"), m_opsecDaCheck->isChecked()},
     };
 
+    const quint64 gen = m_viewGen;
     QPointer<OpsLootView> self(this);
     m_api->postJson(QStringLiteral("/api/opsec/check"), payload,
-                    [self](const QByteArray& body, int status, const QString& err) {
-                        if (!self) return;
+                    [self, gen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != gen) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             self->showErrorBanner(tr("OPSEC 预检失败：%1").arg(detail));

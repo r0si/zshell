@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,5 +56,53 @@ func mustCopyFile(t *testing.T, src, dst string) {
 	}
 	if err := os.WriteFile(dst, data, 0600); err != nil {
 		t.Fatalf("write %s: %v", dst, err)
+	}
+}
+
+func TestTLSCertLoaderReloadsOnOlderModTimeAndConcurrentHandshakesNoRace(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "server.crt")
+	keyPath := filepath.Join(dir, "server.key")
+	if err := crypto.GenerateSelfSignedCert(certPath, keyPath); err != nil {
+		t.Fatalf("generate initial: %v", err)
+	}
+	loader := newTLSCertLoader(certPath, keyPath)
+	first, err := loader.GetCertificate(nil)
+	if err != nil || first == nil {
+		t.Fatalf("initial load: %v", err)
+	}
+
+	if err := crypto.GenerateSelfSignedCert(certPath+"2", keyPath+"2"); err != nil {
+		t.Fatalf("generate replacement: %v", err)
+	}
+	mustCopyFile(t, certPath+"2", certPath)
+	mustCopyFile(t, keyPath+"2", keyPath)
+
+	// Explicitly set an OLDER mtime (e.g. backup restore / cp -p) to prove
+	// reload checks inequality rather than only After().
+	older := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(certPath, older, older)
+	_ = os.Chtimes(keyPath, older, older)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, gerr := loader.GetCertificate(nil)
+			if gerr != nil || got == nil {
+				errs <- gerr
+				return
+			}
+			if string(got.Certificate[0]) == string(first.Certificate[0]) {
+				errs <- os.ErrInvalid
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent older-mtime reload failed: %v", e)
 	}
 }

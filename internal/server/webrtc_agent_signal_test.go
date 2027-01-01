@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -218,6 +219,33 @@ func TestRDWebRTCAgentTokenIsSingleUse(t *testing.T) {
 	}
 	if resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("reused token status = %v", resp)
+	}
+}
+
+func TestTruncateUTF8BytesAndTurnLazyExpiry(t *testing.T) {
+	ascii := strings.Repeat("a", 600)
+	if got := truncateUTF8Bytes(ascii, 512); len(got) != 512 {
+		t.Fatalf("ascii len = %d, want 512", len(got))
+	}
+	// Each CJK rune is 3 bytes; 512 % 3 == 2, so naive [:512] splits a rune.
+	cjk := strings.Repeat("汉", 200)
+	got := truncateUTF8Bytes(cjk, 512)
+	if len(got) > 512 || !utf8.ValidString(got) || len(got) != 510 {
+		t.Fatalf("cjk truncated len=%d valid=%v", len(got), utf8.ValidString(got))
+	}
+
+	hub := newWebRTCHub(nil)
+	hub.mu.Lock()
+	hub.turn["expired-user"] = turnCredential{password: "pw", expires: time.Now().Add(-time.Minute)}
+	hub.mu.Unlock()
+	if _, ok := hub.authenticateTURN("expired-user", "zshell"); ok {
+		t.Fatal("expired TURN credential was accepted")
+	}
+	hub.mu.Lock()
+	_, stillThere := hub.turn["expired-user"]
+	hub.mu.Unlock()
+	if stillThere {
+		t.Fatal("expired TURN credential was not lazily deleted on read")
 	}
 }
 

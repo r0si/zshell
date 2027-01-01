@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -28,6 +29,7 @@ type tlsCertLoader struct {
 	certFile string
 	keyFile  string
 
+	reloadMu sync.Mutex // serializes disk reloads to prevent handshake thundering herds
 	mu       sync.RWMutex
 	cert     *tls.Certificate
 	certTime time.Time
@@ -69,29 +71,46 @@ func (l *tlsCertLoader) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate
 	ct, kt := l.certTime, l.keyTime
 	l.mu.RUnlock()
 	if cached == nil {
-		if err := l.loadNow(); err != nil {
-			return nil, err
-		}
+		l.reloadMu.Lock()
+		defer l.reloadMu.Unlock()
 		l.mu.RLock()
 		cached = l.cert
 		l.mu.RUnlock()
 		if cached == nil {
-			return nil, fmt.Errorf("no TLS certificate loaded")
+			if err := l.loadNow(); err != nil {
+				return nil, err
+			}
+			l.mu.RLock()
+			cached = l.cert
+			l.mu.RUnlock()
+			if cached == nil {
+				return nil, fmt.Errorf("no TLS certificate loaded")
+			}
 		}
 		return cached, nil
 	}
 	ci, err1 := os.Stat(l.certFile)
 	ki, err2 := os.Stat(l.keyFile)
-	if err1 != nil || err2 != nil || ci.ModTime().After(ct) || ki.ModTime().After(kt) {
-		if err := l.loadNow(); err != nil {
-			// Keep serving the stale-but-valid cached pair rather than
-			// breaking every new handshake on a half-written file.
-			slog.Warn("TLS cert reload failed, keeping cached pair", "err", err)
-			return cached, nil
-		}
+	if err1 != nil || err2 != nil || !ci.ModTime().Equal(ct) || !ki.ModTime().Equal(kt) {
+		l.reloadMu.Lock()
+		defer l.reloadMu.Unlock()
 		l.mu.RLock()
 		cached = l.cert
+		ct, kt = l.certTime, l.keyTime
 		l.mu.RUnlock()
+		ci2, err1 := os.Stat(l.certFile)
+		ki2, err2 := os.Stat(l.keyFile)
+		if err1 != nil || err2 != nil || !ci2.ModTime().Equal(ct) || !ki2.ModTime().Equal(kt) {
+			if err := l.loadNow(); err != nil {
+				// Keep serving the stale-but-valid cached pair rather than
+				// breaking every new handshake on a half-written file.
+				slog.Warn("TLS cert reload failed, keeping cached pair", "err", err)
+				return cached, nil
+			}
+			l.mu.RLock()
+			cached = l.cert
+			l.mu.RUnlock()
+		}
 	}
 	return cached, nil
 }
@@ -146,6 +165,11 @@ func (s *Server) startTLSCertMonitor() {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("TLS cert monitor panicked", "err", r, "stack", string(debug.Stack()))
+			}
+		}()
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {

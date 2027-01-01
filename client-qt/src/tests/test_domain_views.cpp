@@ -3277,6 +3277,56 @@ private slots:
         QCOMPARE(view.quickBuildId(), QStringLiteral("bld-1"));
     }
 
+    void opsLootDropsStaleQrAndOpsecCallbacksAfterServerSwitch() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/opsec/check")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"allowed\":false,\"messages\":\"server-a-warning\"}}"),
+            200, {}
+        };
+
+        zshell::ui::OpsLootView view(&state, &transport);
+        view.setActiveSection(zshell::ui::OpsLootView::Section::Loot);
+        view.setDeliveryLandingUrl(QStringLiteral("https://server-a.example/drop"));
+
+        // 1. Start QR fetch while GETs are deferred, then switch servers before response arrives.
+        transport.deferGets = true;
+        view.copyLandingQR();
+        QCOMPARE(transport.deferredGets.size(), 1);
+        view.resetForServerSwitch();
+
+        // Delivering Server A's stale SVG must NOT populate lastDeliveryQrSvg or status.
+        transport.flushDeferredGetWith(0, QByteArrayLiteral("<svg>server-a-qr</svg>"), 200, {});
+        QVERIFY(view.lastDeliveryQrSvg().isEmpty());
+        QVERIFY(view.deliveryStatusText().isEmpty());
+        transport.deferGets = false;
+        transport.deferredGets.clear();
+
+        // 2. Start OPSEC check while POSTs are deferred, switch servers, then flush stale Server A reply.
+        view.setActiveSection(zshell::ui::OpsLootView::Section::Opsec);
+        auto* opsecBtn = static_cast<QPushButton*>(nullptr);
+        for (QPushButton* b : view.findChildren<QPushButton*>()) {
+            if (b->text().contains(QStringLiteral("执行 OPSEC 预检"))) {
+                opsecBtn = b;
+                break;
+            }
+        }
+        QVERIFY(opsecBtn != nullptr);
+        auto* resLbl = view.findChild<QLabel*>(QStringLiteral("opsecResultLabel"));
+        QVERIFY(resLbl != nullptr);
+
+        transport.deferPosts = true;
+        opsecBtn->click();
+        QCOMPARE(transport.deferredPosts.size(), 1);
+        view.resetForServerSwitch();
+        QVERIFY(resLbl->text().isEmpty());
+
+        transport.deferPosts = false;
+        transport.flushDeferredPost(0);
+        // Stale Server A OPSEC verdict must NOT overwrite Server B's clean label.
+        QVERIFY(resLbl->text().isEmpty());
+    }
+
 };
 
 QTEST_MAIN(DomainViewsTest)

@@ -106,6 +106,8 @@ void ConnectDialog::reject() {
         m_launcher->stopGracefully(2000);
     }
     m_remoteLoginInFlight = false;
+    m_awaitingTofuDecision = false;
+    m_tlsMismatchAborted = false;
     ++m_loginAttemptId;
     if (m_apiClient && !m_restoredPrevConnection) {
         m_restoredPrevConnection = true;
@@ -456,12 +458,13 @@ void ConnectDialog::setBusy(bool busy, const QString& statusText, bool isError) 
 }
 
 void ConnectDialog::onBrowseDataDir() {
+    const QPointer<ConnectDialog> self(this);
     const QString selected = QFileDialog::getExistingDirectory(
         this,
         tr("选择 Zshell 本地数据目录"),
         m_dataDirEdit->text().trimmed());
-    if (!selected.isEmpty()) {
-        m_dataDirEdit->setText(selected);
+    if (self && !selected.isEmpty() && self->m_dataDirEdit) {
+        self->m_dataDirEdit->setText(selected);
     }
 }
 
@@ -480,17 +483,21 @@ void ConnectDialog::onUsePortableDataDir() {
 }
 
 void ConnectDialog::onBrowseServerExe() {
+    const QPointer<ConnectDialog> self(this);
     const QString selected = QFileDialog::getOpenFileName(
         this,
         tr("选择 zshell-server 可执行文件"),
         m_serverExeEdit->text(),
         tr("Executable (*.exe);;All Files (*)"));
-    if (!selected.isEmpty()) {
-        m_serverExeEdit->setText(selected);
+    if (self && !selected.isEmpty() && self->m_serverExeEdit) {
+        self->m_serverExeEdit->setText(selected);
     }
 }
 
 void ConnectDialog::onStartLocalClicked() {
+    if (m_localLaunchInFlight || m_remoteLoginInFlight) {
+        return;
+    }
     const QString exePath = m_serverExeEdit->text().trimmed();
     if (exePath.isEmpty()) {
         setBusy(false, tr("请先选择或指定 zshell-server.exe 路径。"), true);
@@ -506,6 +513,8 @@ void ConnectDialog::onStartLocalClicked() {
 
     m_localLaunchInFlight = true;
     m_remoteLoginInFlight = false;
+    m_awaitingTofuDecision = false;
+    m_tlsMismatchAborted = false;
     m_restoredPrevConnection = false;
     ++m_loginAttemptId;
     setBusy(true, tr("正在启动本地 Teamserver 并等待回环接口就绪..."));
@@ -589,24 +598,26 @@ void ConnectDialog::onDeleteProfileClicked() {
 }
 
 void ConnectDialog::onBrowseClientCert() {
+    const QPointer<ConnectDialog> self(this);
     const QString selected = QFileDialog::getOpenFileName(
         this,
         tr("选择 mTLS 客户端证书"),
         m_certPathEdit->text(),
         tr("Certificates (*.p12 *.pfx *.pem *.crt);;All Files (*)"));
-    if (!selected.isEmpty()) {
-        m_certPathEdit->setText(selected);
+    if (self && !selected.isEmpty() && self->m_certPathEdit) {
+        self->m_certPathEdit->setText(selected);
     }
 }
 
 void ConnectDialog::onBrowseClientKey() {
+    const QPointer<ConnectDialog> self(this);
     const QString selected = QFileDialog::getOpenFileName(
         this,
         tr("选择客户端私钥"),
         m_keyPathEdit->text(),
         tr("Keys (*.key *.pem);;All Files (*)"));
-    if (!selected.isEmpty()) {
-        m_keyPathEdit->setText(selected);
+    if (self && !selected.isEmpty() && self->m_keyPathEdit) {
+        self->m_keyPathEdit->setText(selected);
     }
 }
 
@@ -622,6 +633,9 @@ void ConnectDialog::onUrlTextChanged(const QString& text) {
 }
 
 void ConnectDialog::onConnectRemoteClicked() {
+    if (m_localLaunchInFlight || m_remoteLoginInFlight) {
+        return;
+    }
     const QUrl url = QUrl::fromUserInput(m_urlEdit->text().trimmed());
     const QString scheme = url.scheme().toLower();
     if (!url.isValid() || url.host().isEmpty() ||
@@ -761,6 +775,9 @@ void ConnectDialog::onTlsCertificateMismatch(const QString& host,
                                              const QString& expectedFp,
                                              const QString& actualFp) {
     if (!m_remoteLoginInFlight) {
+        return;
+    }
+    if (host.compare(m_pendingRemoteUrl.host(), Qt::CaseInsensitive) != 0) {
         return;
     }
     m_tlsMismatchAborted = true;
