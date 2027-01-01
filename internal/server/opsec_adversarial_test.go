@@ -159,23 +159,22 @@ func TestOpsecAdaptive_Decay(t *testing.T) {
 	if state == nil {
 		t.Fatal("GetState returned nil for agent-y")
 	}
-	state.LastFailureAt = time.Now().Add(-15 * time.Minute)
 
-	am.DecayThreatLevel("agent-y")
+	// Simulate 15 minutes having elapsed without mutating GetState's snapshot.
+	future := time.Now().Add(15 * time.Minute)
+	am.DecayThreatLevelAt("agent-y", future)
 	if am.GetThreatLevel("agent-y") == opsec.ThreatHigh {
 		t.Error("threat level should have decayed, but was still ThreatHigh")
 	}
 
 	for i := 0; i < 5; i++ {
-		s := am.GetState("agent-y")
-		s.LastFailureAt = time.Now().Add(-15 * time.Minute)
-		am.DecayThreatLevel("agent-y")
+		am.DecayThreatLevelAt("agent-y", future)
 	}
 	if am.GetThreatLevel("agent-y") != opsec.ThreatNormal {
 		t.Errorf("fully decayed level = %d, want ThreatNormal(0)", am.GetThreatLevel("agent-y"))
 	}
 
-	am.DecayThreatLevel("agent-y")
+	am.DecayThreatLevelAt("agent-y", future)
 	if am.GetThreatLevel("agent-y") != opsec.ThreatNormal {
 		t.Error("decay below ThreatNormal should not happen")
 	}

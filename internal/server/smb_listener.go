@@ -70,12 +70,14 @@ func (s *Server) startSMBListener() {
 			return
 		}
 		s.wg.Add(1)
-		go s.handleSMBConnection(conn)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			s.handleSMBConnection(c)
+		}(conn)
 	}
 }
 
 func (s *Server) handleSMBConnection(conn net.Conn) {
-	defer s.wg.Done()
 	defer conn.Close()
 	slog.Info("SMB agent connected", "remote", conn.RemoteAddr().String())
 

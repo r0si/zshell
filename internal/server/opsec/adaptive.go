@@ -115,6 +115,11 @@ func (am *AdaptiveManager) ShouldBlockAction(agentID string, action string) bool
 }
 
 func (am *AdaptiveManager) DecayThreatLevel(agentID string) {
+	am.DecayThreatLevelAt(agentID, time.Now())
+}
+
+// DecayThreatLevelAt decays an agent's threat level relative to now.
+func (am *AdaptiveManager) DecayThreatLevelAt(agentID string, now time.Time) {
 	am.mu.Lock()
 	defer am.mu.Unlock()
 
@@ -123,12 +128,12 @@ func (am *AdaptiveManager) DecayThreatLevel(agentID string) {
 		return
 	}
 
-	if time.Since(state.LastFailureAt) > 10*time.Minute && state.Level > ThreatNormal {
+	if now.Sub(state.LastFailureAt) > 10*time.Minute && state.Level > ThreatNormal {
 		state.Level--
 		slog.Info("Agent threat level decayed",
 			"agent_id", agentID, "new_level", state.Level)
 	}
-	if state.Level <= ThreatNormal && time.Since(state.LastFailureAt) > time.Hour {
+	if state.Level <= ThreatNormal && now.Sub(state.LastFailureAt) > time.Hour {
 		delete(am.states, agentID)
 	}
 }

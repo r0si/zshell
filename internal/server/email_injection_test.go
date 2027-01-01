@@ -153,6 +153,8 @@ func TestSendSMTPWithContextAbortsStalledServerOnCancel(t *testing.T) {
 
 func TestTriggerEmailNotificationsIsNonBlockingOnStalledSMTP(t *testing.T) {
 	s := mustTenantServer(t)
+	s.ctx, s.ctxCancel = context.WithCancel(context.Background())
+	t.Cleanup(s.ctxCancel)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -191,6 +193,13 @@ func TestTriggerEmailNotificationsIsNonBlockingOnStalledSMTP(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
 		t.Fatalf("triggerEmailNotifications blocked caller for %v", elapsed)
 	}
-	// Cancel server context so the background SMTP attempt exits immediately.
+	// Cancel server context and verify the background SMTP attempt exits promptly.
 	s.ctxCancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(s.emailSem) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(s.emailSem) != 0 {
+		t.Fatalf("background SMTP worker still holding semaphore after cancel (len=%d)", len(s.emailSem))
+	}
 }
