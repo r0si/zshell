@@ -99,6 +99,10 @@ func (s *Server) handleTaskStream(c *gin.Context) {
 		return
 	}
 
+	// Clear http.Server.WriteTimeout so long-running SSE task watches are not
+	// severed at 60s before taskStreamMaxWatch (10m) elapses.
+	clearHTTPWriteDeadline(c.Writer)
+
 	// SSE headers: no caching, no proxy buffering, and an explicit event-stream type
 	// so a browser or EventSource client works without special handling.
 	c.Header("Content-Type", "text/event-stream")
@@ -148,12 +152,13 @@ func (s *Server) handleTaskStream(c *gin.Context) {
 
 	ticker := time.NewTicker(taskStreamInterval)
 	defer ticker.Stop()
-	deadline := time.After(taskStreamMaxWatch)
+	deadline := time.NewTimer(taskStreamMaxWatch)
+	defer deadline.Stop()
 	for {
 		select {
 		case <-c.Request.Context().Done():
 			return
-		case <-deadline:
+		case <-deadline.C:
 			emit("end", gin.H{"id": task.ID, "status": task.Status, "reason": "watch window elapsed"})
 			return
 		case <-ticker.C:

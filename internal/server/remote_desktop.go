@@ -416,6 +416,9 @@ func (h *RDHub) HasOperator(agentID, operatorID string) bool {
 
 // SendInput sends an input event to the agent via the beacon WebSocket.
 func (h *RDHub) SendInput(s *Server, agentID string, inputType string, data map[string]interface{}) bool {
+	if s == nil || s.wsHub == nil {
+		return false
+	}
 	beacon := s.wsHub.Get(agentID)
 	if beacon == nil {
 		return false
@@ -610,6 +613,10 @@ func (s *Server) handleRDWebSocket(c *gin.Context) {
 		for {
 			select {
 			case <-ctx.Done():
+				// Close the socket so the handler exits conn.ReadMessage()
+				// promptly on server shutdown instead of blocking until the
+				// 5-minute read deadline expires.
+				conn.Close()
 				return
 			case <-pingDone:
 				return

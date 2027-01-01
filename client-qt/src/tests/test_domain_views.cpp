@@ -2610,6 +2610,143 @@ private slots:
         QVERIFY(!rbDlg.findChild<QFrame*>(QStringLiteral("payloadErrorBanner"))->isHidden());
     }
 
+    void screenWallIgnoresStaleResponsesAndHandlesMalformedJson() {
+        QImage img(32, 24, QImage::Format_RGB32);
+        img.fill(QColor(0x10, 0xB9, 0x81));
+        QByteArray pngBytes;
+        {
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+        }
+        QJsonObject okBody;
+        okBody.insert(QStringLiteral("image"),
+                      QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64()));
+
+        zshell::core::AppState state;
+        MockTransport transport;
+        // Force per-beacon fallback by returning 404 on the aggregate route.
+        transport.routes[QStringLiteral("/api/screens/latest?limit=64")] = {
+            QByteArrayLiteral("{\"error\":\"not found\"}"), 404, QStringLiteral("Not Found")
+        };
+        transport.routes[QStringLiteral("/agents/bad-json/screenshot?format=json")] = {
+            QByteArrayLiteral("<html>not json</html>"), 200, {}
+        };
+        transport.routes[QStringLiteral("/agents/stale-b/screenshot?format=json")] = {
+            QJsonDocument(okBody).toJson(QJsonDocument::Compact), 200, {}
+        };
+
+        zshell::ui::ScreenWallView wall(&state, &transport);
+        zshell::core::Beacon badJson;
+        badJson.id = QStringLiteral("bad-json");
+        badJson.hostname = QStringLiteral("BAD-JSON");
+        badJson.os = QStringLiteral("windows");
+        badJson.status = QStringLiteral("online");
+        state.setBeacons({badJson});
+
+        // Malformed JSON must clear the loading placeholder instead of staying stuck.
+        auto* badState = wall.findChild<QLabel*>(QStringLiteral("screenWallTileState_bad-json"));
+        QVERIFY(badState != nullptr);
+        QCOMPARE(badState->text(), QStringLiteral("解析截屏响应失败"));
+
+        // Now defer GETs so a screenshot response arrives after beacons reset/removal.
+        zshell::core::Beacon staleB;
+        staleB.id = QStringLiteral("stale-b");
+        staleB.hostname = QStringLiteral("STALE-B");
+        staleB.os = QStringLiteral("linux");
+        staleB.status = QStringLiteral("online");
+        transport.deferGets = true;
+        state.setBeacons({staleB});
+        QCOMPARE(transport.deferredGets.size(), 1); // aggregate request in flight
+
+        // Reset to an empty server before the earlier aggregate completes.
+        state.setBeacons({});
+        QCOMPARE(wall.tileCount(), 0);
+        transport.deferGets = false;
+        transport.flushDeferredGet(0);
+
+        // Stale response must be ignored: no leaked thumbnails and no fallback GETs.
+        QVERIFY(!wall.hasThumbnail(QStringLiteral("stale-b")));
+        QVERIFY(wall.statusText().contains(QStringLiteral("屏幕墙为空")));
+    }
+
+    void opsLootIgnoresStaleUploadsAndEncodesBofIds() {
+        zshell::core::AppState state;
+        zshell::core::Beacon a1;
+        a1.id = QStringLiteral("agent-a");
+        a1.hostname = QStringLiteral("HOST-A");
+        a1.status = QStringLiteral("online");
+        zshell::core::Beacon a2;
+        a2.id = QStringLiteral("agent-b");
+        a2.hostname = QStringLiteral("HOST-B");
+        a2.status = QStringLiteral("online");
+        state.setBeacons({a1, a2});
+
+        MockTransport transport;
+        transport.routes[QStringLiteral("/loot?format=json")] = {
+            QByteArrayLiteral("{}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/agents/agent-a/uploads")] = {
+            QByteArrayLiteral("{\"uploads\":[{\"filename\":\"stale-from-a.zip\",\"size\":100}]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/agents/agent-b/uploads")] = {
+            QByteArrayLiteral("{\"uploads\":[{\"filename\":\"fresh-from-b.zip\",\"size\":200}]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/api/bof/list")] = {
+            QByteArrayLiteral("{\"bofs\":[{\"id\":\"bof/1 2\",\"name\":\"whoami\",\"arch\":\"x64\",\"description\":\"id\"}]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/api/bof/results")] = {
+            QByteArrayLiteral("{\"results\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/api/bof/bof%2F1%202")] = {
+            QByteArrayLiteral("{\"success\":true}"), 200, {}
+        };
+
+        zshell::ui::OpsLootView view(&state, &transport);
+        view.refreshLoot();
+        auto* combo = view.findChild<QComboBox*>(QStringLiteral("opsUploadsAgentCombo"));
+        QVERIFY(combo != nullptr);
+        QCOMPARE(combo->count(), 2);
+
+        // Defer GET /agents/agent-a/uploads, then switch to agent-b and resolve B first, then A.
+        transport.deferGets = true;
+        combo->setCurrentIndex(1);
+        combo->setCurrentIndex(0);
+        const int idxA = transport.deferredGets.size() - 1;
+        QCOMPARE(transport.deferredGets.at(idxA).path, QStringLiteral("/agents/agent-a/uploads"));
+
+        combo->setCurrentIndex(1);
+        const int idxB = transport.deferredGets.size() - 1;
+        QCOMPARE(transport.deferredGets.at(idxB).path, QStringLiteral("/agents/agent-b/uploads"));
+
+        // Deliver B first, then late A: B's listing must remain active.
+        transport.flushDeferredGet(idxB);
+        QCOMPARE(view.uploadCount(), 1);
+        QVERIFY(view.uploadsStatusText().contains(QStringLiteral("agent-b")));
+
+        transport.flushDeferredGet(idxA);
+        QCOMPARE(view.uploadCount(), 1);
+        QVERIFY(view.uploadsStatusText().contains(QStringLiteral("agent-b")));
+
+        // BOF delete must percent-encode special characters in bofId.
+        transport.deferGets = false;
+        view.refreshBofs();
+        auto* bofTable = view.findChild<QTableView*>(QStringLiteral("opsBofTable"));
+        auto* bofDeleteBtn = view.findChild<QPushButton*>(QStringLiteral("opsBofDeleteBtn"));
+        QVERIFY(bofTable && bofDeleteBtn);
+        QCOMPARE(bofTable->model()->rowCount(), 1);
+        bofTable->selectRow(0);
+        bofDeleteBtn->click();
+
+        bool sawEncodedDelete = false;
+        for (const auto& r : transport.requests) {
+            if (r.method == QStringLiteral("DELETE") && r.path == QStringLiteral("/api/bof/bof%2F1%202")) {
+                sawEncodedDelete = true;
+            }
+        }
+        QVERIFY(sawEncodedDelete);
+    }
+
 };
 
 QTEST_MAIN(DomainViewsTest)

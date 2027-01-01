@@ -92,6 +92,9 @@ func (s *Server) handleWebSocket(c *gin.Context) {
 		for {
 			select {
 			case <-s.ctx.Done():
+				// Close the socket so the paired reader goroutine exits
+				// ReadMessage immediately instead of blocking Shutdown().
+				conn.Close()
 				return
 			case msg, ok := <-client.ch:
 				if !ok {

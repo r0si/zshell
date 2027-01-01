@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -546,7 +547,7 @@ type WSOperatorSession struct {
 	// lastSeenNano is atomic: the read pump writes it on every frame while
 	// presence scans read it concurrently (P3-10 data race fix).
 	lastSeenNano atomic.Int64
-	stateMu      sync.RWMutex // guards AgentView
+	stateMu      sync.RWMutex // guards AgentView and Page
 	writeMu      sync.Mutex   // guards Conn.WriteMessage (gorilla requires single-writer)
 	// Outbound queue + dedicated writer goroutine: broadcasts must never do a
 	// synchronous socket write per session, or one wedged browser stalls every
@@ -570,6 +571,12 @@ func (s *WSOperatorSession) agentView() string {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return s.AgentView
+}
+
+func (s *WSOperatorSession) setPage(page string) {
+	s.stateMu.Lock()
+	s.Page = page
+	s.stateMu.Unlock()
 }
 
 func (s *Server) operatorCanViewAgent(session *WSOperatorSession, agentID string) bool {
@@ -670,6 +677,20 @@ func (t *operatorSessionTracker) add(s *WSOperatorSession) {
 		existing.Conn.Close()
 	}
 	t.sessions[s.UserID] = s
+}
+
+// addReserved promotes a previously reserved upgrade slot into an active
+// session atomically so TotalCount does not double-count active connections.
+func (t *operatorSessionTracker) addReserved(s *WSOperatorSession) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if existing, ok := t.sessions[s.UserID]; ok && existing != s {
+		existing.Conn.Close()
+	}
+	t.sessions[s.UserID] = s
+	if t.reserved > 0 {
+		t.reserved--
+	}
 }
 
 func (t *operatorSessionTracker) remove(userID uint, s *WSOperatorSession) {
@@ -855,13 +876,18 @@ func (s *Server) handleOperatorWS(c *gin.Context) {
 		return
 	}
 
+	promoted := false
+	defer func() {
+		if !promoted {
+			s.operatorSessions.release()
+		}
+	}()
+
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		slog.Error("Operator WS upgrade failed", "error", err)
-		s.operatorSessions.release()
 		return
 	}
-	defer s.operatorSessions.release()
 
 	session := &WSOperatorSession{
 		Conn:     conn,
@@ -893,7 +919,8 @@ func (s *Server) handleOperatorWS(c *gin.Context) {
 	// broadcast can interleave with (and corrupt ordering of) the snapshot.
 	s.sendOperatorSyncSnapshot(conn, tenantID)
 
-	s.operatorSessions.add(session)
+	s.operatorSessions.addReserved(session)
+	promoted = true
 
 	// Dedicated outbound writer: all broadcasts flow through session.send.
 	s.wg.Add(1)
@@ -938,6 +965,10 @@ func (s *Server) handleOperatorWS(c *gin.Context) {
 	// The ticker is owned INSIDE the goroutine and exits via session.done:
 	// time.Ticker.Stop() does not close its channel, so a `for range` loop
 	// parked on it leaked one goroutine per operator connect/disconnect.
+	wsCtx := s.ctx
+	if wsCtx == nil {
+		wsCtx = context.Background()
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -949,6 +980,10 @@ func (s *Server) handleOperatorWS(c *gin.Context) {
 		defer pingTicker.Stop()
 		for {
 			select {
+			case <-wsCtx.Done():
+				session.closeOnce.Do(func() { close(session.done) })
+				conn.Close()
+				return
 			case <-session.done:
 				return
 			case <-pingTicker.C:
@@ -974,7 +1009,7 @@ func (s *Server) handleOperatorWS(c *gin.Context) {
 		switch msgType {
 		case "page_update":
 			if page, ok := msg["page"].(string); ok {
-				session.Page = page
+				session.setPage(page)
 			}
 		case "agent_view":
 			if agentID, ok := msg["agent_id"].(string); ok {

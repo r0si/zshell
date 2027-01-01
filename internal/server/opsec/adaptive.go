@@ -26,10 +26,11 @@ type AgentThreatState struct {
 }
 
 type AdaptiveManager struct {
-	mu       sync.RWMutex
-	states   map[string]*AgentThreatState
-	done     chan struct{}
-	stopOnce sync.Once
+	mu        sync.RWMutex
+	states    map[string]*AgentThreatState
+	done      chan struct{}
+	startOnce sync.Once
+	stopOnce  sync.Once
 }
 
 func NewAdaptiveManager() *AdaptiveManager {
@@ -133,22 +134,29 @@ func (am *AdaptiveManager) DecayThreatLevel(agentID string) {
 }
 
 func (am *AdaptiveManager) StartDecayLoop() {
-	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-am.done:
-				return
-			case <-ticker.C:
-				am.mu.Lock()
-				for id := range am.states {
-					am.decayLocked(id)
-				}
-				am.mu.Unlock()
-			}
+	am.startOnce.Do(func() {
+		select {
+		case <-am.done:
+			return
+		default:
 		}
-	}()
+		go func() {
+			ticker := time.NewTicker(5 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-am.done:
+					return
+				case <-ticker.C:
+					am.mu.Lock()
+					for id := range am.states {
+						am.decayLocked(id)
+					}
+					am.mu.Unlock()
+				}
+			}
+		}()
+	})
 }
 
 func (am *AdaptiveManager) decayLocked(agentID string) {
@@ -205,5 +213,12 @@ func (am *AdaptiveManager) GetState(agentID string) *AgentThreatState {
 	if !exists {
 		return nil
 	}
-	return state
+	cp := *state
+	if state.ActiveChecks != nil {
+		cp.ActiveChecks = append([]string(nil), state.ActiveChecks...)
+	}
+	if state.BlockedActions != nil {
+		cp.BlockedActions = append([]string(nil), state.BlockedActions...)
+	}
+	return &cp
 }

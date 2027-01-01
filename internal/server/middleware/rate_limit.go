@@ -155,17 +155,31 @@ func (rl *APIRateLimiter) cleanup(ctx context.Context) {
 		case <-rl.stop:
 			return
 		case <-ticker.C:
-			rl.mu.Lock()
-			for key, bucket := range rl.buckets {
-				bucket.mu.Lock()
-				lastRefill := bucket.lastRefill
-				tokens := bucket.tokens
-				bucket.mu.Unlock()
-				if tokens <= rl.capacity*0.1 && time.Since(lastRefill) > 5*time.Minute {
-					delete(rl.buckets, key)
-				}
-			}
-			rl.mu.Unlock()
+			rl.sweepStaleBuckets(time.Now())
+		}
+	}
+}
+
+// sweepStaleBuckets drops buckets that have been idle for over 5 minutes and
+// whose token level has refilled back to full capacity. Keeping unrecovered
+// slow-refill buckets prevents throttled callers from resetting their penalty
+// by going quiet briefly, while allowing idle benign callers to be reclaimed.
+func (rl *APIRateLimiter) sweepStaleBuckets(now time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	for key, bucket := range rl.buckets {
+		bucket.mu.Lock()
+		accessed := bucket.accessedAt
+		lastRefill := bucket.lastRefill
+		tokens := bucket.tokens
+		capacity := bucket.capacity
+		rate := bucket.rate
+		bucket.mu.Unlock()
+		if now.Sub(accessed) <= 5*time.Minute {
+			continue
+		}
+		if rate <= 0 || tokens+now.Sub(lastRefill).Seconds()*rate >= capacity {
+			delete(rl.buckets, key)
 		}
 	}
 }
@@ -228,21 +242,25 @@ func (rl *APIRateLimiter) LimitByUser() gin.HandlerFunc {
 		}
 
 		bucket := rl.GetBucket(key)
+		capacity, rate := rl.Snapshot()
+		if rate <= 0 {
+			rate = 1
+		}
 
-		limit := int(rl.capacity)
+		limit := int(capacity)
 		remaining := int(bucket.Tokens())
 		rem := remaining - 1
 		if rem < 0 {
 			rem = 0
 		}
-		resetTime := time.Now().Add(time.Duration(float64(limit-remaining+1)/rl.rate) * time.Second).Unix()
+		resetTime := time.Now().Add(time.Duration(float64(limit-remaining+1)/rate) * time.Second).Unix()
 
 		c.Header("X-RateLimit-Limit", strconv.Itoa(limit))
 		c.Header("X-RateLimit-Remaining", strconv.Itoa(rem))
 		c.Header("X-RateLimit-Reset", strconv.FormatInt(resetTime, 10))
 
 		if !bucket.Allow() {
-			retryAfter := int((1.0 - bucket.Tokens()) / rl.rate)
+			retryAfter := int((1.0 - bucket.Tokens()) / rate)
 			if retryAfter < 1 {
 				retryAfter = 1
 			}

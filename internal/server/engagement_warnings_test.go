@@ -142,6 +142,17 @@ func TestEngagementWarnTrackerDoesNotRepeatWithin24hWindow(t *testing.T) {
 	if stillPresent {
 		t.Fatal("expired agent-a entry was not evicted after its deadline passed by >1h")
 	}
+
+	// Already-past notices (such as engagement-ended) must NOT be evicted on
+	// subsequent sweeps while the engagement remains unclosed.
+	pastEnd := t0.Add(-48 * time.Hour)
+	if !tracker.shouldAnnounceAt("engagement-ended:1", pastEnd, t0) {
+		t.Fatal("first ended-engagement notice was suppressed")
+	}
+	tracker.shouldAnnounceAt("engagement:2", t0.Add(12*time.Hour), t0.Add(2*time.Minute))
+	if tracker.shouldAnnounceAt("engagement-ended:1", pastEnd, t0.Add(2*time.Minute)) {
+		t.Fatal("ended-engagement notice was prematurely evicted and repeated")
+	}
 }
 
 // containsAllText is a tiny helper so the assertion above reads as intent rather than as substring

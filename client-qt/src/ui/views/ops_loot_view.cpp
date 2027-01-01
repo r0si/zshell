@@ -415,6 +415,7 @@ QWidget* OpsLootView::createBofPage() {
     bar->addWidget(runBtn);
 
     auto* delBtn = new QPushButton(tr("删除 BOF"), page);
+    delBtn->setObjectName(QStringLiteral("opsBofDeleteBtn"));
     connect(delBtn, &QPushButton::clicked, this, &OpsLootView::onDeleteBofClicked);
     bar->addWidget(delBtn);
 
@@ -432,6 +433,7 @@ QWidget* OpsLootView::createBofPage() {
     });
 
     m_bofTable = new QTableView(splitter);
+    m_bofTable->setObjectName(QStringLiteral("opsBofTable"));
     m_bofTable->setModel(m_bofModel);
     m_bofTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_bofTable->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -727,6 +729,7 @@ void OpsLootView::syncUploadAgents() {
 }
 
 void OpsLootView::onUploadsAgentChanged(int index) {
+    const quint64 gen = ++m_uploadsGeneration;
     if (!m_api || !m_uploadsAgentCombo) return;
     if (index < 0 || index >= m_uploadsAgentCombo->count()) {
         if (m_uploadsModel) m_uploadsModel->removeRows(0, m_uploadsModel->rowCount());
@@ -738,8 +741,8 @@ void OpsLootView::onUploadsAgentChanged(int index) {
     const QString encodedAgentId = QString::fromLatin1(QUrl::toPercentEncoding(agentId));
     QPointer<OpsLootView> self(this);
     m_api->get(QStringLiteral("/agents/%1/uploads").arg(encodedAgentId),
-               [self, agentId](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, agentId, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_uploadsGeneration != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        const QString msg = tr("加载已回传文件失败：%1").arg(detail);
@@ -1314,7 +1317,8 @@ void OpsLootView::onRunBofClicked() {
     q.addQueryItem(QStringLiteral("args"), args);
 
     QPointer<OpsLootView> self(this);
-    m_api->postRaw(QStringLiteral("/api/bof/%1/run").arg(bofId),
+    const QString encodedBofId = QString::fromLatin1(QUrl::toPercentEncoding(bofId));
+    m_api->postRaw(QStringLiteral("/api/bof/%1/run").arg(encodedBofId),
                    q.toString(QUrl::FullyEncoded).toUtf8().replace("+", "%2B"),
                    QStringLiteral("application/x-www-form-urlencoded"),
                    [self](const QByteArray&, int status, const QString& err) {
@@ -1333,7 +1337,8 @@ void OpsLootView::onDeleteBofClicked() {
     const QString bofId = selectedRowId(m_bofTable, m_bofModel);
     if (bofId.isEmpty() || !m_api) return;
     QPointer<OpsLootView> self(this);
-    m_api->deleteReq(QStringLiteral("/api/bof/%1").arg(bofId),
+    const QString encodedBofId = QString::fromLatin1(QUrl::toPercentEncoding(bofId));
+    m_api->deleteReq(QStringLiteral("/api/bof/%1").arg(encodedBofId),
                      [self](const QByteArray&, int status, const QString& err) {
                          if (!self) return;
                          if (status < 200 || status >= 300 || !err.isEmpty()) {

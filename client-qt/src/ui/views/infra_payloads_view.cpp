@@ -553,7 +553,8 @@ void InfraPayloadsView::onDeleteListenerClicked() {
 }
 
 void InfraPayloadsView::onGeneratePayloadClicked() {
-    if (!m_api) return;
+    if (!m_api || m_openingPayloadDialog) return;
+    m_openingPayloadDialog = true;
     QPointer<InfraPayloadsView> self(this);
     // The Payloads destination only loads build history; listeners are needed
     // only by the payload dialog, so refresh them on demand right before it.
@@ -580,6 +581,7 @@ void InfraPayloadsView::onGeneratePayloadClicked() {
                        if (self) self->refreshBuilds();
                    });
                    dlg.exec();
+                   if (self) self->m_openingPayloadDialog = false;
                });
 }
 

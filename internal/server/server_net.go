@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -200,6 +201,9 @@ func (s *Server) startTCPListener() {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			select {
 			case <-s.ctx.Done():
 				return
@@ -210,7 +214,18 @@ func (s *Server) startTCPListener() {
 				// the reload contract, so the running listener keeps the
 				// old one).
 				slog.Error("TCP accept error", "addr", addr, "err", err)
-				continue
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					backoff := time.NewTimer(50 * time.Millisecond)
+					select {
+					case <-s.ctx.Done():
+						backoff.Stop()
+						return
+					case <-backoff.C:
+					}
+					continue
+				}
+				return
 			}
 		}
 		s.wg.Add(1)

@@ -209,10 +209,11 @@ void ScreenWallView::requestAggregate(bool forceAll) {
         return;
     }
     m_aggregateInFlight = true;
+    const quint64 gen = m_wallGen;
     const QString path = QStringLiteral("/api/screens/latest?limit=%1").arg(kWallAggregateLimit);
     QPointer<ScreenWallView> self(this);
-    m_api->get(path, [self, forceAll](const QByteArray& body, int status, const QString& err) {
-        if (!self) return;
+    m_api->get(path, [self, forceAll, gen](const QByteArray& body, int status, const QString& err) {
+        if (!self || self->m_wallGen != gen) return;
         self->m_aggregateInFlight = false;
         const bool pendingForce = self->m_aggregatePendingForce;
         self->m_aggregatePendingForce = false;
@@ -444,10 +445,11 @@ void ScreenWallView::requestThumbnail(const QString& beaconId) {
     if (tile.loading) return;
     tile.loading = true;
     updateTile(tile);
+    const quint64 gen = m_wallGen;
     QPointer<ScreenWallView> self(this);
     m_api->get(agentPath(beaconId, QStringLiteral("/screenshot?format=json")),
-               [self, beaconId](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, beaconId, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_wallGen != gen) return;
                    const auto fit = self->m_tileIndex.constFind(beaconId);
                    if (fit != self->m_tileIndex.cend()) {
                        self->m_tiles[fit.value()].loading = false;
@@ -464,7 +466,10 @@ void ScreenWallView::requestThumbnail(const QString& beaconId) {
                    }
                    bool ok = false;
                    const QJsonObject obj = unwrapWallData(body, &ok);
-                   if (!ok) return;
+                   if (!ok) {
+                       self->markTileFailed(beaconId, tr("解析截屏响应失败"));
+                       return;
+                   }
                    QByteArray decoded = decodeWallImage(obj.value(QStringLiteral("image")).toString());
                    if (decoded.isEmpty()) decoded = decodeWallImage(obj.value(QStringLiteral("data")).toString());
                    QPixmap pix;
@@ -478,6 +483,8 @@ void ScreenWallView::requestThumbnail(const QString& beaconId) {
 
 void ScreenWallView::onThumbnail(const QString& beaconId, const QPixmap& pixmap) {
     if (pixmap.isNull()) return;
+    const auto it = m_tileIndex.constFind(beaconId);
+    if (it == m_tileIndex.cend()) return;
     // Scale once on arrival instead of re-running SmoothTransformation on every updateTile().
     const QPixmap scaled = (pixmap.width() > kThumbWidth || pixmap.height() > kThumbHeight)
         ? pixmap.scaled(kThumbWidth, kThumbHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation)
@@ -485,22 +492,18 @@ void ScreenWallView::onThumbnail(const QString& beaconId, const QPixmap& pixmap)
     m_pix.insert(beaconId, scaled);
     m_failed.remove(beaconId);
     m_errorText.remove(beaconId);
-    const auto it = m_tileIndex.constFind(beaconId);
-    if (it != m_tileIndex.cend()) {
-        updateTile(m_tiles[it.value()]);
-    }
+    updateTile(m_tiles[it.value()]);
     setStatus(tr("%1 个 Beacon · %2 个已有缩略图").arg(m_tiles.size()).arg(m_pix.size()));
 }
 
 void ScreenWallView::markTileFailed(const QString& beaconId, const QString& error) {
+    const auto it = m_tileIndex.constFind(beaconId);
+    if (it == m_tileIndex.cend()) return;
     m_failed.insert(beaconId, true);
     m_errorText.insert(beaconId, error);
-    const auto it = m_tileIndex.constFind(beaconId);
-    if (it != m_tileIndex.cend()) {
-        Tile& t = m_tiles[it.value()];
-        t.loading = false;
-        if (!hasThumbnail(beaconId)) updateTile(t);
-    }
+    Tile& t = m_tiles[it.value()];
+    t.loading = false;
+    if (!hasThumbnail(beaconId)) updateTile(t);
 }
 
 void ScreenWallView::onScreenFrame(const QString& beaconId, const QByteArray& imageBytes, const QString& rect) {
@@ -513,6 +516,9 @@ void ScreenWallView::onScreenFrame(const QString& beaconId, const QByteArray& im
 }
 
 void ScreenWallView::onBeaconsReset() {
+    ++m_wallGen;
+    m_aggregateInFlight = false;
+    m_aggregatePendingForce = false;
     m_failed.clear();
     m_errorText.clear();
     reconcileTiles();

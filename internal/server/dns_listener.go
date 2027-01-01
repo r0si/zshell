@@ -53,6 +53,7 @@ type DNSBeaconListener struct {
 	server    *dns.Server
 	tcpServer *dns.Server
 	pc        net.PacketConn
+	tcpLn     net.Listener
 	handler   func(string, []byte) []byte // fn(agentID, requestJSON) → responseJSON
 	AgentIP   string
 	running   bool
@@ -121,17 +122,32 @@ func (dl *DNSBeaconListener) Start() error {
 	}
 
 	// Also serve DNS over TCP so agents configured with DNSTCP (or whose
-	// responses exceed the 512-byte UDP limit) can reach this listener.
-	dl.tcpServer = &dns.Server{
-		Addr:    dl.Addr,
-		Net:     "tcp",
-		Handler: mux,
+	// responses exceed the 512-byte UDP limit) can reach this listener. Bind
+	// synchronously so Stop() can reliably close the socket even if called
+	// immediately after Start().
+	tcpAddr := dl.Addr
+	if strings.HasSuffix(tcpAddr, ":0") {
+		tcpAddr = pc.LocalAddr().String()
+	}
+	dl.tcpServer = nil
+	dl.tcpLn = nil
+	if ln, tcpErr := net.Listen("tcp", tcpAddr); tcpErr == nil {
+		dl.tcpLn = ln
+		dl.tcpServer = &dns.Server{
+			Listener: ln,
+			Net:      "tcp",
+			Handler:  mux,
+		}
+	} else {
+		slog.Warn("DNS C2 TCP bind failed; continuing UDP-only", "addr", tcpAddr, "error", tcpErr)
 	}
 
 	dl.pc = pc
 	dl.running = true
 	slog.Info("DNS C2 listener starting", "domain", dl.Domain, "addr", dl.Addr)
 
+	udpSrv := dl.server
+	tcpSrv := dl.tcpServer
 	dl.wg.Add(1)
 	go func() {
 		defer dl.wg.Done()
@@ -140,20 +156,22 @@ func (dl *DNSBeaconListener) Start() error {
 				slog.Error("recovered from panic", "err", r, "stack", string(debug.Stack()))
 			}
 		}()
-		if err := dl.server.ActivateAndServe(); err != nil {
+		if err := udpSrv.ActivateAndServe(); err != nil {
 			slog.Error("DNS C2 listener failed", "error", err)
 			dl.Lock()
 			dl.running = false
 			dl.Unlock()
 		}
 	}()
-	dl.wg.Add(1)
-	go func() {
-		defer dl.wg.Done()
-		if err := dl.tcpServer.ListenAndServe(); err != nil {
-			slog.Warn("DNS C2 TCP listener failed", "error", err)
-		}
-	}()
+	if tcpSrv != nil {
+		dl.wg.Add(1)
+		go func() {
+			defer dl.wg.Done()
+			if err := tcpSrv.ActivateAndServe(); err != nil {
+				slog.Warn("DNS C2 TCP listener failed", "error", err)
+			}
+		}()
+	}
 	dl.startFragGC()
 	return nil
 }
@@ -169,7 +187,9 @@ func (dl *DNSBeaconListener) startFragGC() {
 	dl.stopGC = stop
 	dl.fstopMu.Unlock()
 
+	dl.wg.Add(1)
 	go func() {
+		defer dl.wg.Done()
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -190,7 +210,7 @@ func (dl *DNSBeaconListener) startFragGC() {
 	}()
 }
 
-// Stop shuts down the DNS listener
+// Stop shuts down the DNS listener.
 func (dl *DNSBeaconListener) Stop() error {
 	dl.fstopMu.Lock()
 	if dl.stopGC != nil {
@@ -199,19 +219,36 @@ func (dl *DNSBeaconListener) Stop() error {
 	}
 	dl.fstopMu.Unlock()
 
+	// Snapshot handles and release the mutex BEFORE shutting down or waiting:
+	// the ActivateAndServe goroutine acquires dl.Lock() on error return before
+	// calling dl.wg.Done(), so holding dl.Lock() across dl.wg.Wait() deadlocks.
 	dl.Lock()
-	defer dl.Unlock()
 	if !dl.running || dl.server == nil {
+		dl.Unlock()
 		return nil
 	}
 	dl.running = false
-	if dl.pc != nil {
-		dl.pc.Close()
+	srv := dl.server
+	tcpSrv := dl.tcpServer
+	pc := dl.pc
+	tcpLn := dl.tcpLn
+	dl.pc = nil
+	dl.tcpLn = nil
+	dl.Unlock()
+
+	var err error
+	if tcpSrv != nil {
+		_ = tcpSrv.Shutdown()
 	}
-	if dl.tcpServer != nil {
-		_ = dl.tcpServer.Shutdown()
+	if tcpLn != nil {
+		_ = tcpLn.Close()
 	}
-	err := dl.server.Shutdown()
+	if srv != nil {
+		err = srv.Shutdown()
+	}
+	if pc != nil {
+		_ = pc.Close()
+	}
 	dl.wg.Wait()
 	return err
 }

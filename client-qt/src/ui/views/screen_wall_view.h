@@ -118,6 +118,7 @@ private:
     QHash<QString, bool> m_failed;
     bool m_aggregateInFlight = false;
     bool m_aggregatePendingForce = false;
+    quint64 m_wallGen = 0;
     int m_columns = 3;
 };
 

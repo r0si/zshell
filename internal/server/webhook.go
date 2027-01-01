@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -17,8 +18,18 @@ import (
 const webhookMaxRetries = 3
 
 func (s *Server) triggerWebhooks(evt Event) {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
 	for _, wh := range s.webhooksForEvent(evt) {
-		go func() { _ = s.fireWebhook(wh, evt) }() // fireWebhook logs its own delivery failures
+		go func(cfg db.WebhookConfig) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("Webhook delivery panicked", "name", cfg.Name, "panic", r)
+				}
+			}()
+			_ = s.fireWebhook(cfg, evt) // fireWebhook logs its own delivery failures
+		}(wh)
 	}
 }
 
@@ -88,6 +99,17 @@ func webhookAuditDetails(name, rawURL string, status int) string {
 	return fmt.Sprintf("Webhook %s -> %s: %d", name, redactURLForLog(rawURL), status)
 }
 
+func waitWebhookRetry(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (s *Server) fireWebhook(wh db.WebhookConfig, evt Event) error {
 	if err := validateWebhookURL(wh.URL); err != nil {
 		// No URL in the log: webhook targets may embed secret tokens.
@@ -106,14 +128,19 @@ func (s *Server) fireWebhook(wh db.WebhookConfig, evt Event) error {
 		return fmt.Errorf("webhook payload marshal failed: %w", err)
 	}
 
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	for attempt := 0; attempt <= webhookMaxRetries; attempt++ {
 		select {
-		case <-s.ctx.Done():
+		case <-ctx.Done():
 			return fmt.Errorf("webhook delivery aborted: server shutting down")
 		default:
 		}
 
-		req, err := http.NewRequestWithContext(s.ctx, wh.Method, wh.URL, bytes.NewReader(payload))
+		req, err := http.NewRequestWithContext(ctx, wh.Method, wh.URL, bytes.NewReader(payload))
 		if err != nil {
 			return fmt.Errorf("webhook request build failed: %w", err)
 		}
@@ -133,10 +160,8 @@ func (s *Server) fireWebhook(wh db.WebhookConfig, evt Event) error {
 		if err != nil {
 			if attempt < webhookMaxRetries {
 				slog.Warn("Webhook delivery failed, retrying", "name", wh.Name, "url", redactURLForLog(wh.URL), "attempt", attempt+1, "error", redactURLFromMessage(err.Error(), wh.URL))
-				select {
-				case <-s.ctx.Done():
+				if !waitWebhookRetry(ctx, webhookRetryDelay(attempt)) {
 					return fmt.Errorf("webhook delivery aborted: server shutting down")
-				case <-time.After(webhookRetryDelay(attempt)):
 				}
 				continue
 			}
@@ -167,10 +192,8 @@ func (s *Server) fireWebhook(wh db.WebhookConfig, evt Event) error {
 		}
 		if attempt < webhookMaxRetries && resp.StatusCode >= 500 {
 			slog.Warn("Webhook delivery got server error, retrying", "name", wh.Name, "url", redactURLForLog(wh.URL), "status", resp.StatusCode, "attempt", attempt+1)
-			select {
-			case <-s.ctx.Done():
+			if !waitWebhookRetry(ctx, webhookRetryDelay(attempt)) {
 				return fmt.Errorf("webhook delivery aborted: server shutting down")
-			case <-time.After(webhookRetryDelay(attempt)):
 			}
 			continue
 		}

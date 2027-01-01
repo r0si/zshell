@@ -111,6 +111,7 @@ private:
     QLabel* m_quickStatusLabel = nullptr;
     QTimer* m_quickPollTimer = nullptr;
     bool m_quickPollInFlight = false;
+    bool m_openingPayloadDialog = false;
     QString m_quickBuildId;
     QString m_quickFilename;
 

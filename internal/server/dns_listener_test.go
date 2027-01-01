@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -202,5 +203,37 @@ func TestDNSDecodeBase32Vectors(t *testing.T) {
 	}
 	if _, err := decodeBase32NoPad("!!!!"); err == nil {
 		t.Fatal("garbage base32 must error")
+	}
+}
+
+// TestDNSBeaconListenerStartStopNoDeadlock is the regression for the AB-BA
+// deadlock where Stop() held dl.Lock() across pc.Close() + wg.Wait() while
+// ActivateAndServe's error handler blocked on dl.Lock() before wg.Done().
+func TestDNSBeaconListenerStartStopNoDeadlock(t *testing.T) {
+	dl := NewDNSBeaconListener("c2.example.test", "127.0.0.1", 1, "127.0.0.1:0")
+	if err := dl.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !dl.IsRunning() {
+		t.Fatal("expected listener running after Start")
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- dl.Stop()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DNSBeaconListener.Stop() deadlocked")
+	}
+	if dl.IsRunning() {
+		t.Fatal("expected listener stopped after Stop")
+	}
+	// Second Stop must be a safe no-op.
+	if err := dl.Stop(); err != nil {
+		t.Fatalf("second Stop: %v", err)
 	}
 }

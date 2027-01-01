@@ -168,3 +168,58 @@ func itoaRateLimit(n int) string {
 	}
 	return string(b)
 }
+
+// TestAPIRateLimiterSweepEvictsIdleRecoveredBucketsAndKeepsThrottledOnes pins
+// the bucket-cleanup predicate: idle callers that have refilled back to full
+// capacity must be evicted so memory stays bounded, while callers still
+// recovering from a slow-refill throttle must stay tracked.
+func TestAPIRateLimiterSweepEvictsIdleRecoveredBucketsAndKeepsThrottledOnes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rl := NewAPIRateLimiter(ctx, 10, 1) // 10 capacity, refills 1/sec (full in 10s)
+	defer rl.Stop()
+
+	now := time.Now()
+	idle := rl.GetBucket("ip:idle-normal")
+	idle.Allow() // 9/10 tokens remaining (> 10% capacity)
+	idle.mu.Lock()
+	idle.accessedAt = now.Add(-6 * time.Minute)
+	idle.lastRefill = now.Add(-6 * time.Minute)
+	idle.mu.Unlock()
+
+	recent := rl.GetBucket("ip:recent")
+	recent.Allow()
+	recent.mu.Lock()
+	recent.accessedAt = now.Add(-1 * time.Minute)
+	recent.lastRefill = now.Add(-1 * time.Minute)
+	recent.mu.Unlock()
+
+	// Slow-refill throttled bucket that is still well below capacity after 6m.
+	throttled := NewTokenBucket(10, 0.001) // needs 10,000s (~2.7h) to refill
+	throttled.mu.Lock()
+	throttled.tokens = 0
+	throttled.accessedAt = now.Add(-6 * time.Minute)
+	throttled.lastRefill = now.Add(-6 * time.Minute)
+	throttled.mu.Unlock()
+	rl.mu.Lock()
+	rl.buckets["ip:throttled-slow"] = throttled
+	rl.mu.Unlock()
+
+	rl.sweepStaleBuckets(now)
+
+	rl.mu.Lock()
+	_, hasIdle := rl.buckets["ip:idle-normal"]
+	_, hasRecent := rl.buckets["ip:recent"]
+	_, hasThrottled := rl.buckets["ip:throttled-slow"]
+	rl.mu.Unlock()
+
+	if hasIdle {
+		t.Fatal("idle recovered bucket was not evicted by sweepStaleBuckets")
+	}
+	if !hasRecent {
+		t.Fatal("recently active bucket was prematurely evicted")
+	}
+	if !hasThrottled {
+		t.Fatal("unrecovered throttled bucket was prematurely evicted, resetting its penalty")
+	}
+}

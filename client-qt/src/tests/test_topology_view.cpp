@@ -5,6 +5,7 @@
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -151,6 +152,18 @@ private slots:
         QGraphicsItem* itemBefore = view.nodeItem(QStringLiteral("beacon:a"));
         QVERIFY(itemBefore != nullptr);
 
+        auto collectEdgeItems = [&]() -> QSet<QGraphicsPathItem*> {
+            QSet<QGraphicsPathItem*> out;
+            for (QGraphicsItem* item : view.scene()->items()) {
+                if (auto* pathItem = dynamic_cast<QGraphicsPathItem*>(item)) {
+                    out.insert(pathItem);
+                }
+            }
+            return out;
+        };
+        const QSet<QGraphicsPathItem*> edgesBefore = collectEdgeItems();
+        QCOMPARE(edgesBefore.size(), 3);
+
         auto findEdgeEndTo = [&](const QPointF& targetCenter) -> QPointF {
             for (QGraphicsItem* item : view.scene()->items()) {
                 if (auto* pathItem = dynamic_cast<QGraphicsPathItem*>(item)) {
@@ -185,6 +198,9 @@ private slots:
         QGraphicsItem* itemAfter = view.nodeItem(QStringLiteral("beacon:a"));
         QCOMPARE(itemAfter, itemBefore);
         QCOMPARE(itemAfter->pos(), draggedPos);
+        // Unchanged topology must preserve existing edge items in place instead
+        // of tearing down and re-allocating every edge on heartbeat updates.
+        QCOMPARE(collectEdgeItems(), edgesBefore);
 
         // Reset layout restores automatic tree coordinates.
         view.resetLayout();

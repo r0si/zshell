@@ -83,3 +83,13 @@ func TestRDWebSocketInputHonorsExclusiveControlLease(t *testing.T) {
 		t.Fatalf("forwarded payload = %s", payload)
 	}
 }
+
+func TestRDHubSendInputNilWsHubDoesNotPanic(t *testing.T) {
+	hub := &RDHub{}
+	if hub.SendInput(nil, "agent-1", "click", nil) {
+		t.Fatal("SendInput(nil server) = true, want false")
+	}
+	if hub.SendInput(&Server{}, "agent-1", "click", nil) {
+		t.Fatal("SendInput(nil wsHub) = true, want false")
+	}
+}

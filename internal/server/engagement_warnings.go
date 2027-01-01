@@ -35,48 +35,76 @@ const (
 	// engagementWarnMaxEntries bounds one scan so a fleet with thousands of deadlines cannot turn a
 	// timer tick into a long query.
 	engagementWarnMaxEntries = 500
+	// engagementWarnMaxTracked caps total dedupe entries retained in memory
+	// (including already-ended engagement notices kept while closed_at is NULL).
+	engagementWarnMaxTracked = 4096
 )
+
+type engagementWarnEntry struct {
+	announcedAt time.Time
+	// expiresAt is non-zero for future-deadline warnings (deadline + 1h), which
+	// become unmatchable once the deadline has passed. Zero for already-past
+	// notices (e.g. engagement-ended) that remain query-eligible until closed.
+	expiresAt time.Time
+}
 
 // engagementWarnTracker remembers which implant+deadline pairs have been announced.
 type engagementWarnTracker struct {
 	mu   sync.Mutex
-	seen map[string]time.Time // agentID|deadlineUnix -> deadline (UTC)
+	seen map[string]engagementWarnEntry
 }
 
 func newEngagementWarnTracker() *engagementWarnTracker {
-	return &engagementWarnTracker{seen: make(map[string]time.Time, 64)}
+	return &engagementWarnTracker{seen: make(map[string]engagementWarnEntry, 64)}
 }
 
 func engagementWarnKey(agentID string, deadline time.Time) string {
 	return fmt.Sprintf("%s|%d", agentID, deadline.UTC().Unix())
 }
 
-// shouldAnnounce reports whether this pair has not been announced yet, and records it.
-func (t *engagementWarnTracker) shouldAnnounce(agentID string, deadline time.Time) bool {
-	return t.shouldAnnounceAt(agentID, deadline, time.Now())
-}
-
+// shouldAnnounceAt reports whether this pair has not been announced yet, and records it.
 func (t *engagementWarnTracker) shouldAnnounceAt(agentID string, deadline, now time.Time) bool {
 	if t == nil {
 		return true
 	}
 	key := engagementWarnKey(agentID, deadline)
+	nowUTC := now.UTC()
+	deadlineUTC := deadline.UTC()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if _, ok := t.seen[key]; ok {
 		return false
 	}
-	// Bound the map: drop entries whose deadline has passed by more than an
-	// hour, which cannot be announced again anyway because the implant or
-	// engagement has already expired. Storing the deadline (not announcement
-	// time) ensures a warning announced 24h ahead is not evicted after 1h.
-	cutoff := now.Add(-time.Hour)
-	for existing, seenDeadline := range t.seen {
-		if seenDeadline.Before(cutoff) {
+	// Bound the map: drop upcoming-deadline entries whose deadline passed by
+	// more than an hour (they cannot be re-queried after expiry). Already-ended
+	// notices (expiresAt.IsZero()) stay tracked while the engagement remains
+	// open, bounded by engagementWarnMaxTracked.
+	for existing, entry := range t.seen {
+		if !entry.expiresAt.IsZero() && entry.expiresAt.Before(nowUTC) {
 			delete(t.seen, existing)
 		}
 	}
-	t.seen[key] = deadline.UTC()
+	if len(t.seen) >= engagementWarnMaxTracked {
+		var oldestKey string
+		var oldestAt time.Time
+		for existing, entry := range t.seen {
+			if oldestKey == "" || entry.announcedAt.Before(oldestAt) {
+				oldestKey = existing
+				oldestAt = entry.announcedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(t.seen, oldestKey)
+		}
+	}
+	var expiresAt time.Time
+	if deadlineUTC.After(nowUTC) {
+		expiresAt = deadlineUTC.Add(time.Hour)
+	}
+	t.seen[key] = engagementWarnEntry{
+		announcedAt: nowUTC,
+		expiresAt:   expiresAt,
+	}
 	return true
 }
 
@@ -225,7 +253,7 @@ func (s *Server) announceEngagementWindowWarnings(now time.Time) int {
 		return announced
 	}
 	for _, engagement := range ended {
-		if !s.engagementWarns.shouldAnnounce(fmt.Sprintf("engagement-ended:%d", engagement.ID), engagement.EndsAt) {
+		if !s.engagementWarns.shouldAnnounceAt(fmt.Sprintf("engagement-ended:%d", engagement.ID), engagement.EndsAt, now) {
 			continue
 		}
 		notification := &db.Notification{

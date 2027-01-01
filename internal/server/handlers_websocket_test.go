@@ -490,3 +490,105 @@ func TestHandleWebSocket_PingPong(t *testing.T) {
 		}
 	}
 }
+
+// TestOperatorSessionTrackerAddReservedCountsOnce verifies that promoting a
+// reserved upgrade slot into an active session does not double-count against
+// MaxOperatorWSConns.
+func TestOperatorSessionTrackerAddReservedCountsOnce(t *testing.T) {
+	tr := &operatorSessionTracker{sessions: make(map[uint]*WSOperatorSession)}
+	if !tr.reserve() {
+		t.Fatal("reserve() failed on empty tracker")
+	}
+	if got := tr.TotalCount(); got != 1 {
+		t.Fatalf("TotalCount after reserve = %d, want 1", got)
+	}
+	s := &WSOperatorSession{UserID: 7, Username: "alice", send: make(chan []byte, 1), done: make(chan struct{})}
+	tr.addReserved(s)
+	if got := tr.TotalCount(); got != 1 {
+		t.Fatalf("TotalCount after addReserved = %d, want 1 (must not double-count)", got)
+	}
+	tr.remove(s.UserID, s)
+	if got := tr.TotalCount(); got != 0 {
+		t.Fatalf("TotalCount after remove = %d, want 0", got)
+	}
+}
+
+// TestWebSocketShutdownClosesActiveOperatorAndLegacyConns proves cancelling
+// s.ctx closes both /ws and /ws/operator sockets so Shutdown() drains s.wg
+// promptly instead of stalling until the read deadline expires.
+func TestWebSocketShutdownClosesActiveOperatorAndLegacyConns(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := config.DefaultConfig()
+	cfg.Server.JWTSecret = "test-secret-for-wsshutdown-32ch!"
+	if err := middleware.InitJWTSecret(cfg, ""); err != nil {
+		t.Fatalf("InitJWTSecret: %v", err)
+	}
+	database := newContractDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &Server{
+		db:               database,
+		cfg:              cfg,
+		ctx:              ctx,
+		buildJobs:        make(map[string]*BuildJob),
+		wsClients:        make(map[*websocket.Conn]*wsClientConn),
+		wsUpgrader:       websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }},
+		operatorSessions: &operatorSessionTracker{sessions: make(map[uint]*WSOperatorSession)},
+	}
+
+	user := db.User{Username: "ws-shutdown-user", Role: "admin", TenantID: 1, IsActive: true}
+	if err := database.Create(&user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	token, err := middleware.GenerateToken(user, false, 24)
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	if err := s.createSession(token, user.ID, "127.0.0.1", "test", "", 86400); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	router := gin.New()
+	router.GET("/ws", s.handleWebSocket)
+	router.GET("/ws/operator", s.handleOperatorWS)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	header := http.Header{}
+	header.Add("Cookie", "zshell_session="+token)
+	baseWS := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	legacyConn, _, err := websocket.DefaultDialer.Dial(baseWS+"/ws", header)
+	if err != nil {
+		t.Fatalf("dial /ws: %v", err)
+	}
+	defer legacyConn.Close()
+
+	opConn, _, err := websocket.DefaultDialer.Dial(baseWS+"/ws/operator", header)
+	if err != nil {
+		t.Fatalf("dial /ws/operator: %v", err)
+	}
+	defer opConn.Close()
+
+	// Wait until operator sync frame confirms the handler promoted the session.
+	opConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := opConn.ReadMessage(); err != nil {
+		t.Fatalf("read operator sync: %v", err)
+	}
+	if got := s.operatorSessions.TotalCount(); got != 1 {
+		t.Fatalf("operator TotalCount while connected = %d, want 1", got)
+	}
+
+	cancel()
+
+	wgDone := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(wgDone)
+	}()
+	select {
+	case <-wgDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("s.wg.Wait() timed out after context cancel; active WS goroutines did not exit")
+	}
+}

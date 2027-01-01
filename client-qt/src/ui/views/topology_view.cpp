@@ -239,6 +239,10 @@ public:
     const core::Beacon& beacon() const { return m_beacon; }
 
     void setTeamserverData(const QString& title, const QString& subtitle) {
+        if (m_title == title && m_subtitle == subtitle && m_meta.isEmpty() &&
+            m_statusColor == theme::Tokens::accent) {
+            return;
+        }
         m_title = title;
         m_subtitle = subtitle;
         m_meta.clear();
@@ -248,32 +252,48 @@ public:
 
     void setListenerData(const core::Listener& listener) {
         m_listener = listener;
-        m_title = listener.name.isEmpty() ? listener.id : listener.name;
+        const QString title = listener.name.isEmpty() ? listener.id : listener.name;
         const QString proto = listener.protocol.isEmpty() ? QStringLiteral("http") : listener.protocol;
         const QString host = listener.host.isEmpty() ? QStringLiteral("0.0.0.0") : listener.host;
-        m_subtitle = QStringLiteral("%1://%2:%3").arg(proto, host).arg(listener.port);
-        m_meta = listener.tlsEnabled ? QStringLiteral("TLS · %1").arg(listener.status)
-                                     : listener.status;
-        m_statusColor = statusColorForListener(listener.status);
+        const QString subtitle = QStringLiteral("%1://%2:%3").arg(proto, host).arg(listener.port);
+        const QString meta = listener.tlsEnabled ? QStringLiteral("TLS · %1").arg(listener.status)
+                                                 : listener.status;
+        const QColor statusColor = statusColorForListener(listener.status);
+        if (m_title == title && m_subtitle == subtitle && m_meta == meta &&
+            m_statusColor == statusColor) {
+            return;
+        }
+        m_title = title;
+        m_subtitle = subtitle;
+        m_meta = meta;
+        m_statusColor = statusColor;
         update();
     }
 
     void setBeaconData(const core::Beacon& beacon, bool isPivot = false) {
         m_beacon = beacon;
-        m_isPivot = isPivot;
-        m_title = beacon.hostname.isEmpty() ? beacon.id : beacon.hostname;
+        const QString title = beacon.hostname.isEmpty() ? beacon.id : beacon.hostname;
         const QString user = beacon.username.isEmpty() ? QStringLiteral("-") : beacon.username;
         const QString ip = beacon.internalIp.isEmpty()
                                ? (beacon.externalIp.isEmpty() ? QStringLiteral("-") : beacon.externalIp)
                                : beacon.internalIp;
-        m_subtitle = QStringLiteral("%1 · %2").arg(user, ip);
+        const QString subtitle = QStringLiteral("%1 · %2").arg(user, ip);
         const QString osArch = QStringLiteral("%1/%2").arg(
             beacon.os.isEmpty() ? QStringLiteral("?") : beacon.os,
             beacon.arch.isEmpty() ? QStringLiteral("?") : beacon.arch);
-        m_meta = beacon.integrity.isEmpty()
-                     ? osArch
-                     : QStringLiteral("%1 · %2").arg(osArch, beacon.integrity);
-        m_statusColor = statusColorForBeacon(beacon.status);
+        const QString meta = beacon.integrity.isEmpty()
+                                 ? osArch
+                                 : QStringLiteral("%1 · %2").arg(osArch, beacon.integrity);
+        const QColor statusColor = statusColorForBeacon(beacon.status);
+        if (m_isPivot == isPivot && m_title == title && m_subtitle == subtitle &&
+            m_meta == meta && m_statusColor == statusColor) {
+            return;
+        }
+        m_isPivot = isPivot;
+        m_title = title;
+        m_subtitle = subtitle;
+        m_meta = meta;
+        m_statusColor = statusColor;
         update();
     }
 
@@ -661,8 +681,42 @@ void TopologyView::syncGraph(const QList<core::Listener>& listeners, const QList
     const ParentMapResult graph = buildParentMap(listeners, beacons);
     const QString teamserverKey = QStringLiteral("teamserver");
 
-    // Remove stale nodes
-    clearEdges();
+    // Diff edges incrementally so routine heartbeat updates do not tear down
+    // and re-allocate every edge item in the scene.
+    QHash<QString, bool> desiredEdges;
+    desiredEdges.reserve(graph.parentByKey.size());
+    for (auto it = graph.parentByKey.cbegin(); it != graph.parentByKey.cend(); ++it) {
+        desiredEdges.insert(edgeKey(it.value(), it.key()), graph.isPivotByKey.value(it.key(), false));
+    }
+
+    bool topologyChanged = false;
+    const QList<QString> existingEdgeKeys = m_edges.keys();
+    for (const QString& ek : existingEdgeKeys) {
+        TopologyEdgeItem* edge = m_edges.value(ek, nullptr);
+        const auto desiredIt = desiredEdges.constFind(ek);
+        const bool keep = edge && desiredIt != desiredEdges.cend() &&
+                          edge->isPivot() == desiredIt.value() &&
+                          graph.activeKeys.contains(edge->fromKey()) &&
+                          graph.activeKeys.contains(edge->toKey());
+        if (!keep) {
+            m_edges.remove(ek);
+            if (edge) {
+                if (edge->fromNode()) {
+                    edge->fromNode()->removeEdge(edge);
+                }
+                if (edge->toNode()) {
+                    edge->toNode()->removeEdge(edge);
+                }
+                if (m_scene) {
+                    m_scene->removeItem(edge);
+                }
+                delete edge;
+            }
+            topologyChanged = true;
+        }
+    }
+
+    // Remove stale nodes (all incident edges were dropped above).
     const QList<QString> existingKeys = m_nodes.keys();
     for (const QString& key : existingKeys) {
         if (!graph.activeKeys.contains(key)) {
@@ -670,13 +724,25 @@ void TopologyView::syncGraph(const QList<core::Listener>& listeners, const QList
             if (stale) {
                 m_scene->removeItem(stale);
                 delete stale;
+                topologyChanged = true;
             }
         }
     }
 
-    // Compute target layout positions (only applied to newly created nodes)
-    const QHash<QString, QPointF> layoutPositions =
-        computeHierarchicalLayout(listeners, beacons, graph.parentByKey);
+    // Compute hierarchical layout only when at least one new node needs placement.
+    bool needsLayout = !m_nodes.contains(teamserverKey);
+    if (!needsLayout) {
+        for (const QString& key : graph.activeKeys) {
+            if (!m_nodes.contains(key)) {
+                needsLayout = true;
+                break;
+            }
+        }
+    }
+    QHash<QString, QPointF> layoutPositions;
+    if (needsLayout) {
+        layoutPositions = computeHierarchicalLayout(listeners, beacons, graph.parentByKey);
+    }
 
     // Upsert teamserver node
     TopologyNodeItem* tsNode = m_nodes.value(teamserverKey, nullptr);
@@ -685,6 +751,7 @@ void TopologyView::syncGraph(const QList<core::Listener>& listeners, const QList
         tsNode->setPos(layoutPositions.value(teamserverKey, QPointF(0.0, 0.0)));
         m_scene->addItem(tsNode);
         m_nodes.insert(teamserverKey, tsNode);
+        topologyChanged = true;
     }
     tsNode->setTeamserverData(
         tr("Teamserver"),
@@ -702,6 +769,7 @@ void TopologyView::syncGraph(const QList<core::Listener>& listeners, const QList
             node->setPos(layoutPositions.value(key, QPointF(0.0, kLevelHeight)));
             m_scene->addItem(node);
             m_nodes.insert(key, node);
+            topologyChanged = true;
         }
         node->setListenerData(l);
     }
@@ -718,14 +786,19 @@ void TopologyView::syncGraph(const QList<core::Listener>& listeners, const QList
             node->setPos(layoutPositions.value(key, QPointF(0.0, kLevelHeight * 2.0)));
             m_scene->addItem(node);
             m_nodes.insert(key, node);
+            topologyChanged = true;
         }
         node->setBeaconData(b, graph.isPivotByKey.value(key, false));
     }
 
-    // Rebuild edges between current nodes
+    // Add only newly introduced edges.
     for (auto it = graph.parentByKey.cbegin(); it != graph.parentByKey.cend(); ++it) {
         const QString& toKey = it.key();
         const QString& fromKey = it.value();
+        const QString ek = edgeKey(fromKey, toKey);
+        if (m_edges.contains(ek)) {
+            continue;
+        }
         TopologyNodeItem* fromNode = m_nodes.value(fromKey, nullptr);
         TopologyNodeItem* toNode = m_nodes.value(toKey, nullptr);
         if (!fromNode || !toNode) {
@@ -737,10 +810,13 @@ void TopologyView::syncGraph(const QList<core::Listener>& listeners, const QList
         toNode->addEdge(edge);
         edge->updateGeometry();
         m_scene->addItem(edge);
-        m_edges.insert(edgeKey(fromKey, toKey), edge);
+        m_edges.insert(ek, edge);
+        topologyChanged = true;
     }
 
-    updateSceneRect();
+    if (topologyChanged) {
+        updateSceneRect();
+    }
 }
 
 QHash<QString, QPointF> TopologyView::computeHierarchicalLayout(
