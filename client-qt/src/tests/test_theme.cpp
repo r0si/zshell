@@ -228,6 +228,23 @@ private slots:
         QCOMPARE(secondaryLabel.palette().color(QPalette::Active, QPalette::WindowText),
                  zshell::theme::Tokens::textSecondary);
     }
+
+    void appliedQssCoversLayoutPolishSelectors() {
+        auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
+        QVERIFY(app != nullptr);
+        zshell::theme::applyLightTheme(*app);
+        const QString qss = app->styleSheet();
+        const QStringList selectors = {
+            QStringLiteral("QLabel[navSectionLabel=\"true\"]"),
+            QStringLiteral("QFrame[panel=\"subtle\"]"),
+            QStringLiteral("QDateEdit"),
+            QStringLiteral("QTabWidget[compact=\"true\"] QTabBar::tab"),
+            QStringLiteral("QSplitter::handle"),
+        };
+        for (const QString& sel : selectors) {
+            QVERIFY2(qss.contains(sel), qPrintable(QStringLiteral("Missing QSS selector: ") + sel));
+        }
+    }
 };
 
 QTEST_MAIN(ThemeTest)

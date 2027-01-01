@@ -9,6 +9,7 @@
 #include "ui/theme/theme_tokens.h"
 
 #include <QAbstractItemView>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -38,6 +39,7 @@
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTableView>
+#include <QGridLayout>
 #include <QToolButton>
 #include <QUrl>
 #include <QUrlQuery>
@@ -175,36 +177,41 @@ QWidget* OpsLootView::createCredentialsPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("opsCredentialsPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
-    auto* bar = new QHBoxLayout();
-    auto* addBtn = new QPushButton(tr("新增凭据"), page);
+    auto* barCard = new QFrame(page);
+    barCard->setProperty("panel", QStringLiteral("surface"));
+    auto* bar = new QHBoxLayout(barCard);
+    bar->setContentsMargins(12, 8, 12, 8);
+    bar->setSpacing(8);
+    auto* addBtn = new QPushButton(tr("新增凭据"), barCard);
     addBtn->setProperty("variant", QStringLiteral("primary"));
     addBtn->setIcon(theme::svgIcon(QStringLiteral("plus"), QColor(QStringLiteral("#FFFFFF")), 14));
     addBtn->setIconSize(QSize(14, 14));
     connect(addBtn, &QPushButton::clicked, this, &OpsLootView::onAddCredentialClicked);
     bar->addWidget(addBtn);
 
-    auto* confirmBtn = new QPushButton(tr("切换确认状态"), page);
+    auto* confirmBtn = new QPushButton(tr("切换确认状态"), barCard);
     connect(confirmBtn, &QPushButton::clicked, this, &OpsLootView::onConfirmCredentialClicked);
     bar->addWidget(confirmBtn);
 
-    auto* delBtn = new QPushButton(tr("删除"), page);
+    auto* delBtn = new QPushButton(tr("删除"), barCard);
+    delBtn->setProperty("variant", QStringLiteral("danger"));
     connect(delBtn, &QPushButton::clicked, this, &OpsLootView::onDeleteCredentialClicked);
     bar->addWidget(delBtn);
 
-    auto* showCheck = new QCheckBox(tr("显示明文/Hash"), page);
+    auto* showCheck = new QCheckBox(tr("显示明文/Hash"), barCard);
     connect(showCheck, &QCheckBox::toggled, this, &OpsLootView::onToggleSecretVisibility);
     bar->addWidget(showCheck);
 
     bar->addStretch(1);
-    auto* refreshBtn = new QPushButton(tr("刷新"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新"), barCard);
     refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
     refreshBtn->setIconSize(QSize(14, 14));
     connect(refreshBtn, &QPushButton::clicked, this, &OpsLootView::refreshCredentials);
     bar->addWidget(refreshBtn);
-    layout->addLayout(bar);
+    layout->addWidget(barCard);
 
     m_credsModel = new QStandardItemModel(0, 7, page);
     m_credsModel->setHorizontalHeaderLabels({
@@ -236,25 +243,36 @@ QWidget* OpsLootView::createLootPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("opsLootPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
-    auto* bar = new QHBoxLayout();
-    auto* delBtn = new QPushButton(tr("批量删除选中"), page);
+    auto* barCard = new QFrame(page);
+    barCard->setProperty("panel", QStringLiteral("surface"));
+    auto* bar = new QHBoxLayout(barCard);
+    bar->setContentsMargins(12, 8, 12, 8);
+    bar->setSpacing(8);
+    auto* delBtn = new QPushButton(tr("批量删除选中"), barCard);
+    delBtn->setProperty("variant", QStringLiteral("danger"));
     connect(delBtn, &QPushButton::clicked, this, &OpsLootView::onLootBulkDeleteClicked);
     bar->addWidget(delBtn);
     bar->addStretch(1);
-    auto* refreshBtn = new QPushButton(tr("刷新战果"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新战果"), barCard);
+    refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
+    refreshBtn->setIconSize(QSize(14, 14));
     connect(refreshBtn, &QPushButton::clicked, this, &OpsLootView::refreshLoot);
     bar->addWidget(refreshBtn);
-    layout->addLayout(bar);
+    layout->addWidget(barCard);
 
-    m_lootModel = new QStandardItemModel(0, 5, page);
+    auto* lootSplitter = new QSplitter(Qt::Vertical, page);
+    lootSplitter->setObjectName(QStringLiteral("opsLootSplitter"));
+    lootSplitter->setChildrenCollapsible(false);
+
+    m_lootModel = new QStandardItemModel(0, 5, lootSplitter);
     m_lootModel->setHorizontalHeaderLabels({
         tr("类型"), tr("Beacon"), tr("名称 / 命令"), tr("大小 / 摘要"), tr("时间")
     });
 
-    m_lootTable = new QTableView(page);
+    m_lootTable = new QTableView(lootSplitter);
     m_lootTable->setModel(m_lootModel);
     m_lootTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_lootTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -264,16 +282,66 @@ QWidget* OpsLootView::createLootPage() {
     m_lootTable->verticalHeader()->setVisible(false);
     m_lootTable->verticalHeader()->setDefaultSectionSize(32);
     m_lootTable->horizontalHeader()->setStretchLastSection(true);
+    m_lootTable->setMinimumHeight(140);
     m_lootTable->setColumnWidth(0, 100);
     m_lootTable->setColumnWidth(1, 160);
-    m_lootTable->setColumnWidth(2, 320);
+    m_lootTable->setColumnWidth(2, 300);
     m_lootTable->setColumnWidth(3, 160);
-    layout->addWidget(m_lootTable, 1);
+    lootSplitter->addWidget(m_lootTable);
+
+    // Lower segmented drawer keeps both stored agent uploads and P5 delivery
+    // instrumentation wide and resizable without crushing the primary loot table,
+    // while keeping OpsLootView free of nested QTabWidgets.
+    auto* subDrawer = new QWidget(lootSplitter);
+    subDrawer->setObjectName(QStringLiteral("opsLootDrawer"));
+    auto* subDrawerLayout = new QVBoxLayout(subDrawer);
+    subDrawerLayout->setContentsMargins(0, 6, 0, 0);
+    subDrawerLayout->setSpacing(8);
+
+    auto* subHeader = new QHBoxLayout();
+    subHeader->setContentsMargins(0, 0, 0, 0);
+    subHeader->setSpacing(8);
+
+    auto* segHost = new QFrame(subDrawer);
+    segHost->setProperty("role", QStringLiteral("segmented"));
+    auto* segLayout = new QHBoxLayout(segHost);
+    segLayout->setContentsMargins(2, 2, 2, 2);
+    segLayout->setSpacing(2);
+
+    auto* subGroup = new QButtonGroup(subDrawer);
+    subGroup->setExclusive(true);
+
+    auto* uploadsTabBtn = new QToolButton(segHost);
+    uploadsTabBtn->setObjectName(QStringLiteral("opsLootUploadsTabBtn"));
+    uploadsTabBtn->setProperty("segment", true);
+    uploadsTabBtn->setText(tr("已回传文件"));
+    uploadsTabBtn->setCheckable(true);
+    uploadsTabBtn->setChecked(true);
+    uploadsTabBtn->setFixedHeight(24);
+
+    auto* deliveryTabBtn = new QToolButton(segHost);
+    deliveryTabBtn->setObjectName(QStringLiteral("opsLootDeliveryTabBtn"));
+    deliveryTabBtn->setProperty("segment", true);
+    deliveryTabBtn->setText(tr("投递事件"));
+    deliveryTabBtn->setCheckable(true);
+    deliveryTabBtn->setFixedHeight(24);
+
+    subGroup->addButton(uploadsTabBtn, 0);
+    subGroup->addButton(deliveryTabBtn, 1);
+    segLayout->addWidget(uploadsTabBtn);
+    segLayout->addWidget(deliveryTabBtn);
+    subHeader->addWidget(segHost);
+    subHeader->addStretch(1);
+    subDrawerLayout->addLayout(subHeader);
+
+    auto* subStack = new QStackedWidget(subDrawer);
+    subStack->setObjectName(QStringLiteral("opsLootSubStack"));
+    connect(subGroup, &QButtonGroup::idClicked, subStack, &QStackedWidget::setCurrentIndex);
 
     // Stored agent uploads: files the implant pushed into the uploads store
     // (telegram_pack auto-exfil archives). Per-agent list, save and delete via
     // GET /agents/:id/uploads[/:filename] and POST /loot/bulk-delete.
-    m_uploadsCard = new QFrame(page);
+    m_uploadsCard = new QFrame(subStack);
     m_uploadsCard->setObjectName(QStringLiteral("opsUploadsCard"));
     m_uploadsCard->setProperty("panel", QStringLiteral("surface"));
     auto* uploadsLayout = new QVBoxLayout(m_uploadsCard);
@@ -281,12 +349,14 @@ QWidget* OpsLootView::createLootPage() {
     uploadsLayout->setSpacing(8);
 
     auto* uploadsBar = new QHBoxLayout();
-    auto* uploadsTitle = new QLabel(tr("已回传文件（目标机 upload）"), m_uploadsCard);
+    uploadsBar->setSpacing(8);
+    auto* uploadsTitle = new QLabel(tr("目标 Beacon:"), m_uploadsCard);
     uploadsTitle->setProperty("role", QStringLiteral("secondary"));
     uploadsBar->addWidget(uploadsTitle);
     m_uploadsAgentCombo = new QComboBox(m_uploadsCard);
     m_uploadsAgentCombo->setObjectName(QStringLiteral("opsUploadsAgentCombo"));
     m_uploadsAgentCombo->setMinimumWidth(180);
+    m_uploadsAgentCombo->setMaximumWidth(320);
     connect(m_uploadsAgentCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &OpsLootView::onUploadsAgentChanged);
     uploadsBar->addWidget(m_uploadsAgentCombo);
@@ -299,6 +369,7 @@ QWidget* OpsLootView::createLootPage() {
 
     auto* deleteUploadBtn = new QPushButton(tr("删除选中"), m_uploadsCard);
     deleteUploadBtn->setObjectName(QStringLiteral("opsUploadsDeleteBtn"));
+    deleteUploadBtn->setProperty("variant", QStringLiteral("danger"));
     connect(deleteUploadBtn, &QPushButton::clicked, this, &OpsLootView::onDeleteUploadClicked);
     uploadsBar->addWidget(deleteUploadBtn);
 
@@ -329,34 +400,24 @@ QWidget* OpsLootView::createLootPage() {
     m_uploadsTable->verticalHeader()->setVisible(false);
     m_uploadsTable->verticalHeader()->setDefaultSectionSize(28);
     m_uploadsTable->horizontalHeader()->setStretchLastSection(true);
-    m_uploadsTable->setColumnWidth(0, 240);
-    m_uploadsTable->setColumnWidth(1, 100);
-    m_uploadsTable->setFixedHeight(140);
-    uploadsLayout->addWidget(m_uploadsTable);
-    layout->addWidget(m_uploadsCard);
+    m_uploadsTable->setColumnWidth(0, 260);
+    m_uploadsTable->setColumnWidth(1, 110);
+    m_uploadsTable->setMinimumHeight(96);
+    uploadsLayout->addWidget(m_uploadsTable, 1);
+    subStack->addWidget(m_uploadsCard);
 
     // Delivery instrumentation (P5 §7.2): recent landing-page opens and
     // payload downloads recorded in memory by the server, plus clipboard
     // actions for the landing link and its QR SVG.
-    auto* deliveryCard = new QFrame(page);
+    auto* deliveryCard = new QFrame(subStack);
     deliveryCard->setObjectName(QStringLiteral("opsDeliveryCard"));
     deliveryCard->setProperty("panel", QStringLiteral("surface"));
     auto* deliveryLayout = new QVBoxLayout(deliveryCard);
     deliveryLayout->setContentsMargins(12, 10, 12, 10);
     deliveryLayout->setSpacing(8);
 
-    auto* deliveryBar = new QHBoxLayout();
-    auto* deliveryTitle = new QLabel(tr("投递事件（落地页打开 / 载荷下载）"), deliveryCard);
-    deliveryTitle->setProperty("role", QStringLiteral("secondary"));
-    deliveryBar->addWidget(deliveryTitle);
-    deliveryBar->addStretch(1);
-    auto* deliveryRefreshBtn = new QPushButton(tr("刷新投递事件"), deliveryCard);
-    deliveryRefreshBtn->setObjectName(QStringLiteral("opsDeliveryRefreshBtn"));
-    connect(deliveryRefreshBtn, &QPushButton::clicked, this, &OpsLootView::refreshDeliveryEvents);
-    deliveryBar->addWidget(deliveryRefreshBtn);
-    deliveryLayout->addLayout(deliveryBar);
-
     auto* landingRow = new QHBoxLayout();
+    landingRow->setSpacing(8);
     m_landingEdit = new QLineEdit(deliveryCard);
     m_landingEdit->setObjectName(QStringLiteral("opsDeliveryLandingEdit"));
     m_landingEdit->setPlaceholderText(tr("落地页 URL（http/https，≤271 字节，如 https://example.com/landing）"));
@@ -369,6 +430,10 @@ QWidget* OpsLootView::createLootPage() {
     copyQrBtn->setObjectName(QStringLiteral("opsDeliveryCopyQrBtn"));
     connect(copyQrBtn, &QPushButton::clicked, this, &OpsLootView::copyLandingQR);
     landingRow->addWidget(copyQrBtn);
+    auto* deliveryRefreshBtn = new QPushButton(tr("刷新投递事件"), deliveryCard);
+    deliveryRefreshBtn->setObjectName(QStringLiteral("opsDeliveryRefreshBtn"));
+    connect(deliveryRefreshBtn, &QPushButton::clicked, this, &OpsLootView::refreshDeliveryEvents);
+    landingRow->addWidget(deliveryRefreshBtn);
     deliveryLayout->addLayout(landingRow);
 
     m_deliveryStatus = new QLabel(tr("尚未刷新投递事件"), deliveryCard);
@@ -394,10 +459,17 @@ QWidget* OpsLootView::createLootPage() {
     m_deliveryTable->setColumnWidth(0, 90);
     m_deliveryTable->setColumnWidth(1, 110);
     m_deliveryTable->setColumnWidth(2, 180);
-    m_deliveryTable->setColumnWidth(3, 200);
-    m_deliveryTable->setFixedHeight(140);
-    deliveryLayout->addWidget(m_deliveryTable);
-    layout->addWidget(deliveryCard);
+    m_deliveryTable->setColumnWidth(3, 220);
+    m_deliveryTable->setMinimumHeight(96);
+    deliveryLayout->addWidget(m_deliveryTable, 1);
+    subStack->addWidget(deliveryCard);
+
+    subDrawerLayout->addWidget(subStack, 1);
+    lootSplitter->addWidget(subDrawer);
+    lootSplitter->setStretchFactor(0, 3);
+    lootSplitter->setStretchFactor(1, 2);
+    lootSplitter->setSizes({340, 240});
+    layout->addWidget(lootSplitter, 1);
     return page;
 }
 
@@ -405,27 +477,35 @@ QWidget* OpsLootView::createBofPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("opsBofPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
-    auto* bar = new QHBoxLayout();
-    auto* runBtn = new QPushButton(tr("在 Beacon 上执行"), page);
+    auto* barCard = new QFrame(page);
+    barCard->setProperty("panel", QStringLiteral("surface"));
+    auto* bar = new QHBoxLayout(barCard);
+    bar->setContentsMargins(12, 8, 12, 8);
+    bar->setSpacing(8);
+    auto* runBtn = new QPushButton(tr("在 Beacon 上执行"), barCard);
     runBtn->setProperty("variant", QStringLiteral("primary"));
     connect(runBtn, &QPushButton::clicked, this, &OpsLootView::onRunBofClicked);
     bar->addWidget(runBtn);
 
-    auto* delBtn = new QPushButton(tr("删除 BOF"), page);
+    auto* delBtn = new QPushButton(tr("删除 BOF"), barCard);
     delBtn->setObjectName(QStringLiteral("opsBofDeleteBtn"));
+    delBtn->setProperty("variant", QStringLiteral("danger"));
     connect(delBtn, &QPushButton::clicked, this, &OpsLootView::onDeleteBofClicked);
     bar->addWidget(delBtn);
 
     bar->addStretch(1);
-    auto* refreshBtn = new QPushButton(tr("刷新 BOF"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新 BOF"), barCard);
+    refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
+    refreshBtn->setIconSize(QSize(14, 14));
     connect(refreshBtn, &QPushButton::clicked, this, &OpsLootView::refreshBofs);
     bar->addWidget(refreshBtn);
-    layout->addLayout(bar);
+    layout->addWidget(barCard);
 
     auto* splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setChildrenCollapsible(false);
 
     m_bofModel = new QStandardItemModel(0, 5, splitter);
     m_bofModel->setHorizontalHeaderLabels({
@@ -443,6 +523,10 @@ QWidget* OpsLootView::createBofPage() {
     m_bofTable->verticalHeader()->setVisible(false);
     m_bofTable->verticalHeader()->setDefaultSectionSize(32);
     m_bofTable->horizontalHeader()->setStretchLastSection(true);
+    m_bofTable->setColumnWidth(0, 64);
+    m_bofTable->setColumnWidth(1, 180);
+    m_bofTable->setColumnWidth(2, 90);
+    m_bofTable->setColumnWidth(3, 280);
 
     m_bofResultsView = new QPlainTextEdit(splitter);
     m_bofResultsView->setReadOnly(true);
@@ -454,6 +538,7 @@ QWidget* OpsLootView::createBofPage() {
     splitter->addWidget(m_bofResultsView);
     splitter->setStretchFactor(0, 2);
     splitter->setStretchFactor(1, 1);
+    splitter->setSizes({320, 180});
     layout->addWidget(splitter, 1);
     return page;
 }
@@ -462,24 +547,43 @@ QWidget* OpsLootView::createPivotingPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("opsPivotingPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
-    auto* bar = new QHBoxLayout();
-    bar->addWidget(new QLabel(tr("SOCKS5 代理与反向端口转发会话"), page));
+    auto* barCard = new QFrame(page);
+    barCard->setProperty("panel", QStringLiteral("surface"));
+    auto* bar = new QHBoxLayout(barCard);
+    bar->setContentsMargins(12, 8, 12, 8);
+    bar->setSpacing(8);
+    auto* descLbl = new QLabel(tr("SOCKS5 代理与反向端口转发会话"), barCard);
+    descLbl->setProperty("role", QStringLiteral("secondary"));
+    bar->addWidget(descLbl);
     bar->addStretch(1);
-    auto* refreshBtn = new QPushButton(tr("刷新隧道状态"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新隧道状态"), barCard);
+    refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
+    refreshBtn->setIconSize(QSize(14, 14));
     connect(refreshBtn, &QPushButton::clicked, this, &OpsLootView::refreshPivoting);
     bar->addWidget(refreshBtn);
-    layout->addLayout(bar);
+    layout->addWidget(barCard);
 
     auto* splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setChildrenCollapsible(false);
 
-    m_socksModel = new QStandardItemModel(0, 5, splitter);
+    auto* socksCard = new QFrame(splitter);
+    socksCard->setProperty("panel", QStringLiteral("surface"));
+    auto* socksLayout = new QVBoxLayout(socksCard);
+    socksLayout->setContentsMargins(12, 10, 12, 10);
+    socksLayout->setSpacing(6);
+    auto* socksTitle = new QLabel(tr("SOCKS5 代理会话"), socksCard);
+    socksTitle->setProperty("role", QStringLiteral("sectionTitle"));
+    socksLayout->addWidget(socksTitle);
+
+    m_socksModel = new QStandardItemModel(0, 5, socksCard);
     m_socksModel->setHorizontalHeaderLabels({
         tr("ID"), tr("Beacon"), tr("监听地址"), tr("活跃连接"), tr("状态")
     });
-    m_socksTable = new QTableView(splitter);
+    m_socksTable = new QTableView(socksCard);
+    m_socksTable->setProperty("embedded", true);
     m_socksTable->setModel(m_socksModel);
     m_socksTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_socksTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -488,13 +592,28 @@ QWidget* OpsLootView::createPivotingPage() {
     m_socksTable->verticalHeader()->setVisible(false);
     m_socksTable->verticalHeader()->setDefaultSectionSize(30);
     m_socksTable->horizontalHeader()->setStretchLastSection(true);
+    m_socksTable->setColumnWidth(0, 72);
+    m_socksTable->setColumnWidth(1, 160);
+    m_socksTable->setColumnWidth(2, 180);
+    m_socksTable->setColumnWidth(3, 100);
     m_socksTable->setItemDelegateForColumn(4, new theme::PillDelegate(m_socksTable));
+    socksLayout->addWidget(m_socksTable, 1);
 
-    m_rportfwdModel = new QStandardItemModel(0, 4, splitter);
+    auto* rpfCard = new QFrame(splitter);
+    rpfCard->setProperty("panel", QStringLiteral("surface"));
+    auto* rpfLayout = new QVBoxLayout(rpfCard);
+    rpfLayout->setContentsMargins(12, 10, 12, 10);
+    rpfLayout->setSpacing(6);
+    auto* rpfTitle = new QLabel(tr("反向端口转发 (rportfwd)"), rpfCard);
+    rpfTitle->setProperty("role", QStringLiteral("sectionTitle"));
+    rpfLayout->addWidget(rpfTitle);
+
+    m_rportfwdModel = new QStandardItemModel(0, 4, rpfCard);
     m_rportfwdModel->setHorizontalHeaderLabels({
         tr("Beacon"), tr("本地端口"), tr("转发目标"), tr("状态")
     });
-    m_rportfwdTable = new QTableView(splitter);
+    m_rportfwdTable = new QTableView(rpfCard);
+    m_rportfwdTable->setProperty("embedded", true);
     m_rportfwdTable->setModel(m_rportfwdModel);
     m_rportfwdTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_rportfwdTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -503,10 +622,17 @@ QWidget* OpsLootView::createPivotingPage() {
     m_rportfwdTable->verticalHeader()->setVisible(false);
     m_rportfwdTable->verticalHeader()->setDefaultSectionSize(30);
     m_rportfwdTable->horizontalHeader()->setStretchLastSection(true);
+    m_rportfwdTable->setColumnWidth(0, 160);
+    m_rportfwdTable->setColumnWidth(1, 120);
+    m_rportfwdTable->setColumnWidth(2, 240);
     m_rportfwdTable->setItemDelegateForColumn(3, new theme::PillDelegate(m_rportfwdTable));
+    rpfLayout->addWidget(m_rportfwdTable, 1);
 
-    splitter->addWidget(m_socksTable);
-    splitter->addWidget(m_rportfwdTable);
+    splitter->addWidget(socksCard);
+    splitter->addWidget(rpfCard);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({260, 260});
     layout->addWidget(splitter, 1);
     return page;
 }
@@ -515,44 +641,72 @@ QWidget* OpsLootView::createOpsecPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("opsOpsecPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
     auto* checkCard = new QFrame(page);
     checkCard->setProperty("panel", QStringLiteral("surface"));
     auto* cardLayout = new QVBoxLayout(checkCard);
-    cardLayout->setContentsMargins(12, 10, 12, 10);
-    cardLayout->setSpacing(8);
+    cardLayout->setContentsMargins(14, 12, 14, 12);
+    cardLayout->setSpacing(10);
 
-    auto* inputsRow = new QHBoxLayout();
+    // 2x2 responsive grid prevents horizontal squashing at 960px window width.
+    auto* inputsGrid = new QGridLayout();
+    inputsGrid->setContentsMargins(0, 0, 0, 0);
+    inputsGrid->setHorizontalSpacing(10);
+    inputsGrid->setVerticalSpacing(8);
+
+    auto addLabeledField = [checkCard, inputsGrid](int row, int colBase, const QString& label, QWidget* field) {
+        auto* lbl = new QLabel(label, checkCard);
+        lbl->setProperty("role", QStringLiteral("secondary"));
+        inputsGrid->addWidget(lbl, row, colBase);
+        inputsGrid->addWidget(field, row, colBase + 1);
+    };
+
     m_opsecAgentEdit = new QLineEdit(checkCard);
     m_opsecAgentEdit->setPlaceholderText(tr("Beacon ID (可选)"));
-    inputsRow->addWidget(m_opsecAgentEdit);
+    addLabeledField(0, 0, tr("Beacon"), m_opsecAgentEdit);
 
     m_opsecTaskTypeEdit = new QLineEdit(checkCard);
     m_opsecTaskTypeEdit->setPlaceholderText(tr("任务类型，如 shell / inject / creds"));
-    inputsRow->addWidget(m_opsecTaskTypeEdit);
+    addLabeledField(0, 2, tr("任务类型"), m_opsecTaskTypeEdit);
 
     m_opsecUserEdit = new QLineEdit(checkCard);
     m_opsecUserEdit->setPlaceholderText(tr("用户名"));
-    inputsRow->addWidget(m_opsecUserEdit);
+    addLabeledField(1, 0, tr("用户名"), m_opsecUserEdit);
 
     m_opsecHostEdit = new QLineEdit(checkCard);
     m_opsecHostEdit->setPlaceholderText(tr("主机名"));
-    inputsRow->addWidget(m_opsecHostEdit);
+    addLabeledField(1, 2, tr("主机名"), m_opsecHostEdit);
+
+    inputsGrid->setColumnStretch(1, 1);
+    inputsGrid->setColumnStretch(3, 1);
+    cardLayout->addLayout(inputsGrid);
+
+    auto* actionsRow = new QHBoxLayout();
+    actionsRow->setContentsMargins(0, 0, 0, 0);
+    actionsRow->setSpacing(8);
 
     m_opsecDaCheck = new QCheckBox(tr("域管 (DA)"), checkCard);
-    inputsRow->addWidget(m_opsecDaCheck);
+    actionsRow->addWidget(m_opsecDaCheck);
+    actionsRow->addStretch(1);
 
     auto* checkBtn = new QPushButton(tr("执行 OPSEC 预检"), checkCard);
     checkBtn->setProperty("variant", QStringLiteral("primary"));
     connect(checkBtn, &QPushButton::clicked, this, &OpsLootView::onRunOpsecCheckClicked);
-    inputsRow->addWidget(checkBtn);
+    actionsRow->addWidget(checkBtn);
 
     auto* refreshRulesBtn = new QPushButton(tr("刷新规则"), checkCard);
+    refreshRulesBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
+    refreshRulesBtn->setIconSize(QSize(14, 14));
     connect(refreshRulesBtn, &QPushButton::clicked, this, &OpsLootView::refreshOpsecRules);
-    inputsRow->addWidget(refreshRulesBtn);
-    cardLayout->addLayout(inputsRow);
+    actionsRow->addWidget(refreshRulesBtn);
+    cardLayout->addLayout(actionsRow);
+
+    auto* divider = new QFrame(checkCard);
+    divider->setProperty("role", QStringLiteral("divider"));
+    divider->setFixedHeight(1);
+    cardLayout->addWidget(divider);
 
     m_opsecResultLabel = new QLabel(tr("尚未运行 OPSEC 检查"), checkCard);
     m_opsecResultLabel->setObjectName(QStringLiteral("opsecResultLabel"));
@@ -575,6 +729,9 @@ QWidget* OpsLootView::createOpsecPage() {
     m_opsecRulesTable->verticalHeader()->setVisible(false);
     m_opsecRulesTable->verticalHeader()->setDefaultSectionSize(30);
     m_opsecRulesTable->horizontalHeader()->setStretchLastSection(true);
+    m_opsecRulesTable->setColumnWidth(0, 180);
+    m_opsecRulesTable->setColumnWidth(1, 100);
+    m_opsecRulesTable->setColumnWidth(2, 100);
     m_opsecRulesTable->setItemDelegateForColumn(2, new theme::PillDelegate(m_opsecRulesTable));
     layout->addWidget(m_opsecRulesTable, 1);
 

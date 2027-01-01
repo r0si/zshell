@@ -135,6 +135,12 @@ QFrame[panel="surface"], QWidget[surface="card"] {
     border-radius: 10px;
 }
 
+QFrame[panel="subtle"] {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+}
+
 QFrame[frameShape="4"], QFrame[frameShape="5"] {
     color: #E2E8F0;
 }
@@ -202,7 +208,7 @@ QLabel#navBrandCaption {
     color: #64748B;
 }
 
-QLabel#navSectionLabel {
+QLabel#navSectionLabel, QLabel[navSectionLabel="true"] {
     color: #94A3B8;
     font-size: 10px;
     font-weight: 700;
@@ -311,7 +317,7 @@ QGroupBox::title {
 
 /* ---- Inputs -------------------------------------------------------------- */
 
-QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QDateEdit, QComboBox {
     background-color: #FFFFFF;
     border: 1px solid #CBD5E1;
     border-radius: 8px;
@@ -322,12 +328,12 @@ QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
 }
 
 QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover,
-QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {
+QSpinBox:hover, QDoubleSpinBox:hover, QDateEdit:hover, QComboBox:hover {
     border-color: #94A3B8;
 }
 
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
-QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
+QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QComboBox:focus {
     border-color: #2563EB;
     background-color: #FFFFFF;
 }
@@ -338,7 +344,7 @@ QLineEdit:read-only {
 }
 
 QLineEdit:disabled, QPlainTextEdit:disabled, QTextEdit:disabled,
-QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled {
     background-color: #F1F5F9;
     color: #94A3B8;
     border-color: #E2E8F0;
@@ -361,11 +367,11 @@ QTextBrowser[embedded="true"] {
     padding: 0;
 }
 
-QComboBox {
+QComboBox, QDateEdit {
     padding-right: 30px;
 }
 
-QComboBox::drop-down {
+QComboBox::drop-down, QDateEdit::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 30px;
@@ -373,7 +379,7 @@ QComboBox::drop-down {
     background: transparent;
 }
 
-QComboBox::down-arrow {
+QComboBox::down-arrow, QDateEdit::down-arrow {
     image: url(:/icons/chevron-down.svg);
     width: 12px;
     height: 12px;
@@ -733,6 +739,11 @@ QTabBar::tab:disabled {
     color: #94A3B8;
 }
 
+QTabWidget[compact="true"] QTabBar::tab {
+    padding: 6px 12px;
+    font-size: 12px;
+}
+
 /* ---- Item views ---------------------------------------------------------- */
 
 QTableView, QTreeView, QListView, QListWidget {
@@ -822,18 +833,24 @@ QListWidget::item:selected {
 
 QSplitter::handle {
     background-color: #E2E8F0;
+    border: 2px solid transparent;
+    border-radius: 3px;
 }
 
 QSplitter::handle:hover {
-    background-color: #93C5FD;
+    background-color: #60A5FA;
+}
+
+QSplitter::handle:pressed {
+    background-color: #2563EB;
 }
 
 QSplitter::handle:horizontal {
-    width: 1px;
+    width: 6px;
 }
 
 QSplitter::handle:vertical {
-    height: 1px;
+    height: 6px;
 }
 
 QScrollArea {

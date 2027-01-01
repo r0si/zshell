@@ -94,12 +94,17 @@ void SessionsView::setupUi() {
     pageHeader->addAction(workspaceHint);
     rootLayout->addWidget(pageHeader);
 
-    // Top toolbar bar
+    // Top toolbar bar (2 tidy rows so nothing overflows at 960px window width)
     auto* toolbarFrame = new QFrame(this);
+    toolbarFrame->setObjectName(QStringLiteral("sessionsToolbarCard"));
     toolbarFrame->setProperty("panel", QStringLiteral("surface"));
-    auto* toolbarLayout = new QHBoxLayout(toolbarFrame);
-    toolbarLayout->setContentsMargins(10, 8, 10, 8);
-    toolbarLayout->setSpacing(8);
+    auto* toolbarVBox = new QVBoxLayout(toolbarFrame);
+    toolbarVBox->setContentsMargins(12, 8, 12, 8);
+    toolbarVBox->setSpacing(8);
+
+    auto* primaryRow = new QHBoxLayout();
+    primaryRow->setContentsMargins(0, 0, 0, 0);
+    primaryRow->setSpacing(6);
 
     // [列表 | 拓扑] segmented toggle
     auto* toggleHost = new QFrame(toolbarFrame);
@@ -134,16 +139,41 @@ void SessionsView::setupUi() {
     m_viewToggleGroup->addButton(m_topoToggleBtn, 1);
     toggleLayout->addWidget(m_listToggleBtn);
     toggleLayout->addWidget(m_topoToggleBtn);
-    toolbarLayout->addWidget(toggleHost);
+    primaryRow->addWidget(toggleHost);
 
     // Search input
     m_searchEdit = new QLineEdit(toolbarFrame);
     m_searchEdit->setObjectName(QStringLiteral("sessionsSearchEdit"));
     m_searchEdit->setPlaceholderText(tr("搜索主机名、IP、用户、当前窗口、备注或标签..."));
     m_searchEdit->setClearButtonEnabled(true);
-    m_searchEdit->setMinimumWidth(220);
-    m_searchEdit->setMaximumWidth(340);
-    toolbarLayout->addWidget(m_searchEdit, 1);
+    m_searchEdit->setMinimumWidth(160);
+    m_searchEdit->setMaximumWidth(460);
+    primaryRow->addWidget(m_searchEdit, 1);
+
+    primaryRow->addStretch(1);
+
+    m_countLabel = new QLabel(tr("0 台会话"), toolbarFrame);
+    m_countLabel->setProperty("role", QStringLiteral("muted"));
+    primaryRow->addWidget(m_countLabel);
+
+    m_refreshBtn = new QPushButton(tr("刷新"), toolbarFrame);
+    m_refreshBtn->setObjectName(QStringLiteral("sessionsRefreshBtn"));
+    m_refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
+    m_refreshBtn->setIconSize(QSize(14, 14));
+    m_refreshBtn->setFixedHeight(28);
+    connect(m_refreshBtn, &QPushButton::clicked, this, &SessionsView::refreshBeacons);
+    primaryRow->addWidget(m_refreshBtn);
+
+    toolbarVBox->addLayout(primaryRow);
+
+    auto* toolbarDivider = new QFrame(toolbarFrame);
+    toolbarDivider->setProperty("role", QStringLiteral("divider"));
+    toolbarDivider->setFixedHeight(1);
+    toolbarVBox->addWidget(toolbarDivider);
+
+    auto* quickRow = new QHBoxLayout();
+    quickRow->setContentsMargins(0, 0, 0, 0);
+    quickRow->setSpacing(6);
 
     // Status filter chips
     m_statusChipGroup = new QButtonGroup(this);
@@ -167,7 +197,7 @@ void SessionsView::setupUi() {
             chip->setChecked(true);
         }
         m_statusChipGroup->addButton(chip, i);
-        toolbarLayout->addWidget(chip);
+        quickRow->addWidget(chip);
 
         const QString statusVal = QString::fromLatin1(chips[i].statusValue);
         connect(chip, &QToolButton::clicked, this, [this, statusVal]() {
@@ -176,19 +206,11 @@ void SessionsView::setupUi() {
         });
     }
 
-    toolbarLayout->addStretch(1);
-
-    m_countLabel = new QLabel(tr("0 台会话"), toolbarFrame);
-    m_countLabel->setProperty("role", QStringLiteral("muted"));
-    toolbarLayout->addWidget(m_countLabel);
-
-    m_refreshBtn = new QPushButton(tr("刷新"), toolbarFrame);
-    m_refreshBtn->setObjectName(QStringLiteral("sessionsRefreshBtn"));
-    m_refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
-    m_refreshBtn->setIconSize(QSize(14, 14));
-    m_refreshBtn->setFixedHeight(28);
-    connect(m_refreshBtn, &QPushButton::clicked, this, &SessionsView::refreshBeacons);
-    toolbarLayout->addWidget(m_refreshBtn);
+    auto* groupSep = new QFrame(toolbarFrame);
+    groupSep->setFrameShape(QFrame::VLine);
+    groupSep->setProperty("role", QStringLiteral("statusSeparator"));
+    groupSep->setFixedHeight(18);
+    quickRow->addWidget(groupSep);
 
     m_browserHistoryBtn = new QPushButton(tr("获取浏览器历史"), toolbarFrame);
     m_browserHistoryBtn->setObjectName(QStringLiteral("sessionsBrowserHistoryBtn"));
@@ -197,7 +219,7 @@ void SessionsView::setupUi() {
     m_browserHistoryBtn->setFixedHeight(28);
     m_browserHistoryBtn->setToolTip(tr("对选中的会话下发 browser_history 任务（browser=all），读取目标本机 Chromium/Firefox/Safari 浏览历史"));
     connect(m_browserHistoryBtn, &QPushButton::clicked, this, &SessionsView::collectBrowserHistory);
-    toolbarLayout->addWidget(m_browserHistoryBtn);
+    quickRow->addWidget(m_browserHistoryBtn);
 
     m_qqContactsBtn = new QPushButton(tr("获取 QQ 联系人"), toolbarFrame);
     m_qqContactsBtn->setObjectName(QStringLiteral("sessionsQQContactsBtn"));
@@ -206,7 +228,7 @@ void SessionsView::setupUi() {
     m_qqContactsBtn->setFixedHeight(28);
     m_qqContactsBtn->setToolTip(tr("对选中的会话下发 qq_contacts 任务，读取目标本机已登录 QQ 的好友与群列表"));
     connect(m_qqContactsBtn, &QPushButton::clicked, this, &SessionsView::collectQQContacts);
-    toolbarLayout->addWidget(m_qqContactsBtn);
+    quickRow->addWidget(m_qqContactsBtn);
 
     m_wechatContactsBtn = new QPushButton(tr("获取微信联系人"), toolbarFrame);
     m_wechatContactsBtn->setObjectName(QStringLiteral("sessionsWechatContactsBtn"));
@@ -215,7 +237,10 @@ void SessionsView::setupUi() {
     m_wechatContactsBtn->setFixedHeight(28);
     m_wechatContactsBtn->setToolTip(tr("对选中的会话下发 wechat_history 任务（filter=contacts），读取目标本机微信联系人"));
     connect(m_wechatContactsBtn, &QPushButton::clicked, this, &SessionsView::collectWechatContacts);
-    toolbarLayout->addWidget(m_wechatContactsBtn);
+    quickRow->addWidget(m_wechatContactsBtn);
+    quickRow->addStretch(1);
+
+    toolbarVBox->addLayout(quickRow);
 
     rootLayout->addWidget(toolbarFrame);
 
@@ -306,15 +331,15 @@ void SessionsView::setupUi() {
     m_tableView->setItemDelegateForColumn(models::BeaconTableModel::ColStatus, pillDelegate);
     m_tableView->setItemDelegateForColumn(models::BeaconTableModel::ColUser, pillDelegate);
 
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColStatus, 72);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColHostname, 90);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColIp, 125);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColUser, 85);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColOsArch, 105);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColProcess, 170);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColSleep, 100);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColActiveWindow, 260);
-    m_tableView->setColumnWidth(models::BeaconTableModel::ColLastSeen, 140);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColStatus, 74);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColHostname, 120);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColIp, 130);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColUser, 120);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColOsArch, 110);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColProcess, 165);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColSleep, 92);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColActiveWindow, 240);
+    m_tableView->setColumnWidth(models::BeaconTableModel::ColLastSeen, 135);
     // 备注 is the trailing elastic column; 当前窗口 keeps a generous fixed
     // width so the operator's foreground window stays readable.
     m_tableView->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);

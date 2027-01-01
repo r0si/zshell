@@ -172,12 +172,15 @@ QWidget* InfraPayloadsView::createListenersPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("infraListenersPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
-    auto* bar = new QHBoxLayout();
+    auto* barCard = new QFrame(page);
+    barCard->setProperty("panel", QStringLiteral("surface"));
+    auto* bar = new QHBoxLayout(barCard);
+    bar->setContentsMargins(12, 8, 12, 8);
     bar->setSpacing(8);
-    auto* newBtn = new QPushButton(tr("新建监听器"), page);
+    auto* newBtn = new QPushButton(tr("新建监听器"), barCard);
     newBtn->setObjectName(QStringLiteral("listenerNewBtn"));
     newBtn->setProperty("variant", QStringLiteral("primary"));
     newBtn->setIcon(theme::svgIcon(QStringLiteral("plus"), QColor(QStringLiteral("#FFFFFF")), 14));
@@ -185,26 +188,27 @@ QWidget* InfraPayloadsView::createListenersPage() {
     connect(newBtn, &QPushButton::clicked, this, &InfraPayloadsView::onCreateListenerClicked);
     bar->addWidget(newBtn);
 
-    auto* startBtn = new QPushButton(tr("启动"), page);
+    auto* startBtn = new QPushButton(tr("启动"), barCard);
     connect(startBtn, &QPushButton::clicked, this, &InfraPayloadsView::onStartListenerClicked);
     bar->addWidget(startBtn);
 
-    auto* stopBtn = new QPushButton(tr("停止"), page);
+    auto* stopBtn = new QPushButton(tr("停止"), barCard);
     connect(stopBtn, &QPushButton::clicked, this, &InfraPayloadsView::onStopListenerClicked);
     bar->addWidget(stopBtn);
 
-    auto* delBtn = new QPushButton(tr("删除"), page);
+    auto* delBtn = new QPushButton(tr("删除"), barCard);
+    delBtn->setProperty("variant", QStringLiteral("danger"));
     connect(delBtn, &QPushButton::clicked, this, &InfraPayloadsView::onDeleteListenerClicked);
     bar->addWidget(delBtn);
 
     bar->addStretch(1);
 
-    auto* refreshBtn = new QPushButton(tr("刷新"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新"), barCard);
     refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
     refreshBtn->setIconSize(QSize(14, 14));
     connect(refreshBtn, &QPushButton::clicked, this, &InfraPayloadsView::refreshListeners);
     bar->addWidget(refreshBtn);
-    layout->addLayout(bar);
+    layout->addWidget(barCard);
 
     m_listenersModel = new QStandardItemModel(0, 6, page);
     m_listenersModel->setHorizontalHeaderLabels({
@@ -221,10 +225,10 @@ QWidget* InfraPayloadsView::createListenersPage() {
     m_listenersTable->verticalHeader()->setVisible(false);
     m_listenersTable->verticalHeader()->setDefaultSectionSize(32);
     m_listenersTable->horizontalHeader()->setStretchLastSection(true);
-    m_listenersTable->setColumnWidth(0, 60);
+    m_listenersTable->setColumnWidth(0, 64);
     m_listenersTable->setColumnWidth(1, 180);
-    m_listenersTable->setColumnWidth(2, 100);
-    m_listenersTable->setColumnWidth(3, 160);
+    m_listenersTable->setColumnWidth(2, 96);
+    m_listenersTable->setColumnWidth(3, 165);
     m_listenersTable->setColumnWidth(4, 80);
     m_listenersTable->setItemDelegateForColumn(5, new theme::PillDelegate(m_listenersTable));
     layout->addWidget(m_listenersTable, 1);
@@ -236,12 +240,15 @@ QWidget* InfraPayloadsView::createPayloadsPage() {
     auto* page = new QWidget(this);
     page->setObjectName(QStringLiteral("infraPayloadsPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 10, 0, 0);
+    layout->setContentsMargins(0, 6, 0, 0);
     layout->setSpacing(10);
 
-    auto* bar = new QHBoxLayout();
+    auto* barCard = new QFrame(page);
+    barCard->setProperty("panel", QStringLiteral("surface"));
+    auto* bar = new QHBoxLayout(barCard);
+    bar->setContentsMargins(12, 8, 12, 8);
     bar->setSpacing(8);
-    auto* genBtn = new QPushButton(tr("生成新载荷"), page);
+    auto* genBtn = new QPushButton(tr("生成新载荷"), barCard);
     genBtn->setObjectName(QStringLiteral("payloadOpenDialogBtn"));
     genBtn->setProperty("variant", QStringLiteral("primary"));
     genBtn->setIcon(theme::svgIcon(QStringLiteral("plus"), QColor(QStringLiteral("#FFFFFF")), 14));
@@ -249,7 +256,7 @@ QWidget* InfraPayloadsView::createPayloadsPage() {
     connect(genBtn, &QPushButton::clicked, this, &InfraPayloadsView::onGeneratePayloadClicked);
     bar->addWidget(genBtn);
 
-    auto* downloadBtn = new QPushButton(tr("下载选中载荷"), page);
+    auto* downloadBtn = new QPushButton(tr("下载选中载荷"), barCard);
     downloadBtn->setIcon(theme::svgIcon(QStringLiteral("folder"), theme::Tokens::textSecondary, 14));
     downloadBtn->setIconSize(QSize(14, 14));
     connect(downloadBtn, &QPushButton::clicked, this, &InfraPayloadsView::onDownloadBuildClicked);
@@ -257,33 +264,70 @@ QWidget* InfraPayloadsView::createPayloadsPage() {
 
     bar->addStretch(1);
 
-    auto* refreshBtn = new QPushButton(tr("刷新构建历史"), page);
+    auto* refreshBtn = new QPushButton(tr("刷新构建历史"), barCard);
     refreshBtn->setIcon(theme::svgIcon(QStringLiteral("refresh"), theme::Tokens::textSecondary, 14));
     refreshBtn->setIconSize(QSize(14, 14));
     connect(refreshBtn, &QPushButton::clicked, this, &InfraPayloadsView::refreshBuilds);
     bar->addWidget(refreshBtn);
-    layout->addLayout(bar);
+    layout->addWidget(barCard);
 
-    // Quick build bar: one-shot POST /generate/<format> without opening the
-    // full dialog, then poll GET /generate/builds/<id> and download on success.
-    auto* quickBar = new QHBoxLayout();
-    quickBar->setSpacing(8);
-    m_quickListenerCombo = new QComboBox(page);
+    // Quick build card: two clean rows so fields stay readable at 960px width.
+    auto* quickCard = new QFrame(page);
+    quickCard->setObjectName(QStringLiteral("infraQuickBuildCard"));
+    quickCard->setProperty("panel", QStringLiteral("surface"));
+    auto* quickVBox = new QVBoxLayout(quickCard);
+    quickVBox->setContentsMargins(12, 10, 12, 10);
+    quickVBox->setSpacing(8);
+
+    auto* quickHeaderRow = new QHBoxLayout();
+    quickHeaderRow->setContentsMargins(0, 0, 0, 0);
+    quickHeaderRow->setSpacing(8);
+    auto* quickTitle = new QLabel(tr("快速构建"), quickCard);
+    quickTitle->setProperty("role", QStringLiteral("sectionTitle"));
+    quickHeaderRow->addWidget(quickTitle);
+    m_quickStatusLabel = new QLabel(tr("快速构建：就绪"), quickCard);
+    m_quickStatusLabel->setObjectName(QStringLiteral("infraQuickStatus"));
+    m_quickStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    m_quickStatusLabel->setWordWrap(true);
+    quickHeaderRow->addWidget(m_quickStatusLabel, 1);
+    quickVBox->addLayout(quickHeaderRow);
+
+    auto* quickRow1 = new QHBoxLayout();
+    quickRow1->setContentsMargins(0, 0, 0, 0);
+    quickRow1->setSpacing(8);
+    auto* lLbl = new QLabel(tr("监听器"), quickCard);
+    lLbl->setProperty("role", QStringLiteral("secondary"));
+    quickRow1->addWidget(lLbl);
+    m_quickListenerCombo = new QComboBox(quickCard);
     m_quickListenerCombo->setObjectName(QStringLiteral("infraQuickListenerCombo"));
-    m_quickListenerCombo->setMinimumWidth(160);
+    m_quickListenerCombo->setMinimumWidth(150);
     m_quickListenerCombo->setToolTip(tr("监听器（来自 /api/listeners 与 AppState::listeners）"));
-    quickBar->addWidget(m_quickListenerCombo);
+    quickRow1->addWidget(m_quickListenerCombo, 2);
 
-    m_quickFormatCombo = new QComboBox(page);
+    auto* fLbl = new QLabel(tr("格式"), quickCard);
+    fLbl->setProperty("role", QStringLiteral("secondary"));
+    quickRow1->addWidget(fLbl);
+    m_quickFormatCombo = new QComboBox(quickCard);
     m_quickFormatCombo->setObjectName(QStringLiteral("infraQuickFormatCombo"));
     m_quickFormatCombo->addItems({
         QStringLiteral("exe"), QStringLiteral("dll"), QStringLiteral("shellcode"),
         QStringLiteral("ps1"), QStringLiteral("linux"),
     });
     m_quickFormatCombo->setToolTip(tr("输出格式：exe/dll/shellcode/ps1 → POST /generate/<格式>；linux → POST /generate/linux"));
-    quickBar->addWidget(m_quickFormatCombo);
+    quickRow1->addWidget(m_quickFormatCombo);
 
-    m_quickDisguiseCombo = new QComboBox(page);
+    auto* aLbl = new QLabel(tr("架构"), quickCard);
+    aLbl->setProperty("role", QStringLiteral("secondary"));
+    quickRow1->addWidget(aLbl);
+    m_quickArchCombo = new QComboBox(quickCard);
+    m_quickArchCombo->setObjectName(QStringLiteral("infraQuickArchCombo"));
+    m_quickArchCombo->addItems({QStringLiteral("amd64"), QStringLiteral("386"), QStringLiteral("arm64")});
+    quickRow1->addWidget(m_quickArchCombo);
+
+    auto* dLbl = new QLabel(tr("伪装"), quickCard);
+    dLbl->setProperty("role", QStringLiteral("secondary"));
+    quickRow1->addWidget(dLbl);
+    m_quickDisguiseCombo = new QComboBox(quickCard);
     m_quickDisguiseCombo->setObjectName(QStringLiteral("infraQuickDisguiseCombo"));
     m_quickDisguiseCombo->addItem(tr("无伪装"), QString());
     m_quickDisguiseCombo->addItem(tr("ZIP (.zip.exe)"), QStringLiteral("zip"));
@@ -296,41 +340,43 @@ QWidget* InfraPayloadsView::createPayloadsPage() {
     m_quickDisguiseCombo->addItem(tr("文件夹图标"), QStringLiteral("folder"));
     m_quickDisguiseCombo->addItem(tr("Chrome 安装包"), QStringLiteral("chrome"));
     m_quickDisguiseCombo->setToolTip(tr("仅 Windows EXE 生效：伪装文件名/图标/版本信息（如 invoice.zip.exe）"));
-    quickBar->addWidget(m_quickDisguiseCombo);
+    quickRow1->addWidget(m_quickDisguiseCombo, 1);
+    quickVBox->addLayout(quickRow1);
 
-    m_quickArchCombo = new QComboBox(page);
-    m_quickArchCombo->setObjectName(QStringLiteral("infraQuickArchCombo"));
-    m_quickArchCombo->addItems({QStringLiteral("amd64"), QStringLiteral("386"), QStringLiteral("arm64")});
-    quickBar->addWidget(m_quickArchCombo);
-
-    m_quickFilenameEdit = new QLineEdit(page);
+    auto* quickRow2 = new QHBoxLayout();
+    quickRow2->setContentsMargins(0, 0, 0, 0);
+    quickRow2->setSpacing(8);
+    auto* nLbl = new QLabel(tr("文件名"), quickCard);
+    nLbl->setProperty("role", QStringLiteral("secondary"));
+    quickRow2->addWidget(nLbl);
+    m_quickFilenameEdit = new QLineEdit(quickCard);
     m_quickFilenameEdit->setObjectName(QStringLiteral("infraQuickFilenameEdit"));
     m_quickFilenameEdit->setPlaceholderText(tr("文件名（可选），如 beacon.exe"));
-    quickBar->addWidget(m_quickFilenameEdit, 1);
+    quickRow2->addWidget(m_quickFilenameEdit, 2);
 
-    m_quickBuildVersionEdit = new QLineEdit(page);
+    auto* vLbl = new QLabel(tr("版本"), quickCard);
+    vLbl->setProperty("role", QStringLiteral("secondary"));
+    quickRow2->addWidget(vLbl);
+    m_quickBuildVersionEdit = new QLineEdit(quickCard);
     m_quickBuildVersionEdit->setObjectName(QStringLiteral("infraQuickBuildVersionEdit"));
     m_quickBuildVersionEdit->setPlaceholderText(tr("构建版本（可选）"));
-    m_quickBuildVersionEdit->setMaximumWidth(130);
-    quickBar->addWidget(m_quickBuildVersionEdit);
+    m_quickBuildVersionEdit->setMaximumWidth(180);
+    quickRow2->addWidget(m_quickBuildVersionEdit, 1);
 
-    m_quickBuildBtn = new QPushButton(tr("快速构建"), page);
+    m_quickBuildBtn = new QPushButton(tr("快速构建"), quickCard);
     m_quickBuildBtn->setObjectName(QStringLiteral("infraQuickBuildBtn"));
     m_quickBuildBtn->setProperty("variant", QStringLiteral("primary"));
     connect(m_quickBuildBtn, &QPushButton::clicked, this, &InfraPayloadsView::quickBuild);
-    quickBar->addWidget(m_quickBuildBtn);
+    quickRow2->addWidget(m_quickBuildBtn);
 
-    m_quickSaveBtn = new QPushButton(tr("保存产物"), page);
+    m_quickSaveBtn = new QPushButton(tr("保存产物"), quickCard);
     m_quickSaveBtn->setObjectName(QStringLiteral("infraQuickSaveBtn"));
     m_quickSaveBtn->setEnabled(false);
     connect(m_quickSaveBtn, &QPushButton::clicked, this, &InfraPayloadsView::saveQuickBuild);
-    quickBar->addWidget(m_quickSaveBtn);
-    layout->addLayout(quickBar);
+    quickRow2->addWidget(m_quickSaveBtn);
+    quickVBox->addLayout(quickRow2);
 
-    m_quickStatusLabel = new QLabel(tr("快速构建：就绪"), page);
-    m_quickStatusLabel->setObjectName(QStringLiteral("infraQuickStatus"));
-    m_quickStatusLabel->setProperty("role", QStringLiteral("secondary"));
-    layout->addWidget(m_quickStatusLabel);
+    layout->addWidget(quickCard);
 
     m_quickPollTimer = new QTimer(this);
     m_quickPollTimer->setInterval(1200);

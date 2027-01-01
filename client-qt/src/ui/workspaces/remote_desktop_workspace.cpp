@@ -25,6 +25,8 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QSplitter>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -188,23 +190,28 @@ void RemoteDesktopWorkspace::setupUi() {
     rootLayout->setSpacing(10);
 
     auto* toolbar = new QFrame(this);
+    toolbar->setObjectName(QStringLiteral("screenToolbarCard"));
     toolbar->setProperty("panel", QStringLiteral("surface"));
-    auto* tbLayout = new QHBoxLayout(toolbar);
-    tbLayout->setContentsMargins(10, 8, 10, 8);
-    tbLayout->setSpacing(8);
+    auto* tbWrap = new QVBoxLayout(toolbar);
+    tbWrap->setContentsMargins(12, 8, 12, 8);
+    tbWrap->setSpacing(6);
+
+    auto* tbRow1 = new QHBoxLayout();
+    tbRow1->setContentsMargins(0, 0, 0, 0);
+    tbRow1->setSpacing(8);
 
     m_startBtn = new QPushButton(tr("开始监控"), toolbar);
     m_startBtn->setObjectName(QStringLiteral("screenStartBtn"));
     m_startBtn->setProperty("variant", QStringLiteral("primary"));
     m_startBtn->setFixedHeight(30);
     connect(m_startBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::startMonitoring);
-    tbLayout->addWidget(m_startBtn);
+    tbRow1->addWidget(m_startBtn);
 
     m_stopBtn = new QPushButton(tr("停止监控"), toolbar);
     m_stopBtn->setObjectName(QStringLiteral("screenStopBtn"));
     m_stopBtn->setFixedHeight(30);
     connect(m_stopBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::stopMonitoring);
-    tbLayout->addWidget(m_stopBtn);
+    tbRow1->addWidget(m_stopBtn);
 
     // Native live desktop: change-only 64 px tiles over the operator signaling
     // socket. No QtWebEngine / QtMultimedia modules and no ffmpeg on the target
@@ -217,45 +224,12 @@ void RemoteDesktopWorkspace::setupUi() {
     m_liveBtn->setFixedHeight(30);
     m_liveBtn->setToolTip(tr("实时桌面（变块流，无需 ffmpeg / WebEngine）：点击开始或停止"));
     connect(m_liveBtn, &QToolButton::toggled, this, &RemoteDesktopWorkspace::onLiveToggled);
-    tbLayout->addWidget(m_liveBtn);
+    tbRow1->addWidget(m_liveBtn);
 
     m_liveStatusLabel = new QLabel(tr("实时：空闲"), toolbar);
     m_liveStatusLabel->setObjectName(QStringLiteral("screenLiveStatus"));
     m_liveStatusLabel->setProperty("role", QStringLiteral("secondary"));
-    tbLayout->addWidget(m_liveStatusLabel);
-
-    m_snapshotBtn = new QPushButton(tr("单次截屏"), toolbar);
-    m_snapshotBtn->setObjectName(QStringLiteral("screenSnapshotBtn"));
-    m_snapshotBtn->setFixedHeight(30);
-    connect(m_snapshotBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::requestSingleScreenshot);
-    tbLayout->addWidget(m_snapshotBtn);
-
-    auto* intervalLbl = new QLabel(tr("频率"), toolbar);
-    intervalLbl->setProperty("role", QStringLiteral("muted"));
-    tbLayout->addWidget(intervalLbl);
-
-    m_intervalCombo = new QComboBox(toolbar);
-    m_intervalCombo->setObjectName(QStringLiteral("screenIntervalCombo"));
-    m_intervalCombo->setFixedHeight(30);
-    m_intervalCombo->addItem(tr("1 秒/帧"), QStringLiteral("1"));
-    m_intervalCombo->addItem(tr("2 秒/帧"), QStringLiteral("2"));
-    m_intervalCombo->addItem(tr("5 秒/帧"), QStringLiteral("5"));
-    m_intervalCombo->addItem(tr("10 秒/帧"), QStringLiteral("10"));
-    m_intervalCombo->setCurrentIndex(1);
-    tbLayout->addWidget(m_intervalCombo);
-
-    auto* qualityLbl = new QLabel(tr("画质"), toolbar);
-    qualityLbl->setProperty("role", QStringLiteral("muted"));
-    tbLayout->addWidget(qualityLbl);
-
-    m_qualityCombo = new QComboBox(toolbar);
-    m_qualityCombo->setObjectName(QStringLiteral("screenQualityCombo"));
-    m_qualityCombo->setFixedHeight(30);
-    m_qualityCombo->addItem(tr("低 (low)"), QStringLiteral("low"));
-    m_qualityCombo->addItem(tr("中 (medium)"), QStringLiteral("medium"));
-    m_qualityCombo->addItem(tr("高 (high)"), QStringLiteral("high"));
-    m_qualityCombo->setCurrentIndex(1);
-    tbLayout->addWidget(m_qualityCombo);
+    tbRow1->addWidget(m_liveStatusLabel);
 
     m_inputToggleBtn = new QToolButton(toolbar);
     m_inputToggleBtn->setObjectName(QStringLiteral("screenInputToggleBtn"));
@@ -264,42 +238,91 @@ void RemoteDesktopWorkspace::setupUi() {
     m_inputToggleBtn->setCheckable(true);
     m_inputToggleBtn->setFixedHeight(30);
     connect(m_inputToggleBtn, &QToolButton::toggled, this, &RemoteDesktopWorkspace::onInputToggled);
-    tbLayout->addWidget(m_inputToggleBtn);
+    tbRow1->addWidget(m_inputToggleBtn);
+
+    tbRow1->addStretch(1);
+
+    m_metaLabel = new QLabel(tr("空闲"), toolbar);
+    m_metaLabel->setObjectName(QStringLiteral("screenMetaLabel"));
+    m_metaLabel->setProperty("role", QStringLiteral("muted"));
+    m_metaLabel->setFont(theme::Tokens::monoFont(8.5));
+    tbRow1->addWidget(m_metaLabel);
+    tbWrap->addLayout(tbRow1);
+
+    auto* tbDivider = new QFrame(toolbar);
+    tbDivider->setFrameShape(QFrame::HLine);
+    tbDivider->setProperty("role", QStringLiteral("divider"));
+    tbDivider->setFixedHeight(1);
+    tbWrap->addWidget(tbDivider);
+
+    auto* tbRow2 = new QHBoxLayout();
+    tbRow2->setContentsMargins(0, 0, 0, 0);
+    tbRow2->setSpacing(8);
+
+    m_snapshotBtn = new QPushButton(tr("单次截屏"), toolbar);
+    m_snapshotBtn->setObjectName(QStringLiteral("screenSnapshotBtn"));
+    m_snapshotBtn->setFixedHeight(28);
+    connect(m_snapshotBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::requestSingleScreenshot);
+    tbRow2->addWidget(m_snapshotBtn);
+
+    auto* intervalLbl = new QLabel(tr("频率"), toolbar);
+    intervalLbl->setProperty("role", QStringLiteral("muted"));
+    tbRow2->addWidget(intervalLbl);
+
+    m_intervalCombo = new QComboBox(toolbar);
+    m_intervalCombo->setObjectName(QStringLiteral("screenIntervalCombo"));
+    m_intervalCombo->setFixedHeight(28);
+    m_intervalCombo->setMinimumWidth(88);
+    m_intervalCombo->addItem(tr("1 秒/帧"), QStringLiteral("1"));
+    m_intervalCombo->addItem(tr("2 秒/帧"), QStringLiteral("2"));
+    m_intervalCombo->addItem(tr("5 秒/帧"), QStringLiteral("5"));
+    m_intervalCombo->addItem(tr("10 秒/帧"), QStringLiteral("10"));
+    m_intervalCombo->setCurrentIndex(1);
+    tbRow2->addWidget(m_intervalCombo);
+
+    auto* qualityLbl = new QLabel(tr("画质"), toolbar);
+    qualityLbl->setProperty("role", QStringLiteral("muted"));
+    tbRow2->addWidget(qualityLbl);
+
+    m_qualityCombo = new QComboBox(toolbar);
+    m_qualityCombo->setObjectName(QStringLiteral("screenQualityCombo"));
+    m_qualityCombo->setFixedHeight(28);
+    m_qualityCombo->setMinimumWidth(96);
+    m_qualityCombo->addItem(tr("低 (low)"), QStringLiteral("low"));
+    m_qualityCombo->addItem(tr("中 (medium)"), QStringLiteral("medium"));
+    m_qualityCombo->addItem(tr("高 (high)"), QStringLiteral("high"));
+    m_qualityCombo->setCurrentIndex(1);
+    tbRow2->addWidget(m_qualityCombo);
 
     m_saveBtn = new QPushButton(tr("保存截屏"), toolbar);
     m_saveBtn->setObjectName(QStringLiteral("screenSaveBtn"));
-    m_saveBtn->setFixedHeight(30);
+    m_saveBtn->setFixedHeight(28);
     connect(m_saveBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::saveScreenshot);
-    tbLayout->addWidget(m_saveBtn);
+    tbRow2->addWidget(m_saveBtn);
 
     // Server-side screen recording (POST /agents/:id/screen_record). Recording
     // is independent of the snapshot polling loop: start/stop only dispatch the
     // screen_record_start / screen_record_stop tasks.
     m_recordStartBtn = new QPushButton(tr("开始录屏"), toolbar);
     m_recordStartBtn->setObjectName(QStringLiteral("screenRecordStartBtn"));
-    m_recordStartBtn->setFixedHeight(30);
+    m_recordStartBtn->setFixedHeight(28);
     connect(m_recordStartBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::startScreenRecording);
-    tbLayout->addWidget(m_recordStartBtn);
+    tbRow2->addWidget(m_recordStartBtn);
 
     m_recordStopBtn = new QPushButton(tr("停止录屏"), toolbar);
     m_recordStopBtn->setObjectName(QStringLiteral("screenRecordStopBtn"));
-    m_recordStopBtn->setFixedHeight(30);
+    m_recordStopBtn->setFixedHeight(28);
     m_recordStopBtn->setEnabled(false);
     connect(m_recordStopBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::stopScreenRecording);
-    tbLayout->addWidget(m_recordStopBtn);
+    tbRow2->addWidget(m_recordStopBtn);
 
     m_recordStatusLabel = new QLabel(tr("未录制"), toolbar);
     m_recordStatusLabel->setObjectName(QStringLiteral("screenRecordStatus"));
     m_recordStatusLabel->setProperty("role", QStringLiteral("muted"));
-    tbLayout->addWidget(m_recordStatusLabel);
+    tbRow2->addWidget(m_recordStatusLabel);
 
-    tbLayout->addStretch(1);
-
-    m_metaLabel = new QLabel(tr("空闲"), toolbar);
-    m_metaLabel->setObjectName(QStringLiteral("screenMetaLabel"));
-    m_metaLabel->setProperty("role", QStringLiteral("muted"));
-    m_metaLabel->setFont(theme::Tokens::monoFont(8.5));
-    tbLayout->addWidget(m_metaLabel);
+    tbRow2->addStretch(1);
+    tbWrap->addLayout(tbRow2);
 
     rootLayout->addWidget(toolbar);
 
@@ -322,192 +345,37 @@ void RemoteDesktopWorkspace::setupUi() {
     m_errorBanner->hide();
     rootLayout->addWidget(m_errorBanner);
 
-    m_canvas = new ScreenCanvasWidget(this);
+    auto* bodySplitter = new QSplitter(Qt::Vertical, this);
+    bodySplitter->setObjectName(QStringLiteral("screenBodySplitter"));
+    bodySplitter->setChildrenCollapsible(false);
+
+    m_canvas = new ScreenCanvasWidget(bodySplitter);
     m_canvas->setObjectName(QStringLiteral("screenCanvas"));
+    m_canvas->setMinimumHeight(220);
     connect(m_canvas, &ScreenCanvasWidget::remoteMouseEvent,
             this, &RemoteDesktopWorkspace::onRemoteMouseEvent);
     connect(m_canvas, &ScreenCanvasWidget::remoteKeyEvent,
             this, &RemoteDesktopWorkspace::onRemoteKeyEvent);
     connect(m_canvas, &ScreenCanvasWidget::frameUpdated,
             this, &RemoteDesktopWorkspace::onCanvasFrameUpdated);
+    bodySplitter->addWidget(m_canvas);
 
-    rootLayout->addWidget(m_canvas, 1);
-
-    // One-way operator notice composer (remote_message). It is independent of
-    // the screen polling path: sending a notice never starts or stops capture.
-    auto* msgPanel = new QFrame(this);
-    msgPanel->setObjectName(QStringLiteral("screenMessagePanel"));
-    msgPanel->setProperty("panel", QStringLiteral("surface"));
-    auto* msgLayout = new QHBoxLayout(msgPanel);
-    msgLayout->setContentsMargins(10, 8, 10, 8);
-    msgLayout->setSpacing(8);
-
-    auto* msgTitleLbl = new QLabel(tr("消息"), msgPanel);
-    msgTitleLbl->setProperty("role", QStringLiteral("secondary"));
-    msgLayout->addWidget(msgTitleLbl);
-
-    m_msgTitleEdit = new QLineEdit(msgPanel);
-    m_msgTitleEdit->setObjectName(QStringLiteral("screenMessageTitleEdit"));
-    m_msgTitleEdit->setPlaceholderText(tr("标题（可选，如 IT 通知）"));
-    m_msgTitleEdit->setFixedHeight(30);
-    msgLayout->addWidget(m_msgTitleEdit);
-
-    m_msgTextEdit = new QPlainTextEdit(msgPanel);
-    m_msgTextEdit->setObjectName(QStringLiteral("screenMessageTextEdit"));
-    m_msgTextEdit->setPlaceholderText(tr("单向通知正文（≤1024 字节）..."));
-    m_msgTextEdit->setFixedHeight(56);
-    msgLayout->addWidget(m_msgTextEdit, 1);
-
-    m_msgSendBtn = new QPushButton(tr("发送消息"), msgPanel);
-    m_msgSendBtn->setObjectName(QStringLiteral("screenMessageSendBtn"));
-    m_msgSendBtn->setFixedHeight(30);
-    connect(m_msgSendBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::sendRemoteMessage);
-    msgLayout->addWidget(m_msgSendBtn);
-
-    m_msgStatusLabel = new QLabel(tr("未发送"), msgPanel);
-    m_msgStatusLabel->setObjectName(QStringLiteral("screenMessageStatus"));
-    m_msgStatusLabel->setProperty("role", QStringLiteral("secondary"));
-    msgLayout->addWidget(m_msgStatusLabel);
-
-    rootLayout->addWidget(msgPanel);
-
-    // Hidden desktop session row (CreateDesktopW on Windows via
-    // POST /agents/:id/hidden_desktop). Separate from the snapshot canvas:
-    // starting/stopping a hidden desktop never touches the poll loop.
-    auto* hiddenPanel = new QFrame(this);
-    hiddenPanel->setObjectName(QStringLiteral("screenHiddenDesktopPanel"));
-    hiddenPanel->setProperty("panel", QStringLiteral("surface"));
-    auto* hiddenLayout = new QHBoxLayout(hiddenPanel);
-    hiddenLayout->setContentsMargins(10, 8, 10, 8);
-    hiddenLayout->setSpacing(8);
-
-    auto* hiddenLbl = new QLabel(tr("隐藏桌面"), hiddenPanel);
-    hiddenLbl->setProperty("role", QStringLiteral("secondary"));
-    hiddenLayout->addWidget(hiddenLbl);
-
-    m_hiddenProgramEdit = new QLineEdit(hiddenPanel);
-    m_hiddenProgramEdit->setObjectName(QStringLiteral("screenHiddenProgramEdit"));
-    m_hiddenProgramEdit->setPlaceholderText(tr("程序（留空默认 explorer.exe）"));
-    m_hiddenProgramEdit->setFixedHeight(30);
-    hiddenLayout->addWidget(m_hiddenProgramEdit);
-
-    m_hiddenArgsEdit = new QLineEdit(hiddenPanel);
-    m_hiddenArgsEdit->setObjectName(QStringLiteral("screenHiddenArgsEdit"));
-    m_hiddenArgsEdit->setPlaceholderText(tr("参数（可选，不经 shell）"));
-    m_hiddenArgsEdit->setFixedHeight(30);
-    hiddenLayout->addWidget(m_hiddenArgsEdit, 1);
-
-    m_hiddenDesktopIdEdit = new QLineEdit(hiddenPanel);
-    m_hiddenDesktopIdEdit->setObjectName(QStringLiteral("screenHiddenDesktopIdEdit"));
-    m_hiddenDesktopIdEdit->setPlaceholderText(tr("桌面 ID（停止时可选，hd-N）"));
-    m_hiddenDesktopIdEdit->setFixedHeight(30);
-    hiddenLayout->addWidget(m_hiddenDesktopIdEdit);
-
-    m_hiddenStartBtn = new QPushButton(tr("启动隐藏桌面"), hiddenPanel);
-    m_hiddenStartBtn->setObjectName(QStringLiteral("screenHiddenStartBtn"));
-    m_hiddenStartBtn->setFixedHeight(30);
-    connect(m_hiddenStartBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::startHiddenDesktop);
-    hiddenLayout->addWidget(m_hiddenStartBtn);
-
-    m_hiddenStopBtn = new QPushButton(tr("停止隐藏桌面"), hiddenPanel);
-    m_hiddenStopBtn->setObjectName(QStringLiteral("screenHiddenStopBtn"));
-    m_hiddenStopBtn->setFixedHeight(30);
-    m_hiddenStopBtn->setEnabled(false);
-    connect(m_hiddenStopBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::stopHiddenDesktop);
-    hiddenLayout->addWidget(m_hiddenStopBtn);
-
-    m_hiddenStatusLabel = new QLabel(tr("未启动"), hiddenPanel);
-    m_hiddenStatusLabel->setObjectName(QStringLiteral("screenHiddenStatus"));
-    m_hiddenStatusLabel->setProperty("role", QStringLiteral("secondary"));
-    hiddenLayout->addWidget(m_hiddenStatusLabel);
-
-    rootLayout->addWidget(hiddenPanel);
-
-    // Remote chat session panel (POST /agents/:id/remote_chat op=open|send|close).
-    // The agent creates a topmost window on the target; each op returns a task
-    // id that is polled via GET /agents/:id/tasks/:taskId and its output is
-    // appended to the read-only transcript below.
-    auto* chatPanel = new QFrame(this);
-    chatPanel->setObjectName(QStringLiteral("screenChatPanel"));
-    chatPanel->setProperty("panel", QStringLiteral("surface"));
-    auto* chatLayout = new QVBoxLayout(chatPanel);
-    chatLayout->setContentsMargins(10, 8, 10, 8);
-    chatLayout->setSpacing(6);
-
-    auto* chatTop = new QHBoxLayout();
-    chatTop->setSpacing(8);
-    auto* chatLbl = new QLabel(tr("远程交谈"), chatPanel);
-    chatLbl->setProperty("role", QStringLiteral("secondary"));
-    chatTop->addWidget(chatLbl);
-
-    m_chatLockCheck = new QCheckBox(tr("锁屏模式"), chatPanel);
-    m_chatLockCheck->setObjectName(QStringLiteral("screenChatLockCheck"));
-    m_chatLockCheck->setToolTip(tr("全屏置顶窗口（不是系统锁屏，Alt+F4 仍可关闭）"));
-    chatTop->addWidget(m_chatLockCheck);
-
-    m_chatOpenBtn = new QPushButton(tr("打开交谈窗口"), chatPanel);
-    m_chatOpenBtn->setObjectName(QStringLiteral("screenChatOpenBtn"));
-    m_chatOpenBtn->setFixedHeight(28);
-    connect(m_chatOpenBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::openRemoteChat);
-    chatTop->addWidget(m_chatOpenBtn);
-
-    m_chatSessionEdit = new QLineEdit(chatPanel);
-    m_chatSessionEdit->setObjectName(QStringLiteral("screenChatSessionEdit"));
-    m_chatSessionEdit->setPlaceholderText(tr("会话 ID（chat-…，open 后自动填入）"));
-    m_chatSessionEdit->setFixedHeight(28);
-    m_chatSessionEdit->setMinimumWidth(200);
-    chatTop->addWidget(m_chatSessionEdit, 1);
-
-    m_chatStatusLabel = new QLabel(tr("未打开"), chatPanel);
-    m_chatStatusLabel->setObjectName(QStringLiteral("screenChatStatus"));
-    m_chatStatusLabel->setProperty("role", QStringLiteral("secondary"));
-    chatTop->addWidget(m_chatStatusLabel);
-    chatLayout->addLayout(chatTop);
-
-    m_chatTranscriptEdit = new QPlainTextEdit(chatPanel);
-    m_chatTranscriptEdit->setObjectName(QStringLiteral("screenChatTranscript"));
-    m_chatTranscriptEdit->setReadOnly(true);
-    m_chatTranscriptEdit->setMaximumBlockCount(2000);
-    m_chatTranscriptEdit->setFont(theme::Tokens::monoFont(8.5));
-    m_chatTranscriptEdit->setFixedHeight(84);
-    m_chatTranscriptEdit->setPlaceholderText(tr("会话记录（只读）：打开/发送/关闭的任务输出会追加在这里"));
-    chatLayout->addWidget(m_chatTranscriptEdit);
-
-    auto* chatBottom = new QHBoxLayout();
-    chatBottom->setSpacing(8);
-    m_chatInputEdit = new QLineEdit(chatPanel);
-    m_chatInputEdit->setObjectName(QStringLiteral("screenChatInputEdit"));
-    m_chatInputEdit->setPlaceholderText(tr("发送到目标窗口的文字（≤1024 字节，可含 |）"));
-    m_chatInputEdit->setFixedHeight(28);
-    chatBottom->addWidget(m_chatInputEdit, 1);
-
-    m_chatSendBtn = new QPushButton(tr("发送"), chatPanel);
-    m_chatSendBtn->setObjectName(QStringLiteral("screenChatSendBtn"));
-    m_chatSendBtn->setFixedHeight(28);
-    m_chatSendBtn->setEnabled(false);
-    connect(m_chatSendBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::sendRemoteChat);
-    chatBottom->addWidget(m_chatSendBtn);
-
-    m_chatCloseBtn = new QPushButton(tr("关闭交谈"), chatPanel);
-    m_chatCloseBtn->setObjectName(QStringLiteral("screenChatCloseBtn"));
-    m_chatCloseBtn->setFixedHeight(28);
-    m_chatCloseBtn->setEnabled(false);
-    connect(m_chatCloseBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::closeRemoteChat);
-    chatBottom->addWidget(m_chatCloseBtn);
-    chatLayout->addLayout(chatBottom);
-
-    rootLayout->addWidget(chatPanel);
+    auto* toolsTabs = new QTabWidget(bodySplitter);
+    toolsTabs->setObjectName(QStringLiteral("screenToolsTabs"));
+    toolsTabs->setProperty("compact", true);
+    toolsTabs->setDocumentMode(true);
+    toolsTabs->setMinimumHeight(130);
 
     // Live clipboard over the same operator signaling socket as the tile
     // stream. The agent watches its clipboard (clipboard_watch), the server
     // validates/rate-limits/audits clipboard_set and history, and nothing here
     // creates HTTP tasks. Available while a live session is active.
-    auto* clipPanel = new QFrame(this);
+    auto* clipPanel = new QFrame(toolsTabs);
     clipPanel->setObjectName(QStringLiteral("screenClipboardPanel"));
     clipPanel->setProperty("panel", QStringLiteral("surface"));
     auto* clipLayout = new QVBoxLayout(clipPanel);
-    clipLayout->setContentsMargins(10, 8, 10, 8);
-    clipLayout->setSpacing(6);
+    clipLayout->setContentsMargins(12, 10, 12, 10);
+    clipLayout->setSpacing(8);
 
     auto* clipTop = new QHBoxLayout();
     clipTop->setSpacing(8);
@@ -571,12 +439,12 @@ void RemoteDesktopWorkspace::setupUi() {
     m_clipboardEdit = new QPlainTextEdit(clipPanel);
     m_clipboardEdit->setObjectName(QStringLiteral("screenClipboardEdit"));
     m_clipboardEdit->setFont(theme::Tokens::monoFont(8.5));
-    m_clipboardEdit->setFixedHeight(64);
+    m_clipboardEdit->setMinimumHeight(56);
     m_clipboardEdit->setPlaceholderText(tr("目标剪贴板文本（≤64 KiB）；可粘贴本机内容后点「发送到目标」"));
     clipBottom->addWidget(m_clipboardEdit, 1);
 
     auto* clipHistoryCol = new QVBoxLayout();
-    clipHistoryCol->setSpacing(4);
+    clipHistoryCol->setSpacing(6);
     m_clipboardHistoryBtn = new QPushButton(tr("历史"), clipPanel);
     m_clipboardHistoryBtn->setObjectName(QStringLiteral("screenClipboardHistoryBtn"));
     m_clipboardHistoryBtn->setFixedHeight(26);
@@ -586,16 +454,205 @@ void RemoteDesktopWorkspace::setupUi() {
     clipHistoryCol->addWidget(m_clipboardHistoryBtn);
     m_clipboardHistoryCombo = new QComboBox(clipPanel);
     m_clipboardHistoryCombo->setObjectName(QStringLiteral("screenClipboardHistoryCombo"));
-    m_clipboardHistoryCombo->setFixedHeight(30);
-    m_clipboardHistoryCombo->setMinimumWidth(220);
+    m_clipboardHistoryCombo->setFixedHeight(28);
+    m_clipboardHistoryCombo->setMinimumWidth(180);
     m_clipboardHistoryCombo->setPlaceholderText(tr("选择历史条目载入编辑框"));
     connect(m_clipboardHistoryCombo, QOverload<int>::of(&QComboBox::activated), this,
             &RemoteDesktopWorkspace::onClipboardHistoryActivated);
     clipHistoryCol->addWidget(m_clipboardHistoryCombo);
+    clipHistoryCol->addStretch(1);
     clipBottom->addLayout(clipHistoryCol);
-    clipLayout->addLayout(clipBottom);
+    clipLayout->addLayout(clipBottom, 1);
+    toolsTabs->addTab(clipPanel, tr("实时剪贴板"));
 
-    rootLayout->addWidget(clipPanel);
+    // Remote chat session panel (POST /agents/:id/remote_chat op=open|send|close).
+    // The agent creates a topmost window on the target; each op returns a task
+    // id that is polled via GET /agents/:id/tasks/:taskId and its output is
+    // appended to the read-only transcript below.
+    auto* chatPanel = new QFrame(toolsTabs);
+    chatPanel->setObjectName(QStringLiteral("screenChatPanel"));
+    chatPanel->setProperty("panel", QStringLiteral("surface"));
+    auto* chatLayout = new QVBoxLayout(chatPanel);
+    chatLayout->setContentsMargins(12, 10, 12, 10);
+    chatLayout->setSpacing(8);
+
+    auto* chatTop = new QHBoxLayout();
+    chatTop->setSpacing(8);
+    auto* chatLbl = new QLabel(tr("远程交谈"), chatPanel);
+    chatLbl->setProperty("role", QStringLiteral("secondary"));
+    chatTop->addWidget(chatLbl);
+
+    m_chatLockCheck = new QCheckBox(tr("锁屏模式"), chatPanel);
+    m_chatLockCheck->setObjectName(QStringLiteral("screenChatLockCheck"));
+    m_chatLockCheck->setToolTip(tr("全屏置顶窗口（不是系统锁屏，Alt+F4 仍可关闭）"));
+    chatTop->addWidget(m_chatLockCheck);
+
+    m_chatOpenBtn = new QPushButton(tr("打开交谈窗口"), chatPanel);
+    m_chatOpenBtn->setObjectName(QStringLiteral("screenChatOpenBtn"));
+    m_chatOpenBtn->setFixedHeight(28);
+    connect(m_chatOpenBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::openRemoteChat);
+    chatTop->addWidget(m_chatOpenBtn);
+
+    m_chatSessionEdit = new QLineEdit(chatPanel);
+    m_chatSessionEdit->setObjectName(QStringLiteral("screenChatSessionEdit"));
+    m_chatSessionEdit->setPlaceholderText(tr("会话 ID（chat-…，open 后自动填入）"));
+    m_chatSessionEdit->setFixedHeight(28);
+    m_chatSessionEdit->setMinimumWidth(180);
+    chatTop->addWidget(m_chatSessionEdit, 1);
+
+    m_chatStatusLabel = new QLabel(tr("未打开"), chatPanel);
+    m_chatStatusLabel->setObjectName(QStringLiteral("screenChatStatus"));
+    m_chatStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    chatTop->addWidget(m_chatStatusLabel);
+    chatLayout->addLayout(chatTop);
+
+    m_chatTranscriptEdit = new QPlainTextEdit(chatPanel);
+    m_chatTranscriptEdit->setObjectName(QStringLiteral("screenChatTranscript"));
+    m_chatTranscriptEdit->setReadOnly(true);
+    m_chatTranscriptEdit->setMaximumBlockCount(2000);
+    m_chatTranscriptEdit->setFont(theme::Tokens::monoFont(8.5));
+    m_chatTranscriptEdit->setMinimumHeight(56);
+    m_chatTranscriptEdit->setPlaceholderText(tr("会话记录（只读）：打开/发送/关闭的任务输出会追加在这里"));
+    chatLayout->addWidget(m_chatTranscriptEdit, 1);
+
+    auto* chatBottom = new QHBoxLayout();
+    chatBottom->setSpacing(8);
+    m_chatInputEdit = new QLineEdit(chatPanel);
+    m_chatInputEdit->setObjectName(QStringLiteral("screenChatInputEdit"));
+    m_chatInputEdit->setPlaceholderText(tr("发送到目标窗口的文字（≤1024 字节，可含 |）"));
+    m_chatInputEdit->setFixedHeight(28);
+    chatBottom->addWidget(m_chatInputEdit, 1);
+
+    m_chatSendBtn = new QPushButton(tr("发送"), chatPanel);
+    m_chatSendBtn->setObjectName(QStringLiteral("screenChatSendBtn"));
+    m_chatSendBtn->setFixedHeight(28);
+    m_chatSendBtn->setEnabled(false);
+    connect(m_chatSendBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::sendRemoteChat);
+    chatBottom->addWidget(m_chatSendBtn);
+
+    m_chatCloseBtn = new QPushButton(tr("关闭交谈"), chatPanel);
+    m_chatCloseBtn->setObjectName(QStringLiteral("screenChatCloseBtn"));
+    m_chatCloseBtn->setFixedHeight(28);
+    m_chatCloseBtn->setEnabled(false);
+    connect(m_chatCloseBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::closeRemoteChat);
+    chatBottom->addWidget(m_chatCloseBtn);
+    chatLayout->addLayout(chatBottom);
+    toolsTabs->addTab(chatPanel, tr("远程交谈"));
+
+    // One-way operator notice composer (remote_message). It is independent of
+    // the screen polling path: sending a notice never starts or stops capture.
+    auto* msgPanel = new QFrame(toolsTabs);
+    msgPanel->setObjectName(QStringLiteral("screenMessagePanel"));
+    msgPanel->setProperty("panel", QStringLiteral("surface"));
+    auto* msgLayout = new QVBoxLayout(msgPanel);
+    msgLayout->setContentsMargins(12, 10, 12, 10);
+    msgLayout->setSpacing(8);
+
+    auto* msgTop = new QHBoxLayout();
+    msgTop->setSpacing(8);
+    auto* msgTitleLbl = new QLabel(tr("标题"), msgPanel);
+    msgTitleLbl->setProperty("role", QStringLiteral("secondary"));
+    msgTop->addWidget(msgTitleLbl);
+
+    m_msgTitleEdit = new QLineEdit(msgPanel);
+    m_msgTitleEdit->setObjectName(QStringLiteral("screenMessageTitleEdit"));
+    m_msgTitleEdit->setPlaceholderText(tr("标题（可选，如 IT 通知）"));
+    m_msgTitleEdit->setFixedHeight(28);
+    msgTop->addWidget(m_msgTitleEdit, 1);
+
+    m_msgSendBtn = new QPushButton(tr("发送消息"), msgPanel);
+    m_msgSendBtn->setObjectName(QStringLiteral("screenMessageSendBtn"));
+    m_msgSendBtn->setFixedHeight(28);
+    connect(m_msgSendBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::sendRemoteMessage);
+    msgTop->addWidget(m_msgSendBtn);
+
+    m_msgStatusLabel = new QLabel(tr("未发送"), msgPanel);
+    m_msgStatusLabel->setObjectName(QStringLiteral("screenMessageStatus"));
+    m_msgStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    msgTop->addWidget(m_msgStatusLabel);
+    msgLayout->addLayout(msgTop);
+
+    m_msgTextEdit = new QPlainTextEdit(msgPanel);
+    m_msgTextEdit->setObjectName(QStringLiteral("screenMessageTextEdit"));
+    m_msgTextEdit->setPlaceholderText(tr("单向通知正文（≤1024 字节）..."));
+    m_msgTextEdit->setMinimumHeight(56);
+    msgLayout->addWidget(m_msgTextEdit, 1);
+    toolsTabs->addTab(msgPanel, tr("单向消息"));
+
+    // Hidden desktop session row (CreateDesktopW on Windows via
+    // POST /agents/:id/hidden_desktop). Separate from the snapshot canvas:
+    // starting/stopping a hidden desktop never touches the poll loop.
+    auto* hiddenPanel = new QFrame(toolsTabs);
+    hiddenPanel->setObjectName(QStringLiteral("screenHiddenDesktopPanel"));
+    hiddenPanel->setProperty("panel", QStringLiteral("surface"));
+    auto* hiddenLayout = new QVBoxLayout(hiddenPanel);
+    hiddenLayout->setContentsMargins(12, 10, 12, 10);
+    hiddenLayout->setSpacing(8);
+
+    auto* hiddenRow1 = new QHBoxLayout();
+    hiddenRow1->setSpacing(8);
+    auto* hiddenLbl = new QLabel(tr("程序"), hiddenPanel);
+    hiddenLbl->setProperty("role", QStringLiteral("secondary"));
+    hiddenRow1->addWidget(hiddenLbl);
+
+    m_hiddenProgramEdit = new QLineEdit(hiddenPanel);
+    m_hiddenProgramEdit->setObjectName(QStringLiteral("screenHiddenProgramEdit"));
+    m_hiddenProgramEdit->setPlaceholderText(tr("程序（留空默认 explorer.exe）"));
+    m_hiddenProgramEdit->setFixedHeight(28);
+    hiddenRow1->addWidget(m_hiddenProgramEdit, 1);
+
+    auto* hiddenArgsLbl = new QLabel(tr("参数"), hiddenPanel);
+    hiddenArgsLbl->setProperty("role", QStringLiteral("secondary"));
+    hiddenRow1->addWidget(hiddenArgsLbl);
+
+    m_hiddenArgsEdit = new QLineEdit(hiddenPanel);
+    m_hiddenArgsEdit->setObjectName(QStringLiteral("screenHiddenArgsEdit"));
+    m_hiddenArgsEdit->setPlaceholderText(tr("参数（可选，不经 shell）"));
+    m_hiddenArgsEdit->setFixedHeight(28);
+    hiddenRow1->addWidget(m_hiddenArgsEdit, 1);
+    hiddenLayout->addLayout(hiddenRow1);
+
+    auto* hiddenRow2 = new QHBoxLayout();
+    hiddenRow2->setSpacing(8);
+    auto* hiddenIdLbl = new QLabel(tr("桌面 ID"), hiddenPanel);
+    hiddenIdLbl->setProperty("role", QStringLiteral("secondary"));
+    hiddenRow2->addWidget(hiddenIdLbl);
+
+    m_hiddenDesktopIdEdit = new QLineEdit(hiddenPanel);
+    m_hiddenDesktopIdEdit->setObjectName(QStringLiteral("screenHiddenDesktopIdEdit"));
+    m_hiddenDesktopIdEdit->setPlaceholderText(tr("停止时可选，hd-N"));
+    m_hiddenDesktopIdEdit->setFixedHeight(28);
+    m_hiddenDesktopIdEdit->setMaximumWidth(220);
+    hiddenRow2->addWidget(m_hiddenDesktopIdEdit);
+
+    m_hiddenStartBtn = new QPushButton(tr("启动隐藏桌面"), hiddenPanel);
+    m_hiddenStartBtn->setObjectName(QStringLiteral("screenHiddenStartBtn"));
+    m_hiddenStartBtn->setFixedHeight(28);
+    connect(m_hiddenStartBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::startHiddenDesktop);
+    hiddenRow2->addWidget(m_hiddenStartBtn);
+
+    m_hiddenStopBtn = new QPushButton(tr("停止隐藏桌面"), hiddenPanel);
+    m_hiddenStopBtn->setObjectName(QStringLiteral("screenHiddenStopBtn"));
+    m_hiddenStopBtn->setFixedHeight(28);
+    m_hiddenStopBtn->setEnabled(false);
+    connect(m_hiddenStopBtn, &QPushButton::clicked, this, &RemoteDesktopWorkspace::stopHiddenDesktop);
+    hiddenRow2->addWidget(m_hiddenStopBtn);
+
+    hiddenRow2->addStretch(1);
+
+    m_hiddenStatusLabel = new QLabel(tr("未启动"), hiddenPanel);
+    m_hiddenStatusLabel->setObjectName(QStringLiteral("screenHiddenStatus"));
+    m_hiddenStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    hiddenRow2->addWidget(m_hiddenStatusLabel);
+    hiddenLayout->addLayout(hiddenRow2);
+    hiddenLayout->addStretch(1);
+    toolsTabs->addTab(hiddenPanel, tr("隐藏桌面"));
+
+    bodySplitter->addWidget(toolsTabs);
+    bodySplitter->setStretchFactor(0, 4);
+    bodySplitter->setStretchFactor(1, 1);
+    bodySplitter->setSizes({440, 165});
+    rootLayout->addWidget(bodySplitter, 1);
 
     m_chatPollTimer = new QTimer(this);
     m_chatPollTimer->setInterval(700);

@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QStringList>
@@ -97,19 +98,48 @@ QFrame* makeSectionCard(const QString& title, QWidget* parent, QVBoxLayout** bod
     auto* card = new QFrame(parent);
     card->setProperty("panel", QStringLiteral("surface"));
     auto* layout = new QVBoxLayout(card);
-    layout->setContentsMargins(12, 10, 12, 10);
-    layout->setSpacing(8);
+    layout->setContentsMargins(14, 12, 14, 12);
+    layout->setSpacing(10);
 
     auto* lbl = new QLabel(title, card);
-    QFont f = theme::Tokens::uiFont(10.0);
-    f.setWeight(QFont::DemiBold);
-    lbl->setFont(f);
+    lbl->setProperty("role", QStringLiteral("sectionTitle"));
     layout->addWidget(lbl);
 
     if (bodyLayoutOut) {
         *bodyLayoutOut = layout;
     }
     return card;
+}
+
+QFormLayout* makeAlignedForm(int labelWidth) {
+    auto* form = new QFormLayout();
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(8);
+    form->setProperty("zshellLabelWidth", labelWidth);
+    return form;
+}
+
+void addAlignedRow(QFormLayout* form, QWidget* parent, const QString& labelText, QWidget* field) {
+    auto* lbl = new QLabel(labelText, parent);
+    lbl->setProperty("role", QStringLiteral("secondary"));
+    lbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    const int w = form->property("zshellLabelWidth").toInt();
+    if (w > 0) {
+        lbl->setMinimumWidth(w);
+    }
+    form->addRow(lbl, field);
+}
+
+QFrame* makeDivider(QWidget* parent) {
+    auto* line = new QFrame(parent);
+    line->setFrameShape(QFrame::HLine);
+    line->setProperty("role", QStringLiteral("divider"));
+    line->setFixedHeight(1);
+    return line;
 }
 
 } // namespace
@@ -206,31 +236,38 @@ QWidget* BeaconManageWorkspace::buildConfigTab(QWidget* parent) {
     content->setObjectName(QStringLiteral("manageConfigTab"));
     content->setProperty("surface", QStringLiteral("canvas"));
     auto* grid = new QGridLayout(content);
-    grid->setContentsMargins(0, 10, 0, 0);
-    grid->setSpacing(10);
+    grid->setContentsMargins(0, 10, 4, 10);
+    grid->setSpacing(12);
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
 
     // Card 1: Sleep & Jitter
     QVBoxLayout* sleepCardLayout = nullptr;
     QFrame* sleepCard = makeSectionCard(tr("心跳周期 (Sleep / Jitter)"), content, &sleepCardLayout);
-    auto* sleepForm = new QFormLayout();
-    sleepForm->setSpacing(6);
+    auto* sleepForm = makeAlignedForm(96);
 
     m_sleepSpin = new QSpinBox(sleepCard);
     m_sleepSpin->setObjectName(QStringLiteral("manageSleepSpin"));
     m_sleepSpin->setRange(1, 86400);
     m_sleepSpin->setSuffix(tr(" 秒"));
+    m_sleepSpin->setFixedHeight(30);
+    m_sleepSpin->setMaximumWidth(180);
     m_sleepSpin->setValue(m_beacon.sleepSec > 0 ? m_beacon.sleepSec : 5);
-    sleepForm->addRow(tr("Sleep 间隔:"), m_sleepSpin);
+    addAlignedRow(sleepForm, sleepCard, tr("Sleep 间隔"), m_sleepSpin);
 
     m_jitterSpin = new QSpinBox(sleepCard);
     m_jitterSpin->setObjectName(QStringLiteral("manageJitterSpin"));
     m_jitterSpin->setRange(0, 100);
     m_jitterSpin->setSuffix(QStringLiteral(" %"));
+    m_jitterSpin->setFixedHeight(30);
+    m_jitterSpin->setMaximumWidth(180);
     m_jitterSpin->setValue(std::clamp(m_beacon.jitterPct, 0, 100));
-    sleepForm->addRow(tr("Jitter 抖动:"), m_jitterSpin);
+    addAlignedRow(sleepForm, sleepCard, tr("Jitter 抖动"), m_jitterSpin);
     sleepCardLayout->addLayout(sleepForm);
+    sleepCardLayout->addStretch(1);
 
     auto* sleepBtnRow = new QHBoxLayout();
+    sleepBtnRow->setSpacing(8);
     auto* refreshCfgBtn = new QPushButton(tr("读取当前配置"), sleepCard);
     refreshCfgBtn->setFixedHeight(30);
     connect(refreshCfgBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::loadAgentConfig);
@@ -249,17 +286,20 @@ QWidget* BeaconManageWorkspace::buildConfigTab(QWidget* parent) {
     // Card 2: Keep-Awake
     QVBoxLayout* awakeCardLayout = nullptr;
     QFrame* awakeCard = makeSectionCard(tr("防止休眠 (Keep-Awake)"), content, &awakeCardLayout);
-    auto* awakeForm = new QFormLayout();
-    awakeForm->setSpacing(6);
+    auto* awakeForm = makeAlignedForm(96);
     m_keepAwakeSpin = new QSpinBox(awakeCard);
     m_keepAwakeSpin->setObjectName(QStringLiteral("manageKeepAwakeSpin"));
     m_keepAwakeSpin->setRange(1, 86400);
     m_keepAwakeSpin->setValue(300);
     m_keepAwakeSpin->setSuffix(tr(" 秒"));
-    awakeForm->addRow(tr("保持唤醒时长:"), m_keepAwakeSpin);
+    m_keepAwakeSpin->setFixedHeight(30);
+    m_keepAwakeSpin->setMaximumWidth(180);
+    addAlignedRow(awakeForm, awakeCard, tr("保持唤醒时长"), m_keepAwakeSpin);
     awakeCardLayout->addLayout(awakeForm);
+    awakeCardLayout->addStretch(1);
 
     auto* awakeBtnRow = new QHBoxLayout();
+    awakeBtnRow->setSpacing(8);
     m_keepAwakeBtn = new QPushButton(tr("开启 Keep-Awake"), awakeCard);
     m_keepAwakeBtn->setObjectName(QStringLiteral("manageKeepAwakeBtn"));
     m_keepAwakeBtn->setProperty("variant", QStringLiteral("primary"));
@@ -281,16 +321,19 @@ QWidget* BeaconManageWorkspace::buildConfigTab(QWidget* parent) {
     // Card 3: Kill Date
     QVBoxLayout* killCardLayout = nullptr;
     QFrame* killCard = makeSectionCard(tr("自毁截止日期 (Kill Date)"), content, &killCardLayout);
-    auto* killForm = new QFormLayout();
-    killForm->setSpacing(6);
+    auto* killForm = makeAlignedForm(96);
     m_killDateEdit = new QDateEdit(QDate::currentDate().addDays(30), killCard);
     m_killDateEdit->setObjectName(QStringLiteral("manageKillDateEdit"));
     m_killDateEdit->setCalendarPopup(true);
     m_killDateEdit->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
-    killForm->addRow(tr("截止日期:"), m_killDateEdit);
+    m_killDateEdit->setFixedHeight(30);
+    m_killDateEdit->setMaximumWidth(180);
+    addAlignedRow(killForm, killCard, tr("截止日期"), m_killDateEdit);
     killCardLayout->addLayout(killForm);
+    killCardLayout->addStretch(1);
 
     auto* killBtnRow = new QHBoxLayout();
+    killBtnRow->setSpacing(8);
     m_setKillDateBtn = new QPushButton(tr("设置 Kill Date"), killCard);
     m_setKillDateBtn->setObjectName(QStringLiteral("manageSetKillDateBtn"));
     m_setKillDateBtn->setProperty("variant", QStringLiteral("primary"));
@@ -310,11 +353,12 @@ QWidget* BeaconManageWorkspace::buildConfigTab(QWidget* parent) {
     // Card 4: Transport Migration
     QVBoxLayout* transCardLayout = nullptr;
     QFrame* transCard = makeSectionCard(tr("通信协议迁移 (Transport)"), content, &transCardLayout);
-    auto* transForm = new QFormLayout();
-    transForm->setSpacing(6);
+    auto* transForm = makeAlignedForm(96);
 
     m_transportCombo = new QComboBox(transCard);
     m_transportCombo->setObjectName(QStringLiteral("manageTransportCombo"));
+    m_transportCombo->setFixedHeight(30);
+    m_transportCombo->setMaximumWidth(180);
     m_transportCombo->addItems({
         QStringLiteral("https"),
         QStringLiteral("http"),
@@ -326,15 +370,18 @@ QWidget* BeaconManageWorkspace::buildConfigTab(QWidget* parent) {
         QStringLiteral("smb"),
         QStringLiteral("mqtt"),
     });
-    transForm->addRow(tr("目标传输协议:"), m_transportCombo);
+    addAlignedRow(transForm, transCard, tr("目标传输协议"), m_transportCombo);
 
     m_transportUrlEdit = new QLineEdit(transCard);
     m_transportUrlEdit->setObjectName(QStringLiteral("manageTransportUrlEdit"));
+    m_transportUrlEdit->setFixedHeight(30);
     m_transportUrlEdit->setPlaceholderText(tr("可选 C2 URL，如 https://host:443"));
-    transForm->addRow(tr("目标 C2 地址:"), m_transportUrlEdit);
+    addAlignedRow(transForm, transCard, tr("目标 C2 地址"), m_transportUrlEdit);
     transCardLayout->addLayout(transForm);
+    transCardLayout->addStretch(1);
 
     auto* transBtnRow = new QHBoxLayout();
+    transBtnRow->setSpacing(8);
     m_transportBtn = new QPushButton(tr("下发协议迁移"), transCard);
     m_transportBtn->setObjectName(QStringLiteral("manageTransportBtn"));
     m_transportBtn->setProperty("variant", QStringLiteral("primary"));
@@ -357,17 +404,24 @@ QWidget* BeaconManageWorkspace::buildPersistenceTab(QWidget* parent) {
 
     auto* layout = new QVBoxLayout(tab);
     layout->setContentsMargins(0, 10, 0, 0);
-    layout->setSpacing(8);
+    layout->setSpacing(10);
 
     auto* ctrlCard = new QFrame(tab);
     ctrlCard->setProperty("panel", QStringLiteral("surface"));
-    auto* ctrlLayout = new QHBoxLayout(ctrlCard);
-    ctrlLayout->setContentsMargins(10, 8, 10, 8);
-    ctrlLayout->setSpacing(8);
+    auto* ctrlWrap = new QVBoxLayout(ctrlCard);
+    ctrlWrap->setContentsMargins(12, 10, 12, 10);
+    ctrlWrap->setSpacing(8);
 
-    ctrlLayout->addWidget(new QLabel(tr("方式:"), ctrlCard));
+    auto* row1 = new QHBoxLayout();
+    row1->setSpacing(8);
+    auto* methodLbl = new QLabel(tr("方式"), ctrlCard);
+    methodLbl->setProperty("role", QStringLiteral("secondary"));
+    row1->addWidget(methodLbl);
+
     m_persistMethodCombo = new QComboBox(ctrlCard);
     m_persistMethodCombo->setObjectName(QStringLiteral("managePersistMethodCombo"));
+    m_persistMethodCombo->setFixedHeight(30);
+    m_persistMethodCombo->setMinimumWidth(148);
     m_persistMethodCombo->addItems({
         QStringLiteral("registry"),
         QStringLiteral("scheduled_task"),
@@ -380,32 +434,44 @@ QWidget* BeaconManageWorkspace::buildPersistenceTab(QWidget* parent) {
         QStringLiteral("typelib"),
         QStringLiteral("logon_script"),
     });
-    ctrlLayout->addWidget(m_persistMethodCombo);
+    row1->addWidget(m_persistMethodCombo);
 
-    ctrlLayout->addWidget(new QLabel(tr("目标路径:"), ctrlCard));
+    auto* pathLbl = new QLabel(tr("目标路径"), ctrlCard);
+    pathLbl->setProperty("role", QStringLiteral("secondary"));
+    row1->addWidget(pathLbl);
+
     m_persistPathEdit = new QLineEdit(ctrlCard);
     m_persistPathEdit->setObjectName(QStringLiteral("managePersistPathEdit"));
+    m_persistPathEdit->setFixedHeight(30);
     m_persistPathEdit->setPlaceholderText(tr("留空则使用当前植入体路径"));
-    ctrlLayout->addWidget(m_persistPathEdit, 1);
+    row1->addWidget(m_persistPathEdit, 1);
+    ctrlWrap->addLayout(row1);
 
+    ctrlWrap->addWidget(makeDivider(ctrlCard));
+
+    auto* row2 = new QHBoxLayout();
+    row2->setSpacing(8);
     m_persistInstallBtn = new QPushButton(tr("安装持久化"), ctrlCard);
     m_persistInstallBtn->setObjectName(QStringLiteral("managePersistInstallBtn"));
     m_persistInstallBtn->setProperty("variant", QStringLiteral("primary"));
-    m_persistInstallBtn->setFixedHeight(30);
+    m_persistInstallBtn->setFixedHeight(28);
     connect(m_persistInstallBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::installPersistence);
-    ctrlLayout->addWidget(m_persistInstallBtn);
+    row2->addWidget(m_persistInstallBtn);
 
     m_persistRemoveBtn = new QPushButton(tr("移除"), ctrlCard);
     m_persistRemoveBtn->setObjectName(QStringLiteral("managePersistRemoveBtn"));
-    m_persistRemoveBtn->setFixedHeight(30);
+    m_persistRemoveBtn->setProperty("variant", QStringLiteral("danger"));
+    m_persistRemoveBtn->setFixedHeight(28);
     connect(m_persistRemoveBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::removePersistence);
-    ctrlLayout->addWidget(m_persistRemoveBtn);
+    row2->addWidget(m_persistRemoveBtn);
 
     m_persistListBtn = new QPushButton(tr("枚举已安装"), ctrlCard);
     m_persistListBtn->setObjectName(QStringLiteral("managePersistListBtn"));
-    m_persistListBtn->setFixedHeight(30);
+    m_persistListBtn->setFixedHeight(28);
     connect(m_persistListBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::listPersistence);
-    ctrlLayout->addWidget(m_persistListBtn);
+    row2->addWidget(m_persistListBtn);
+    row2->addStretch(1);
+    ctrlWrap->addLayout(row2);
 
     layout->addWidget(ctrlCard);
 
@@ -427,72 +493,95 @@ QWidget* BeaconManageWorkspace::buildTokenTab(QWidget* parent) {
 
     auto* layout = new QVBoxLayout(tab);
     layout->setContentsMargins(0, 10, 0, 0);
-    layout->setSpacing(8);
+    layout->setSpacing(10);
 
     // Top action toolbar
     auto* topBar = new QFrame(tab);
     topBar->setProperty("panel", QStringLiteral("surface"));
     auto* topLayout = new QVBoxLayout(topBar);
-    topLayout->setContentsMargins(10, 8, 10, 8);
-    topLayout->setSpacing(6);
+    topLayout->setContentsMargins(12, 10, 12, 10);
+    topLayout->setSpacing(8);
 
     auto* quickRow = new QHBoxLayout();
+    quickRow->setSpacing(8);
     m_tokenListProcsBtn = new QPushButton(tr("枚举进程 Token"), topBar);
     m_tokenListProcsBtn->setObjectName(QStringLiteral("manageTokenListProcsBtn"));
-    m_tokenListProcsBtn->setFixedHeight(30);
+    m_tokenListProcsBtn->setFixedHeight(28);
     connect(m_tokenListProcsBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::listProcessTokens);
     quickRow->addWidget(m_tokenListProcsBtn);
 
     m_tokenWhoamiBtn = new QPushButton(tr("Whoami"), topBar);
     m_tokenWhoamiBtn->setObjectName(QStringLiteral("manageTokenWhoamiBtn"));
-    m_tokenWhoamiBtn->setFixedHeight(30);
+    m_tokenWhoamiBtn->setFixedHeight(28);
     connect(m_tokenWhoamiBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::queryWhoami);
     quickRow->addWidget(m_tokenWhoamiBtn);
 
     m_tokenRevertBtn = new QPushButton(tr("恢复原 Token (rev2self)"), topBar);
     m_tokenRevertBtn->setObjectName(QStringLiteral("manageTokenRevertBtn"));
-    m_tokenRevertBtn->setFixedHeight(30);
+    m_tokenRevertBtn->setFixedHeight(28);
     connect(m_tokenRevertBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::revertToken);
     quickRow->addWidget(m_tokenRevertBtn);
 
     m_tokenRefreshBtn = new QPushButton(tr("刷新 Vault"), topBar);
     m_tokenRefreshBtn->setObjectName(QStringLiteral("manageTokenRefreshBtn"));
-    m_tokenRefreshBtn->setFixedHeight(30);
+    m_tokenRefreshBtn->setFixedHeight(28);
     connect(m_tokenRefreshBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::refreshTokens);
     quickRow->addWidget(m_tokenRefreshBtn);
 
     quickRow->addStretch(1);
+    topLayout->addLayout(quickRow);
 
-    quickRow->addWidget(new QLabel(tr("窃取 PID:"), topBar));
+    topLayout->addWidget(makeDivider(topBar));
+
+    auto* stealRow = new QHBoxLayout();
+    stealRow->setSpacing(8);
+    auto* stealLbl = new QLabel(tr("窃取 PID"), topBar);
+    stealLbl->setProperty("role", QStringLiteral("secondary"));
+    stealRow->addWidget(stealLbl);
+
     m_tokenStealPidSpin = new QSpinBox(topBar);
     m_tokenStealPidSpin->setObjectName(QStringLiteral("manageTokenStealPidSpin"));
     m_tokenStealPidSpin->setRange(1, 9999999);
     m_tokenStealPidSpin->setValue(4);
-    quickRow->addWidget(m_tokenStealPidSpin);
+    m_tokenStealPidSpin->setFixedHeight(28);
+    m_tokenStealPidSpin->setMaximumWidth(110);
+    stealRow->addWidget(m_tokenStealPidSpin);
 
     m_tokenStealBtn = new QPushButton(tr("窃取 Token"), topBar);
     m_tokenStealBtn->setObjectName(QStringLiteral("manageTokenStealBtn"));
-    m_tokenStealBtn->setFixedHeight(30);
+    m_tokenStealBtn->setFixedHeight(28);
     connect(m_tokenStealBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::stealToken);
-    quickRow->addWidget(m_tokenStealBtn);
-    topLayout->addLayout(quickRow);
+    stealRow->addWidget(m_tokenStealBtn);
+    stealRow->addStretch(1);
+    topLayout->addLayout(stealRow);
 
     auto* makeRow = new QHBoxLayout();
-    makeRow->addWidget(new QLabel(tr("Make Token 账号:"), topBar));
+    makeRow->setSpacing(8);
+    auto* makeUserLbl = new QLabel(tr("Make Token 账号"), topBar);
+    makeUserLbl->setProperty("role", QStringLiteral("secondary"));
+    makeRow->addWidget(makeUserLbl);
+
     m_tokenMakeUserEdit = new QLineEdit(topBar);
     m_tokenMakeUserEdit->setObjectName(QStringLiteral("manageTokenMakeUserEdit"));
+    m_tokenMakeUserEdit->setFixedHeight(28);
     m_tokenMakeUserEdit->setPlaceholderText(QStringLiteral("DOMAIN\\username"));
     makeRow->addWidget(m_tokenMakeUserEdit, 1);
 
-    makeRow->addWidget(new QLabel(tr("密码:"), topBar));
+    auto* makePassLbl = new QLabel(tr("密码"), topBar);
+    makePassLbl->setProperty("role", QStringLiteral("secondary"));
+    makeRow->addWidget(makePassLbl);
+
     m_tokenMakePassEdit = new QLineEdit(topBar);
     m_tokenMakePassEdit->setObjectName(QStringLiteral("manageTokenMakePassEdit"));
+    m_tokenMakePassEdit->setFixedHeight(28);
     m_tokenMakePassEdit->setEchoMode(QLineEdit::Password);
     m_tokenMakePassEdit->setPlaceholderText(tr("明文密码"));
     makeRow->addWidget(m_tokenMakePassEdit, 1);
 
     m_tokenLogonCombo = new QComboBox(topBar);
     m_tokenLogonCombo->setObjectName(QStringLiteral("manageTokenLogonCombo"));
+    m_tokenLogonCombo->setFixedHeight(28);
+    m_tokenLogonCombo->setMinimumWidth(104);
     m_tokenLogonCombo->addItems({
         QStringLiteral("interactive"),
         QStringLiteral("network"),
@@ -504,12 +593,21 @@ QWidget* BeaconManageWorkspace::buildTokenTab(QWidget* parent) {
     m_tokenMakeBtn = new QPushButton(tr("生成并模拟"), topBar);
     m_tokenMakeBtn->setObjectName(QStringLiteral("manageTokenMakeBtn"));
     m_tokenMakeBtn->setProperty("variant", QStringLiteral("primary"));
-    m_tokenMakeBtn->setFixedHeight(30);
+    m_tokenMakeBtn->setFixedHeight(28);
     connect(m_tokenMakeBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::makeToken);
     makeRow->addWidget(m_tokenMakeBtn);
     topLayout->addLayout(makeRow);
 
     layout->addWidget(topBar);
+
+    auto* splitter = new QSplitter(Qt::Vertical, tab);
+    splitter->setObjectName(QStringLiteral("manageTokenSplitter"));
+    splitter->setChildrenCollapsible(false);
+
+    auto* vaultPane = new QWidget(splitter);
+    auto* vaultLayout = new QVBoxLayout(vaultPane);
+    vaultLayout->setContentsMargins(0, 0, 0, 0);
+    vaultLayout->setSpacing(6);
 
     // Token Vault table
     m_tokenModel = new QStandardItemModel(this);
@@ -523,7 +621,7 @@ QWidget* BeaconManageWorkspace::buildTokenTab(QWidget* parent) {
         tr("状态"),
     });
 
-    m_tokenTable = new QTableView(tab);
+    m_tokenTable = new QTableView(vaultPane);
     m_tokenTable->setObjectName(QStringLiteral("manageTokenTable"));
     m_tokenTable->setModel(m_tokenModel);
     m_tokenTable->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -531,35 +629,51 @@ QWidget* BeaconManageWorkspace::buildTokenTab(QWidget* parent) {
     m_tokenTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_tokenTable->setAlternatingRowColors(true);
     m_tokenTable->verticalHeader()->hide();
+    m_tokenTable->horizontalHeader()->setMinimumSectionSize(52);
     m_tokenTable->horizontalHeader()->setStretchLastSection(true);
+    m_tokenTable->setColumnWidth(0, 56);
+    m_tokenTable->setColumnWidth(1, 72);
+    m_tokenTable->setColumnWidth(2, 130);
+    m_tokenTable->setColumnWidth(3, 165);
+    m_tokenTable->setColumnWidth(4, 92);
+    m_tokenTable->setColumnWidth(5, 92);
     m_tokenTable->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_tokenTable, &QTableView::customContextMenuRequested,
             this, &BeaconManageWorkspace::onTokenContextMenuRequested);
-    layout->addWidget(m_tokenTable, 2);
+    vaultLayout->addWidget(m_tokenTable, 1);
 
     auto* rowActionLayout = new QHBoxLayout();
-    m_tokenImpersonateBtn = new QPushButton(tr("模拟选中 Token"), tab);
+    rowActionLayout->setSpacing(8);
+    m_tokenImpersonateBtn = new QPushButton(tr("模拟选中 Token"), vaultPane);
     m_tokenImpersonateBtn->setObjectName(QStringLiteral("manageTokenImpersonateBtn"));
-    m_tokenImpersonateBtn->setFixedHeight(30);
+    m_tokenImpersonateBtn->setFixedHeight(28);
     connect(m_tokenImpersonateBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::impersonateSelectedToken);
     rowActionLayout->addWidget(m_tokenImpersonateBtn);
 
-    m_tokenDropBtn = new QPushButton(tr("删除选中记录"), tab);
+    m_tokenDropBtn = new QPushButton(tr("删除选中记录"), vaultPane);
     m_tokenDropBtn->setObjectName(QStringLiteral("manageTokenDropBtn"));
-    m_tokenDropBtn->setFixedHeight(30);
+    m_tokenDropBtn->setProperty("variant", QStringLiteral("danger"));
+    m_tokenDropBtn->setFixedHeight(28);
     connect(m_tokenDropBtn, &QPushButton::clicked, this, &BeaconManageWorkspace::dropSelectedToken);
     rowActionLayout->addWidget(m_tokenDropBtn);
     rowActionLayout->addStretch(1);
-    layout->addLayout(rowActionLayout);
+    vaultLayout->addLayout(rowActionLayout);
 
-    m_tokenOutput = new QPlainTextEdit(tab);
+    splitter->addWidget(vaultPane);
+
+    m_tokenOutput = new QPlainTextEdit(splitter);
     m_tokenOutput->setObjectName(QStringLiteral("manageTokenOutput"));
     m_tokenOutput->setReadOnly(true);
     m_tokenOutput->setMaximumBlockCount(2000);
-    m_tokenOutput->setMaximumHeight(110);
+    m_tokenOutput->setMinimumHeight(80);
     m_tokenOutput->setFont(theme::Tokens::monoFont(8.5));
     m_tokenOutput->setPlaceholderText(tr("Token 命令输出日志..."));
-    layout->addWidget(m_tokenOutput, 1);
+    splitter->addWidget(m_tokenOutput);
+
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({240, 110});
+    layout->addWidget(splitter, 1);
 
     return tab;
 }
@@ -1088,41 +1202,62 @@ void BeaconManageWorkspace::onBeaconUpserted(const core::Beacon& beacon) {
 }
 
 QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
-    auto* scroll = new QScrollArea(parent);
+    auto* tab = new QWidget(parent);
+    tab->setObjectName(QStringLiteral("manageSysadminTab"));
+    tab->setProperty("surface", QStringLiteral("canvas"));
+    auto* tabLayout = new QVBoxLayout(tab);
+    tabLayout->setContentsMargins(0, 10, 0, 0);
+    tabLayout->setSpacing(0);
+
+    auto* splitter = new QSplitter(Qt::Vertical, tab);
+    splitter->setObjectName(QStringLiteral("manageSysadminSplitter"));
+    splitter->setChildrenCollapsible(false);
+
+    auto* scroll = new QScrollArea(splitter);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
 
     auto* content = new QWidget(scroll);
-    content->setObjectName(QStringLiteral("manageSysadminTab"));
     content->setProperty("surface", QStringLiteral("canvas"));
-    auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(0, 10, 0, 0);
-    layout->setSpacing(10);
+    auto* contentOuter = new QHBoxLayout(content);
+    contentOuter->setContentsMargins(0, 0, 4, 8);
+    contentOuter->setSpacing(0);
+
+    auto* columnHost = new QWidget(content);
+    columnHost->setMaximumWidth(920);
+    auto* layout = new QVBoxLayout(columnHost);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(12);
 
     // Card 1: Service control (approval-gated server-side when enabled).
     QVBoxLayout* svcLayout = nullptr;
-    QFrame* svcCard = makeSectionCard(tr("服务管理 (Service Control Manager / systemctl)"), content, &svcLayout);
-    auto* svcForm = new QFormLayout();
-    svcForm->setSpacing(6);
+    QFrame* svcCard = makeSectionCard(tr("服务管理 (Service Control Manager / systemctl)"), columnHost, &svcLayout);
+    auto* svcForm = makeAlignedForm(136);
     m_svcActionCombo = new QComboBox(svcCard);
     m_svcActionCombo->setObjectName(QStringLiteral("manageSysadminSvcActionCombo"));
+    m_svcActionCombo->setFixedHeight(30);
+    m_svcActionCombo->setMaximumWidth(200);
     m_svcActionCombo->addItems({QStringLiteral("start"), QStringLiteral("stop"), QStringLiteral("restart"),
                                 QStringLiteral("pause"), QStringLiteral("resume"), QStringLiteral("config"),
                                 QStringLiteral("delete")});
-    svcForm->addRow(tr("操作:"), m_svcActionCombo);
+    addAlignedRow(svcForm, svcCard, tr("操作"), m_svcActionCombo);
     m_svcNameEdit = new QLineEdit(svcCard);
     m_svcNameEdit->setObjectName(QStringLiteral("manageSysadminSvcNameEdit"));
+    m_svcNameEdit->setFixedHeight(30);
     m_svcNameEdit->setPlaceholderText(tr("服务名，如 Spooler / ssh.service"));
-    svcForm->addRow(tr("服务:"), m_svcNameEdit);
+    addAlignedRow(svcForm, svcCard, tr("服务"), m_svcNameEdit);
     m_svcStartTypeCombo = new QComboBox(svcCard);
     m_svcStartTypeCombo->setObjectName(QStringLiteral("manageSysadminSvcStartTypeCombo"));
+    m_svcStartTypeCombo->setFixedHeight(30);
+    m_svcStartTypeCombo->setMaximumWidth(200);
     m_svcStartTypeCombo->addItems({QString(), QStringLiteral("auto"), QStringLiteral("demand"),
                                    QStringLiteral("disabled"), QStringLiteral("delayed")});
-    svcForm->addRow(tr("启动类型 (仅 config):"), m_svcStartTypeCombo);
+    addAlignedRow(svcForm, svcCard, tr("启动类型 (仅 config)"), m_svcStartTypeCombo);
     m_svcBinaryPathEdit = new QLineEdit(svcCard);
     m_svcBinaryPathEdit->setObjectName(QStringLiteral("manageSysadminSvcBinaryPathEdit"));
+    m_svcBinaryPathEdit->setFixedHeight(30);
     m_svcBinaryPathEdit->setPlaceholderText(tr("绝对路径，可留空"));
-    svcForm->addRow(tr("二进制路径 (仅 config):"), m_svcBinaryPathEdit);
+    addAlignedRow(svcForm, svcCard, tr("二进制路径 (仅 config)"), m_svcBinaryPathEdit);
     svcLayout->addLayout(svcForm);
     auto* svcBtnRow = new QHBoxLayout();
     m_svcManageBtn = new QPushButton(tr("下发服务操作"), svcCard);
@@ -1150,21 +1285,22 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
 
     // Card 2: WinINET system proxy.
     QVBoxLayout* proxyLayout = nullptr;
-    QFrame* proxyCard = makeSectionCard(tr("系统代理 (WinINET)"), content, &proxyLayout);
-    auto* proxyForm = new QFormLayout();
-    proxyForm->setSpacing(6);
+    QFrame* proxyCard = makeSectionCard(tr("系统代理 (WinINET)"), columnHost, &proxyLayout);
+    auto* proxyForm = makeAlignedForm(136);
     m_proxyEnableCheck = new QCheckBox(tr("启用系统代理"), proxyCard);
     m_proxyEnableCheck->setObjectName(QStringLiteral("manageSysadminProxyEnableCheck"));
     m_proxyEnableCheck->setChecked(true);
-    proxyForm->addRow(tr("状态:"), m_proxyEnableCheck);
+    addAlignedRow(proxyForm, proxyCard, tr("状态"), m_proxyEnableCheck);
     m_proxyServerEdit = new QLineEdit(proxyCard);
     m_proxyServerEdit->setObjectName(QStringLiteral("manageSysadminProxyServerEdit"));
+    m_proxyServerEdit->setFixedHeight(30);
     m_proxyServerEdit->setPlaceholderText(tr("host:port，如 10.0.0.5:8080"));
-    proxyForm->addRow(tr("代理地址:"), m_proxyServerEdit);
+    addAlignedRow(proxyForm, proxyCard, tr("代理地址"), m_proxyServerEdit);
     m_proxyOverrideEdit = new QLineEdit(proxyCard);
     m_proxyOverrideEdit->setObjectName(QStringLiteral("manageSysadminProxyOverrideEdit"));
+    m_proxyOverrideEdit->setFixedHeight(30);
     m_proxyOverrideEdit->setPlaceholderText(tr("可选绕过列表，如 <local>;*.corp.local"));
-    proxyForm->addRow(tr("绕过:"), m_proxyOverrideEdit);
+    addAlignedRow(proxyForm, proxyCard, tr("绕过"), m_proxyOverrideEdit);
     proxyLayout->addLayout(proxyForm);
     auto* proxyBtnRow = new QHBoxLayout();
     m_proxyApplyBtn = new QPushButton(tr("应用代理设置"), proxyCard);
@@ -1187,21 +1323,24 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
 
     // Card 3: Hosts file.
     QVBoxLayout* hostsLayout = nullptr;
-    QFrame* hostsCard = makeSectionCard(tr("Hosts 文件"), content, &hostsLayout);
-    auto* hostsForm = new QFormLayout();
-    hostsForm->setSpacing(6);
+    QFrame* hostsCard = makeSectionCard(tr("Hosts 文件"), columnHost, &hostsLayout);
+    auto* hostsForm = makeAlignedForm(136);
     m_hostsOpCombo = new QComboBox(hostsCard);
     m_hostsOpCombo->setObjectName(QStringLiteral("manageSysadminHostsOpCombo"));
+    m_hostsOpCombo->setFixedHeight(30);
+    m_hostsOpCombo->setMaximumWidth(200);
     m_hostsOpCombo->addItems({QStringLiteral("get"), QStringLiteral("add"), QStringLiteral("remove")});
-    hostsForm->addRow(tr("操作:"), m_hostsOpCombo);
+    addAlignedRow(hostsForm, hostsCard, tr("操作"), m_hostsOpCombo);
     m_hostsIpEdit = new QLineEdit(hostsCard);
     m_hostsIpEdit->setObjectName(QStringLiteral("manageSysadminHostsIpEdit"));
+    m_hostsIpEdit->setFixedHeight(30);
     m_hostsIpEdit->setPlaceholderText(tr("IP 地址，如 10.0.0.9 (get 时忽略)"));
-    hostsForm->addRow(tr("IP:"), m_hostsIpEdit);
+    addAlignedRow(hostsForm, hostsCard, tr("IP"), m_hostsIpEdit);
     m_hostsNameEdit = new QLineEdit(hostsCard);
     m_hostsNameEdit->setObjectName(QStringLiteral("manageSysadminHostsNameEdit"));
+    m_hostsNameEdit->setFixedHeight(30);
     m_hostsNameEdit->setPlaceholderText(tr("主机名，如 files.corp.local"));
-    hostsForm->addRow(tr("主机名:"), m_hostsNameEdit);
+    addAlignedRow(hostsForm, hostsCard, tr("主机名"), m_hostsNameEdit);
     hostsLayout->addLayout(hostsForm);
     auto* hostsBtnRow = new QHBoxLayout();
     m_hostsApplyBtn = new QPushButton(tr("执行 Hosts 操作"), hostsCard);
@@ -1221,8 +1360,9 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
 
     // Card 4: Power / session.
     QVBoxLayout* powerLayout = nullptr;
-    QFrame* powerCard = makeSectionCard(tr("电源与会话"), content, &powerLayout);
+    QFrame* powerCard = makeSectionCard(tr("电源与会话"), columnHost, &powerLayout);
     auto* powerRow = new QHBoxLayout();
+    powerRow->setSpacing(8);
     m_lockScreenBtn = new QPushButton(tr("锁屏"), powerCard);
     m_lockScreenBtn->setObjectName(QStringLiteral("manageSysadminLockBtn"));
     m_lockScreenBtn->setFixedHeight(30);
@@ -1257,18 +1397,20 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
 
     // Card 5: Bounded registry listing (Windows only).
     QVBoxLayout* regLayout = nullptr;
-    QFrame* regCard = makeSectionCard(tr("注册表浏览 (reg_list, 只读)"), content, &regLayout);
-    auto* regForm = new QFormLayout();
-    regForm->setSpacing(6);
+    QFrame* regCard = makeSectionCard(tr("注册表浏览 (reg_list, 只读)"), columnHost, &regLayout);
+    auto* regForm = makeAlignedForm(136);
     m_regListPathEdit = new QLineEdit(regCard);
     m_regListPathEdit->setObjectName(QStringLiteral("manageSysadminRegPathEdit"));
+    m_regListPathEdit->setFixedHeight(30);
     m_regListPathEdit->setPlaceholderText(tr("HKLM\\Software\\Microsoft"));
-    regForm->addRow(tr("路径:"), m_regListPathEdit);
+    addAlignedRow(regForm, regCard, tr("路径"), m_regListPathEdit);
     m_regListDepthSpin = new QSpinBox(regCard);
     m_regListDepthSpin->setObjectName(QStringLiteral("manageSysadminRegDepthSpin"));
     m_regListDepthSpin->setRange(0, 3);
     m_regListDepthSpin->setValue(0);
-    regForm->addRow(tr("递归深度:"), m_regListDepthSpin);
+    m_regListDepthSpin->setFixedHeight(30);
+    m_regListDepthSpin->setMaximumWidth(140);
+    addAlignedRow(regForm, regCard, tr("递归深度"), m_regListDepthSpin);
     regLayout->addLayout(regForm);
     auto* regRow = new QHBoxLayout();
     m_regListBtn = new QPushButton(tr("读取注册表项"), regCard);
@@ -1287,18 +1429,18 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
 
     // Card 6: One-way operator notice/message.
     QVBoxLayout* msgLayout = nullptr;
-    QFrame* msgCard = makeSectionCard(tr("向目标发送消息 (remote_message)"), content, &msgLayout);
-    auto* msgForm = new QFormLayout();
-    msgForm->setSpacing(6);
+    QFrame* msgCard = makeSectionCard(tr("向目标发送消息 (remote_message)"), columnHost, &msgLayout);
+    auto* msgForm = makeAlignedForm(136);
     m_remoteMsgTitleEdit = new QLineEdit(msgCard);
     m_remoteMsgTitleEdit->setObjectName(QStringLiteral("manageSysadminMsgTitleEdit"));
+    m_remoteMsgTitleEdit->setFixedHeight(30);
     m_remoteMsgTitleEdit->setPlaceholderText(tr("可选标题 (最多 128 字节)"));
-    msgForm->addRow(tr("标题:"), m_remoteMsgTitleEdit);
+    addAlignedRow(msgForm, msgCard, tr("标题"), m_remoteMsgTitleEdit);
     m_remoteMsgEdit = new QPlainTextEdit(msgCard);
     m_remoteMsgEdit->setObjectName(QStringLiteral("manageSysadminMsgEdit"));
     m_remoteMsgEdit->setPlaceholderText(tr("消息正文 (最多 1024 字节)"));
-    m_remoteMsgEdit->setFixedHeight(64);
-    msgForm->addRow(tr("正文:"), m_remoteMsgEdit);
+    m_remoteMsgEdit->setFixedHeight(68);
+    addAlignedRow(msgForm, msgCard, tr("正文"), m_remoteMsgEdit);
     msgLayout->addLayout(msgForm);
     auto* msgRow = new QHBoxLayout();
     m_remoteMsgSendBtn = new QPushButton(tr("发送通知"), msgCard);
@@ -1315,17 +1457,27 @@ QWidget* BeaconManageWorkspace::buildSysadminTab(QWidget* parent) {
     msgLayout->addLayout(msgRow);
     layout->addWidget(msgCard);
 
-    // Output area: task ids and recent response notes.
-    m_sysadminOutput = new QPlainTextEdit(content);
+    layout->addStretch(1);
+    contentOuter->addWidget(columnHost, 1);
+    contentOuter->addStretch(0);
+    scroll->setWidget(content);
+    splitter->addWidget(scroll);
+
+    // Output area: pinned below the scrollable cards via a vertical splitter.
+    m_sysadminOutput = new QPlainTextEdit(splitter);
     m_sysadminOutput->setObjectName(QStringLiteral("manageSysadminOutput"));
     m_sysadminOutput->setReadOnly(true);
     m_sysadminOutput->setMaximumBlockCount(2000);
-    m_sysadminOutput->setFixedHeight(90);
-    layout->addWidget(m_sysadminOutput);
+    m_sysadminOutput->setMinimumHeight(80);
+    m_sysadminOutput->setFont(theme::Tokens::monoFont(8.5));
+    m_sysadminOutput->setPlaceholderText(tr("系统管理任务输出将显示在此处..."));
+    splitter->addWidget(m_sysadminOutput);
 
-    layout->addStretch(1);
-    scroll->setWidget(content);
-    return scroll;
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({340, 110});
+    tabLayout->addWidget(splitter, 1);
+    return tab;
 }
 
 void BeaconManageWorkspace::sendSysadminAction(const QString& path, const QJsonObject& payload, const QString& label) {

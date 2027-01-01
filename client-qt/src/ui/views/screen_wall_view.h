@@ -14,6 +14,9 @@
 class QFrame;
 class QGridLayout;
 class QPushButton;
+class QResizeEvent;
+class QScrollArea;
+class QShowEvent;
 class QTimer;
 class QToolButton;
 
@@ -58,6 +61,8 @@ public:
     QStringList wallBeaconIds() const { return m_order; }
     // Short status text of the last refresh (for tests / the header line).
     QString statusText() const;
+    // Current responsive column count of the thumbnail grid.
+    int columnCount() const { return m_columns; }
     void resetForServerSwitch();
 
 public slots:
@@ -73,6 +78,10 @@ private slots:
     void onBeaconUpserted(const zshell::core::Beacon& beacon);
     void onBeaconRemoved(const QString& beaconId);
 
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+
 private:
     struct Tile {
         QString beaconId;
@@ -85,6 +94,8 @@ private:
     };
 
     void setupUi();
+    int effectiveColumns() const;
+    void reflowGrid();
     void reconcileTiles();
     void rebuildTileIndex();
     void updateTile(Tile& tile);
@@ -104,6 +115,7 @@ private:
     core::AppState* m_state = nullptr;
     net::TransportIface* m_api = nullptr;
 
+    QScrollArea* m_scroll = nullptr;
     QGridLayout* m_grid = nullptr;
     QLabel* m_emptyHint = nullptr;
     QLabel* m_statusLabel = nullptr;

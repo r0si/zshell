@@ -17,12 +17,15 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSet>
+#include <QShowEvent>
 #include <QStyle>
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace zshell::ui {
 namespace {
@@ -50,7 +53,9 @@ QByteArray decodeWallImage(const QString& rawValue) {
 
 constexpr int kThumbWidth = 236;
 constexpr int kThumbHeight = 132;
-constexpr int kWallColumns = 3;
+constexpr int kTileCardWidth = kThumbWidth + 22;
+constexpr int kWallGridSpacing = 12;
+constexpr int kDefaultWallColumns = 3;
 // Server maximum for GET /api/screens/latest?limit= — ask for as many beacons
 // as the endpoint will give in one read; anything beyond it falls back to the
 // per-beacon request.
@@ -117,20 +122,20 @@ void ScreenWallView::setupUi() {
     m_statusLabel->setWordWrap(true);
     root->addWidget(m_statusLabel);
 
-    auto* scroll = new QScrollArea(this);
-    scroll->setObjectName(QStringLiteral("screenWallScroll"));
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    auto* host = new QWidget(scroll);
+    m_scroll = new QScrollArea(this);
+    m_scroll->setObjectName(QStringLiteral("screenWallScroll"));
+    m_scroll->setWidgetResizable(true);
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    auto* host = new QWidget(m_scroll);
     host->setObjectName(QStringLiteral("screenWallGrid"));
     host->setProperty("surface", QStringLiteral("canvas"));
     m_grid = new QGridLayout(host);
-    m_grid->setContentsMargins(0, 0, 0, 0);
-    m_grid->setHorizontalSpacing(10);
-    m_grid->setVerticalSpacing(10);
+    m_grid->setContentsMargins(0, 0, 4, 4);
+    m_grid->setHorizontalSpacing(kWallGridSpacing);
+    m_grid->setVerticalSpacing(kWallGridSpacing);
     m_grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    scroll->setWidget(host);
-    root->addWidget(scroll, 1);
+    m_scroll->setWidget(host);
+    root->addWidget(m_scroll, 1);
 
     m_emptyHint = new QLabel(tr("暂无 Beacon。Beacon 上线后这里会自动出现缩略图卡片。"), this);
     m_emptyHint->setObjectName(QStringLiteral("screenWallEmptyHint"));
@@ -139,6 +144,54 @@ void ScreenWallView::setupUi() {
     m_emptyHint->setMinimumHeight(120);
     m_emptyHint->setVisible(true);
     m_grid->addWidget(m_emptyHint, 0, 0);
+}
+
+int ScreenWallView::effectiveColumns() const {
+    const int avail = (m_scroll && m_scroll->viewport() && m_scroll->viewport()->width() > 100)
+                          ? m_scroll->viewport()->width()
+                          : (width() > 100 ? width() - 36 : 0);
+    if (avail <= 0) {
+        return kDefaultWallColumns;
+    }
+    return std::max(1, (avail + kWallGridSpacing) / (kTileCardWidth + kWallGridSpacing));
+}
+
+void ScreenWallView::reflowGrid() {
+    if (!m_grid) return;
+    const int cols = effectiveColumns();
+    m_columns = cols;
+    for (int i = m_grid->count() - 1; i >= 0; --i) {
+        QLayoutItem* item = m_grid->takeAt(i);
+        if (item) delete item;
+    }
+    if (m_emptyHint) {
+        m_emptyHint->setVisible(m_tiles.isEmpty());
+        if (m_tiles.isEmpty()) {
+            m_grid->addWidget(m_emptyHint, 0, 0, 1, cols);
+        }
+    }
+    for (int i = 0; i < m_tiles.size(); ++i) {
+        Tile& t = m_tiles[i];
+        QWidget* card = t.image ? t.image->parentWidget() : nullptr;
+        if (!card) continue;
+        m_grid->addWidget(card, i / cols, i % cols);
+    }
+}
+
+void ScreenWallView::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    const int cols = effectiveColumns();
+    if (cols != m_columns) {
+        reflowGrid();
+    }
+}
+
+void ScreenWallView::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    const int cols = effectiveColumns();
+    if (cols != m_columns) {
+        reflowGrid();
+    }
 }
 
 QString ScreenWallView::agentPath(const QString& beaconId, const QString& suffix) {
@@ -337,10 +390,10 @@ void ScreenWallView::reconcileTiles() {
             auto* card = new QFrame();
             card->setObjectName(QStringLiteral("screenWallTile_%1").arg(b.id));
             card->setProperty("panel", QStringLiteral("surface"));
-            card->setFixedWidth(kThumbWidth + 20);
+            card->setFixedWidth(kTileCardWidth);
             auto* layout = new QVBoxLayout(card);
-            layout->setContentsMargins(10, 8, 10, 8);
-            layout->setSpacing(4);
+            layout->setContentsMargins(10, 10, 10, 10);
+            layout->setSpacing(6);
             auto* head = new QHBoxLayout();
             head->setContentsMargins(0, 0, 0, 0);
             head->setSpacing(6);
@@ -355,8 +408,8 @@ void ScreenWallView::reconcileTiles() {
             t.refresh = new QToolButton(card);
             t.refresh->setObjectName(QStringLiteral("screenWallTileRefresh_%1").arg(b.id));
             t.refresh->setText(tr("刷新"));
-            t.refresh->setProperty("role", QStringLiteral("errorLink"));
-            t.refresh->setFixedHeight(22);
+            t.refresh->setProperty("chip", true);
+            t.refresh->setFixedHeight(24);
             const QString id = b.id;
             connect(t.refresh, &QToolButton::clicked, this, [this, id]() { requestThumbnail(id); });
             head->addWidget(t.refresh);
@@ -395,20 +448,8 @@ void ScreenWallView::reconcileTiles() {
         }
         m_tiles = std::move(orderedTiles);
         rebuildTileIndex();
-        // Re-flow every tile into the grid only when membership or order changed.
-        for (int i = m_grid->count() - 1; i >= 0; --i) {
-            QLayoutItem* item = m_grid->takeAt(i);
-            if (item) delete item;
-        }
-        if (m_emptyHint) {
-            m_emptyHint->setVisible(want.isEmpty());
-            if (want.isEmpty()) m_grid->addWidget(m_emptyHint, 0, 0);
-        }
-        for (int i = 0; i < m_tiles.size(); ++i) {
-            Tile& t = m_tiles[i];
-            QWidget* card = t.image ? t.image->parentWidget() : nullptr;
-            if (!card) continue;
-            m_grid->addWidget(card, i / kWallColumns, i % kWallColumns);
+        reflowGrid();
+        for (Tile& t : m_tiles) {
             updateTile(t);
         }
     }

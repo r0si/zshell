@@ -28,6 +28,8 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QSplitter>
 #include <QSvgRenderer>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -60,6 +62,57 @@ QString extractJsonId(const QJsonObject& obj, const QString& key) {
     return {};
 }
 
+QFormLayout* makeDialogForm(int labelWidth = 104) {
+    auto* form = new QFormLayout();
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(8);
+    form->setProperty("zshellLabelWidth", labelWidth);
+    return form;
+}
+
+void addFormField(QFormLayout* form, QWidget* parent, const QString& labelText, QWidget* field) {
+    auto* lbl = new QLabel(labelText, parent);
+    lbl->setProperty("role", QStringLiteral("secondary"));
+    lbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    const int w = form->property("zshellLabelWidth").toInt();
+    if (w > 0) {
+        lbl->setMinimumWidth(w);
+    }
+    form->addRow(lbl, field);
+}
+
+void addFormLayoutRow(QFormLayout* form, QWidget* parent, const QString& labelText, QLayout* rowLayout) {
+    auto* lbl = new QLabel(labelText, parent);
+    lbl->setProperty("role", QStringLiteral("secondary"));
+    lbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    const int w = form->property("zshellLabelWidth").toInt();
+    if (w > 0) {
+        lbl->setMinimumWidth(w);
+    }
+    form->addRow(lbl, rowLayout);
+}
+
+QWidget* wrapInScrollArea(QWidget* page, const QString& scrollName) {
+    auto* pageLayout = new QVBoxLayout(page);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(0);
+
+    auto* scroll = new QScrollArea(page);
+    scroll->setObjectName(scrollName);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+
+    auto* body = new QWidget(scroll);
+    body->setProperty("surface", QStringLiteral("canvas"));
+    scroll->setWidget(body);
+    pageLayout->addWidget(scroll);
+    return body;
+}
+
 } // namespace
 
 PayloadDialog::PayloadDialog(core::AppState* state,
@@ -70,7 +123,8 @@ PayloadDialog::PayloadDialog(core::AppState* state,
       m_api(api) {
     setWindowTitle(tr("生成载荷"));
     setModal(true);
-    setMinimumWidth(560);
+    setMinimumSize(640, 520);
+    resize(760, 660);
 
     m_pollTimer = new QTimer(this);
     m_pollTimer->setInterval(1200);
@@ -112,6 +166,7 @@ void PayloadDialog::setupUi() {
     // the optional agent-module selection.
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName(QStringLiteral("payloadTabs"));
+    m_tabs->setDocumentMode(true);
     auto* generationPage = new QWidget(m_tabs);
     generationPage->setObjectName(QStringLiteral("payloadGenerationPage"));
     setupGenerationTab(generationPage);
@@ -137,35 +192,39 @@ void PayloadDialog::setupUi() {
 }
 
 void PayloadDialog::setupGenerationTab(QWidget* page) {
-    auto* root = new QVBoxLayout(page);
+    QWidget* body = wrapInScrollArea(page, QStringLiteral("payloadGenerationScroll"));
+    auto* root = new QVBoxLayout(body);
     root->setContentsMargins(14, 12, 14, 12);
     root->setSpacing(10);
 
-    auto* form = new QFormLayout();
-    form->setSpacing(10);
+    auto* form = makeDialogForm(108);
 
-    m_osCombo = new QComboBox(page);
+    m_osCombo = new QComboBox(body);
     m_osCombo->setObjectName(QStringLiteral("payloadOsCombo"));
+    m_osCombo->setFixedHeight(30);
     m_osCombo->addItems({QStringLiteral("windows"), QStringLiteral("linux")});
-    form->addRow(tr("目标系统"), m_osCombo);
+    addFormField(form, body, tr("目标系统"), m_osCombo);
 
-    m_archCombo = new QComboBox(page);
+    m_archCombo = new QComboBox(body);
     m_archCombo->setObjectName(QStringLiteral("payloadArchCombo"));
+    m_archCombo->setFixedHeight(30);
     m_archCombo->addItems({QStringLiteral("amd64"), QStringLiteral("386"), QStringLiteral("arm64")});
-    form->addRow(tr("架构"), m_archCombo);
+    addFormField(form, body, tr("架构"), m_archCombo);
 
-    m_formatCombo = new QComboBox(page);
+    m_formatCombo = new QComboBox(body);
     m_formatCombo->setObjectName(QStringLiteral("payloadFormatCombo"));
+    m_formatCombo->setFixedHeight(30);
     m_formatCombo->addItems({
         QStringLiteral("exe"),
         QStringLiteral("dll"),
         QStringLiteral("shellcode"),
         QStringLiteral("ps1"),
     });
-    form->addRow(tr("输出格式"), m_formatCombo);
+    addFormField(form, body, tr("输出格式"), m_formatCombo);
 
-    m_disguiseCombo = new QComboBox(page);
+    m_disguiseCombo = new QComboBox(body);
     m_disguiseCombo->setObjectName(QStringLiteral("payloadDisguiseCombo"));
+    m_disguiseCombo->setFixedHeight(30);
     m_disguiseCombo->addItem(tr("无伪装"), QString());
     m_disguiseCombo->addItem(tr("ZIP 压缩包 (.zip.exe)"), QStringLiteral("zip"));
     m_disguiseCombo->addItem(tr("PDF 文档 (.pdf.exe)"), QStringLiteral("pdf"));
@@ -177,12 +236,12 @@ void PayloadDialog::setupGenerationTab(QWidget* page) {
     m_disguiseCombo->addItem(tr("文件夹图标"), QStringLiteral("folder"));
     m_disguiseCombo->addItem(tr("Chrome 安装包"), QStringLiteral("chrome"));
     m_disguiseCombo->setToolTip(tr("仅 Windows EXE 生效：改写为双扩展名并嵌入对应图标/版本信息（如 invoice.zip.exe）"));
-    form->addRow(tr("伪装类型"), m_disguiseCombo);
+    addFormField(form, body, tr("伪装类型"), m_disguiseCombo);
 
-    m_lnkDisguiseCheck = new QCheckBox(tr("同时生成快捷方式并打包为 ZIP（.lnk + 隐藏 exe）"), page);
+    m_lnkDisguiseCheck = new QCheckBox(tr("同时生成快捷方式并打包为 ZIP（.lnk + 隐藏 exe）"), body);
     m_lnkDisguiseCheck->setObjectName(QStringLiteral("payloadLnkDisguiseCheck"));
     m_lnkDisguiseCheck->setToolTip(tr("勾选后服务端把 EXE 与带伪装图标的 .lnk 一起打成 ZIP 交付"));
-    form->addRow(tr("快捷方式封装"), m_lnkDisguiseCheck);
+    addFormField(form, body, tr("快捷方式封装"), m_lnkDisguiseCheck);
 
     auto updateDisguiseControls = [this]() {
         const bool exeWindows = m_osCombo->currentText() == QLatin1String("windows") &&
@@ -196,71 +255,83 @@ void PayloadDialog::setupGenerationTab(QWidget* page) {
             [updateDisguiseControls](const QString&) { updateDisguiseControls(); });
     updateDisguiseControls();
 
-    m_listenerCombo = new QComboBox(page);
+    m_listenerCombo = new QComboBox(body);
     m_listenerCombo->setObjectName(QStringLiteral("payloadListenerCombo"));
-    form->addRow(tr("监听器"), m_listenerCombo);
+    m_listenerCombo->setFixedHeight(30);
+    addFormField(form, body, tr("监听器"), m_listenerCombo);
 
-    m_profileEdit = new QLineEdit(page);
+    m_profileEdit = new QLineEdit(body);
     m_profileEdit->setObjectName(QStringLiteral("payloadProfileEdit"));
+    m_profileEdit->setFixedHeight(30);
     m_profileEdit->setPlaceholderText(tr("留空使用监听器默认 Profile"));
-    form->addRow(tr("Profile"), m_profileEdit);
+    addFormField(form, body, tr("Profile"), m_profileEdit);
 
-    m_filenameEdit = new QLineEdit(page);
+    m_filenameEdit = new QLineEdit(body);
     m_filenameEdit->setObjectName(QStringLiteral("payloadFilenameEdit"));
+    m_filenameEdit->setFixedHeight(30);
     m_filenameEdit->setPlaceholderText(tr("可选输出文件名，如 beacon.exe"));
-    form->addRow(tr("文件名"), m_filenameEdit);
+    addFormField(form, body, tr("文件名"), m_filenameEdit);
 
-    m_buildVersionEdit = new QLineEdit(page);
+    m_buildVersionEdit = new QLineEdit(body);
     m_buildVersionEdit->setObjectName(QStringLiteral("payloadBuildVersionEdit"));
+    m_buildVersionEdit->setFixedHeight(30);
     m_buildVersionEdit->setPlaceholderText(tr("可选构建版本标记，如 2026.12.18-a（字母数字 . _ + -）"));
-    form->addRow(tr("构建版本"), m_buildVersionEdit);
+    addFormField(form, body, tr("构建版本"), m_buildVersionEdit);
 
-    m_moduleHostWatchDirEdit = new QLineEdit(page);
+    m_moduleHostWatchDirEdit = new QLineEdit(body);
     m_moduleHostWatchDirEdit->setObjectName(QStringLiteral("payloadModuleHostWatchDirEdit"));
+    m_moduleHostWatchDirEdit->setFixedHeight(30);
     m_moduleHostWatchDirEdit->setPlaceholderText(tr("可选：plugin_host 热加载目录，如 OtherPlugins（留空关闭）"));
     m_moduleHostWatchDirEdit->setToolTip(tr("仅 Windows 的 plugin_host 模块生效；相对路径相对于 Agent 可执行文件目录，每 5 秒扫描 .dll 并热加载/卸载"));
-    form->addRow(tr("插件热加载目录"), m_moduleHostWatchDirEdit);
+    addFormField(form, body, tr("插件热加载目录"), m_moduleHostWatchDirEdit);
+
+    root->addLayout(form);
 
     // Optional module selection. Empty catalogue = server default (all modules).
     // Ticking no boxes explicitly asks for a core-only build ("core").
-    auto* modulesRow = new QVBoxLayout();
-    modulesRow->setSpacing(4);
+    auto* modulesCard = new QFrame(body);
+    modulesCard->setProperty("panel", QStringLiteral("subtle"));
+    auto* modulesRow = new QVBoxLayout(modulesCard);
+    modulesRow->setContentsMargins(12, 10, 12, 10);
+    modulesRow->setSpacing(6);
     auto* modulesHeader = new QHBoxLayout();
-    auto* modulesLbl = new QLabel(tr("可选模块（勾选编入；全不选 = 仅核心）"), page);
+    auto* modulesLbl = new QLabel(tr("可选模块（勾选编入；全不选 = 仅核心）"), modulesCard);
     modulesLbl->setProperty("role", QStringLiteral("secondary"));
     modulesHeader->addWidget(modulesLbl);
     modulesHeader->addStretch(1);
-    auto* refreshModulesBtn = new QPushButton(tr("刷新模块"), page);
+    auto* refreshModulesBtn = new QPushButton(tr("刷新模块"), modulesCard);
     refreshModulesBtn->setObjectName(QStringLiteral("payloadRefreshModulesBtn"));
-    refreshModulesBtn->setFixedHeight(24);
+    refreshModulesBtn->setFixedHeight(26);
     connect(refreshModulesBtn, &QPushButton::clicked, this, &PayloadDialog::loadModules);
     modulesHeader->addWidget(refreshModulesBtn);
     modulesRow->addLayout(modulesHeader);
 
-    m_moduleList = new QListWidget(page);
+    m_moduleList = new QListWidget(modulesCard);
     m_moduleList->setObjectName(QStringLiteral("payloadModuleList"));
-    m_moduleList->setFixedHeight(118);
+    m_moduleList->setFixedHeight(112);
     m_moduleList->setToolTip(tr("来自 GET /api/generate/modules 的 agent 模块目录"));
     modulesRow->addWidget(m_moduleList);
-    form->addRow(modulesRow);
-    root->addLayout(form);
+    root->addWidget(modulesCard);
 
     auto* actionRow = new QHBoxLayout();
     actionRow->setSpacing(8);
 
-    m_generateBtn = new QPushButton(tr("构建载荷"), page);
+    m_generateBtn = new QPushButton(tr("构建载荷"), body);
     m_generateBtn->setObjectName(QStringLiteral("payloadGenerateBtn"));
     m_generateBtn->setProperty("variant", QStringLiteral("primary"));
+    m_generateBtn->setFixedHeight(30);
     connect(m_generateBtn, &QPushButton::clicked, this, &PayloadDialog::generatePayload);
     actionRow->addWidget(m_generateBtn);
 
-    m_cradleBtn = new QPushButton(tr("生成下载指令"), page);
+    m_cradleBtn = new QPushButton(tr("生成下载指令"), body);
     m_cradleBtn->setObjectName(QStringLiteral("payloadCradleBtn"));
+    m_cradleBtn->setFixedHeight(30);
     connect(m_cradleBtn, &QPushButton::clicked, this, &PayloadDialog::generateOneLiner);
     actionRow->addWidget(m_cradleBtn);
 
-    m_downloadBtn = new QPushButton(tr("保存载荷"), page);
+    m_downloadBtn = new QPushButton(tr("保存载荷"), body);
     m_downloadBtn->setObjectName(QStringLiteral("payloadDownloadBtn"));
+    m_downloadBtn->setFixedHeight(30);
     m_downloadBtn->setEnabled(false);
     connect(m_downloadBtn, &QPushButton::clicked, this, &PayloadDialog::downloadCurrentBuild);
     actionRow->addWidget(m_downloadBtn);
@@ -268,48 +339,59 @@ void PayloadDialog::setupGenerationTab(QWidget* page) {
     actionRow->addStretch(1);
     root->addLayout(actionRow);
 
-    m_buildStatusLabel = new QLabel(tr("状态：就绪"), page);
+    m_buildStatusLabel = new QLabel(tr("状态：就绪"), body);
     m_buildStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    m_buildStatusLabel->setWordWrap(true);
     root->addWidget(m_buildStatusLabel);
 
     auto* cradleHeader = new QHBoxLayout();
-    auto* cradleLbl = new QLabel(tr("下载指令 / Cradle"), page);
+    auto* cradleLbl = new QLabel(tr("下载指令 / Cradle"), body);
     cradleLbl->setProperty("role", QStringLiteral("secondary"));
     cradleHeader->addWidget(cradleLbl);
     cradleHeader->addStretch(1);
-    m_copyCradleBtn = new QPushButton(tr("复制指令"), page);
-    m_copyCradleBtn->setFixedHeight(24);
+    m_copyCradleBtn = new QPushButton(tr("复制指令"), body);
+    m_copyCradleBtn->setFixedHeight(26);
     connect(m_copyCradleBtn, &QPushButton::clicked, this, &PayloadDialog::copyCradle);
     cradleHeader->addWidget(m_copyCradleBtn);
     root->addLayout(cradleHeader);
 
-    m_cradleEdit = new QPlainTextEdit(page);
+    m_cradleEdit = new QPlainTextEdit(body);
     m_cradleEdit->setObjectName(QStringLiteral("payloadCradleEdit"));
     m_cradleEdit->setReadOnly(true);
     m_cradleEdit->setFont(theme::Tokens::monoFont(9.0));
-    m_cradleEdit->setFixedHeight(110);
+    m_cradleEdit->setFixedHeight(96);
     m_cradleEdit->setPlaceholderText(tr("点击“生成下载指令”可生成一行式上线命令..."));
     root->addWidget(m_cradleEdit);
+    root->addStretch(1);
 }
 
 void PayloadDialog::setupRolloutsTab(QWidget* page) {
     auto* root = new QVBoxLayout(page);
     root->setContentsMargins(14, 12, 14, 12);
-    root->setSpacing(8);
+    root->setSpacing(10);
 
     auto* header = new QHBoxLayout();
     auto* title = new QLabel(tr("发布与 Rollouts"), page);
-    title->setProperty("role", QStringLiteral("secondary"));
+    title->setProperty("role", QStringLiteral("sectionTitle"));
     header->addWidget(title);
     header->addStretch(1);
     m_refreshRolloutsBtn = new QPushButton(tr("刷新 Rollouts"), page);
     m_refreshRolloutsBtn->setObjectName(QStringLiteral("payloadRefreshRolloutsBtn"));
-    m_refreshRolloutsBtn->setFixedHeight(24);
+    m_refreshRolloutsBtn->setFixedHeight(28);
     connect(m_refreshRolloutsBtn, &QPushButton::clicked, this, &PayloadDialog::refreshRollouts);
     header->addWidget(m_refreshRolloutsBtn);
     root->addLayout(header);
 
-    m_rolloutTable = new QTableWidget(page);
+    auto* splitter = new QSplitter(Qt::Vertical, page);
+    splitter->setObjectName(QStringLiteral("payloadRolloutSplitter"));
+    splitter->setChildrenCollapsible(false);
+
+    auto* topPane = new QWidget(splitter);
+    auto* topLayout = new QVBoxLayout(topPane);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(8);
+
+    m_rolloutTable = new QTableWidget(topPane);
     m_rolloutTable->setObjectName(QStringLiteral("payloadRolloutsTable"));
     m_rolloutTable->setColumnCount(7);
     m_rolloutTable->setHorizontalHeaderLabels({
@@ -318,9 +400,17 @@ void PayloadDialog::setupRolloutsTab(QWidget* page) {
     });
     m_rolloutTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_rolloutTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_rolloutTable->setAlternatingRowColors(true);
     m_rolloutTable->verticalHeader()->setVisible(false);
+    m_rolloutTable->horizontalHeader()->setMinimumSectionSize(52);
     m_rolloutTable->horizontalHeader()->setStretchLastSection(true);
-    m_rolloutTable->setMinimumHeight(180);
+    m_rolloutTable->setColumnWidth(0, 56);
+    m_rolloutTable->setColumnWidth(1, 130);
+    m_rolloutTable->setColumnWidth(2, 84);
+    m_rolloutTable->setColumnWidth(3, 76);
+    m_rolloutTable->setColumnWidth(4, 84);
+    m_rolloutTable->setColumnWidth(5, 76);
+    m_rolloutTable->setMinimumHeight(140);
     connect(m_rolloutTable, &QTableWidget::itemSelectionChanged, this, [this]() {
         const auto selected = m_rolloutTable->selectedItems();
         if (selected.isEmpty()) {
@@ -335,7 +425,7 @@ void PayloadDialog::setupRolloutsTab(QWidget* page) {
         m_rolloutSelectedStatus = statusItem ? statusItem->text() : QString();
         updateRolloutControls();
     });
-    root->addWidget(m_rolloutTable, 1);
+    topLayout->addWidget(m_rolloutTable, 1);
 
     // Lifecycle controls for the selected rollout: pause/resume/cancel/rollback
     // (POST /api/rollouts/:id/<verb>) plus the per-wave assignment detail
@@ -344,12 +434,12 @@ void PayloadDialog::setupRolloutsTab(QWidget* page) {
     // surfaces server refusals (409) verbatim.
     auto* actions = new QHBoxLayout();
     actions->setSpacing(8);
-    auto makeAction = [this, page, actions](const QString& text, const QString& objectName, const QString& tip) {
-        auto* btn = new QPushButton(text, page);
+    auto makeAction = [topPane, actions](const QString& text, const QString& objectName, const QString& tip) {
+        auto* btn = new QPushButton(text, topPane);
         btn->setObjectName(objectName);
         btn->setToolTip(tip);
         btn->setEnabled(false);
-        btn->setFixedHeight(24);
+        btn->setFixedHeight(28);
         actions->addWidget(btn);
         return btn;
     };
@@ -361,23 +451,30 @@ void PayloadDialog::setupRolloutsTab(QWidget* page) {
                                     tr("仅 paused 状态可继续：续上当前观察窗口或派发下一波"));
     m_rolloutCancelBtn = makeAction(tr("取消"), QStringLiteral("payloadRolloutCancelBtn"),
                                     tr("running 或 paused 可取消；不再派发后续波次"));
+    m_rolloutCancelBtn->setProperty("variant", QStringLiteral("danger"));
     m_rolloutRollbackBtn = makeAction(tr("回滚"), QStringLiteral("payloadRolloutRollbackBtn"),
                                       tr("向该 Rollout 触及的 Beacon 下发回滚版本（需配置 rollback_release_id）"));
     actions->addStretch(1);
-    root->addLayout(actions);
+    topLayout->addLayout(actions);
     connect(m_rolloutDetailBtn, &QPushButton::clicked, this, &PayloadDialog::loadRolloutDetail);
     connect(m_rolloutPauseBtn, &QPushButton::clicked, this, &PayloadDialog::pauseSelectedRollout);
     connect(m_rolloutResumeBtn, &QPushButton::clicked, this, &PayloadDialog::resumeSelectedRollout);
     connect(m_rolloutCancelBtn, &QPushButton::clicked, this, &PayloadDialog::cancelSelectedRollout);
     connect(m_rolloutRollbackBtn, &QPushButton::clicked, this, &PayloadDialog::rollbackSelectedRollout);
+    splitter->addWidget(topPane);
 
-    m_rolloutAssignmentsLabel = new QLabel(tr("尚未查看分配明细"), page);
+    auto* bottomPane = new QWidget(splitter);
+    auto* bottomLayout = new QVBoxLayout(bottomPane);
+    bottomLayout->setContentsMargins(0, 6, 0, 0);
+    bottomLayout->setSpacing(6);
+
+    m_rolloutAssignmentsLabel = new QLabel(tr("尚未查看分配明细"), bottomPane);
     m_rolloutAssignmentsLabel->setObjectName(QStringLiteral("payloadRolloutAssignmentsLabel"));
     m_rolloutAssignmentsLabel->setProperty("role", QStringLiteral("secondary"));
     m_rolloutAssignmentsLabel->setWordWrap(true);
-    root->addWidget(m_rolloutAssignmentsLabel);
+    bottomLayout->addWidget(m_rolloutAssignmentsLabel);
 
-    m_rolloutAssignmentsTable = new QTableWidget(page);
+    m_rolloutAssignmentsTable = new QTableWidget(bottomPane);
     m_rolloutAssignmentsTable->setObjectName(QStringLiteral("payloadRolloutAssignmentsTable"));
     m_rolloutAssignmentsTable->setColumnCount(6);
     m_rolloutAssignmentsTable->setHorizontalHeaderLabels({
@@ -385,10 +482,23 @@ void PayloadDialog::setupRolloutsTab(QWidget* page) {
     });
     m_rolloutAssignmentsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_rolloutAssignmentsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_rolloutAssignmentsTable->setAlternatingRowColors(true);
     m_rolloutAssignmentsTable->verticalHeader()->setVisible(false);
+    m_rolloutAssignmentsTable->horizontalHeader()->setMinimumSectionSize(52);
     m_rolloutAssignmentsTable->horizontalHeader()->setStretchLastSection(true);
-    m_rolloutAssignmentsTable->setMaximumHeight(150);
-    root->addWidget(m_rolloutAssignmentsTable);
+    m_rolloutAssignmentsTable->setColumnWidth(0, 56);
+    m_rolloutAssignmentsTable->setColumnWidth(1, 130);
+    m_rolloutAssignmentsTable->setColumnWidth(2, 84);
+    m_rolloutAssignmentsTable->setColumnWidth(3, 96);
+    m_rolloutAssignmentsTable->setColumnWidth(4, 96);
+    m_rolloutAssignmentsTable->setMinimumHeight(110);
+    bottomLayout->addWidget(m_rolloutAssignmentsTable, 1);
+    splitter->addWidget(bottomPane);
+
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({240, 160});
+    root->addWidget(splitter, 1);
 
     m_rolloutStatusLabel = new QLabel(tr("尚未加载 Rollouts"), page);
     m_rolloutStatusLabel->setObjectName(QStringLiteral("payloadRolloutStatus"));
@@ -401,98 +511,120 @@ void PayloadDialog::setupRolloutsTab(QWidget* page) {
 // POST /api/payloads/delivery-kit, plus a QR preview for the landing URL via
 // GET /api/payloads/qr?format=svg. Nothing is persisted server-side.
 void PayloadDialog::setupDeliveryKitTab(QWidget* page) {
-    auto* root = new QVBoxLayout(page);
+    QWidget* body = wrapInScrollArea(page, QStringLiteral("payloadDeliveryKitScroll"));
+    auto* root = new QVBoxLayout(body);
     root->setContentsMargins(14, 12, 14, 12);
-    root->setSpacing(8);
+    root->setSpacing(10);
 
-    auto* intro = new QLabel(tr("把载荷、主题化诱饵页、快捷方式、话术模板与落地页链接/二维码打包为一个 zip（服务端内存生成，不落盘）。"), page);
+    auto* intro = new QLabel(tr("把载荷、主题化诱饵页、快捷方式、话术模板与落地页链接/二维码打包为一个 zip（服务端内存生成，不落盘）。"), body);
     intro->setProperty("role", QStringLiteral("secondary"));
     intro->setWordWrap(true);
     root->addWidget(intro);
 
-    auto* form = new QFormLayout();
-    form->setSpacing(8);
+    auto* form = makeDialogForm(96);
 
-    m_kitThemeCombo = new QComboBox(page);
+    m_kitThemeCombo = new QComboBox(body);
     m_kitThemeCombo->setObjectName(QStringLiteral("payloadKitThemeCombo"));
+    m_kitThemeCombo->setFixedHeight(30);
     m_kitThemeCombo->addItems({
         QStringLiteral("invoice"), QStringLiteral("password-reset"), QStringLiteral("security-notice"),
         QStringLiteral("hr-notice"), QStringLiteral("it-maintenance"), QStringLiteral("shipping"),
     });
-    form->addRow(tr("诱饵主题"), m_kitThemeCombo);
+    addFormField(form, body, tr("诱饵主题"), m_kitThemeCombo);
 
-    m_kitTitleEdit = new QLineEdit(page);
+    m_kitTitleEdit = new QLineEdit(body);
     m_kitTitleEdit->setObjectName(QStringLiteral("payloadKitTitleEdit"));
+    m_kitTitleEdit->setFixedHeight(30);
     m_kitTitleEdit->setPlaceholderText(tr("通知标题（单行，≤128 字节）"));
-    form->addRow(tr("标题"), m_kitTitleEdit);
+    addFormField(form, body, tr("标题"), m_kitTitleEdit);
 
-    m_kitPayloadNameEdit = new QLineEdit(page);
+    m_kitPayloadNameEdit = new QLineEdit(body);
     m_kitPayloadNameEdit->setObjectName(QStringLiteral("payloadKitPayloadNameEdit"));
+    m_kitPayloadNameEdit->setFixedHeight(30);
     m_kitPayloadNameEdit->setPlaceholderText(QStringLiteral("invoice-q3.pdf.exe"));
-    form->addRow(tr("载荷文件名"), m_kitPayloadNameEdit);
+    addFormField(form, body, tr("载荷文件名"), m_kitPayloadNameEdit);
 
-    m_kitLandingEdit = new QLineEdit(page);
+    m_kitLandingEdit = new QLineEdit(body);
     m_kitLandingEdit->setObjectName(QStringLiteral("payloadKitLandingEdit"));
+    m_kitLandingEdit->setFixedHeight(30);
     m_kitLandingEdit->setPlaceholderText(tr("落地页 URL（http/https，≤271 字节；可留空）"));
-    form->addRow(tr("落地页"), m_kitLandingEdit);
+    addFormField(form, body, tr("落地页"), m_kitLandingEdit);
 
-    m_kitShortcutEdit = new QLineEdit(page);
+    m_kitShortcutEdit = new QLineEdit(body);
     m_kitShortcutEdit->setObjectName(QStringLiteral("payloadKitShortcutEdit"));
+    m_kitShortcutEdit->setFixedHeight(30);
     m_kitShortcutEdit->setPlaceholderText(QStringLiteral("Portal.url"));
-    form->addRow(tr("快捷方式名"), m_kitShortcutEdit);
+    addFormField(form, body, tr("快捷方式名"), m_kitShortcutEdit);
 
-    m_kitTalkEdit = new QPlainTextEdit(page);
+    m_kitTalkEdit = new QPlainTextEdit(body);
     m_kitTalkEdit->setObjectName(QStringLiteral("payloadKitTalkEdit"));
     m_kitTalkEdit->setFixedHeight(72);
     m_kitTalkEdit->setPlaceholderText(tr("话术模板（可留空，服务端用中文默认模板）"));
-    form->addRow(tr("话术模板"), m_kitTalkEdit);
+    addFormField(form, body, tr("话术模板"), m_kitTalkEdit);
     root->addLayout(form);
 
     auto* payloadRow = new QHBoxLayout();
-    m_kitPayloadFileBtn = new QPushButton(tr("选择载荷文件..."), page);
+    payloadRow->setSpacing(8);
+    m_kitPayloadFileBtn = new QPushButton(tr("选择载荷文件..."), body);
     m_kitPayloadFileBtn->setObjectName(QStringLiteral("payloadKitPayloadFileBtn"));
-    m_kitPayloadFileBtn->setFixedHeight(26);
+    m_kitPayloadFileBtn->setFixedHeight(28);
     connect(m_kitPayloadFileBtn, &QPushButton::clicked, this, &PayloadDialog::chooseDeliveryKitPayload);
     payloadRow->addWidget(m_kitPayloadFileBtn);
-    m_kitUseBuildBtn = new QPushButton(tr("使用最近构建产物"), page);
+    m_kitUseBuildBtn = new QPushButton(tr("使用最近构建产物"), body);
     m_kitUseBuildBtn->setObjectName(QStringLiteral("payloadKitUseBuildBtn"));
-    m_kitUseBuildBtn->setFixedHeight(26);
+    m_kitUseBuildBtn->setFixedHeight(28);
     m_kitUseBuildBtn->setToolTip(tr("从 GET /generate/builds/<id>/download 取最近一次已完成的构建产物，填入投递素材包与封装导出共用载荷"));
     connect(m_kitUseBuildBtn, &QPushButton::clicked, this, &PayloadDialog::useRecentBuildPayload);
     payloadRow->addWidget(m_kitUseBuildBtn);
-    auto* payloadHint = new QLabel(tr("未手动选择时，“生成素材包”与“导出封装”会自动下载最近一次已完成的构建产物；也可点左侧按钮立即填入。"), page);
+    auto* payloadHint = new QLabel(tr("未手动选择时，“生成素材包”与“导出封装”会自动下载最近一次已完成的构建产物；也可点左侧按钮立即填入。"), body);
     payloadHint->setProperty("role", QStringLiteral("secondary"));
+    payloadHint->setWordWrap(true);
     payloadRow->addWidget(payloadHint, 1);
     root->addLayout(payloadRow);
 
     auto* actionRow = new QHBoxLayout();
     actionRow->setSpacing(8);
-    m_kitGenerateBtn = new QPushButton(tr("生成素材包"), page);
+    m_kitGenerateBtn = new QPushButton(tr("生成素材包"), body);
     m_kitGenerateBtn->setObjectName(QStringLiteral("payloadKitGenerateBtn"));
     m_kitGenerateBtn->setProperty("variant", QStringLiteral("primary"));
+    m_kitGenerateBtn->setFixedHeight(30);
     connect(m_kitGenerateBtn, &QPushButton::clicked, this, &PayloadDialog::generateDeliveryKit);
     actionRow->addWidget(m_kitGenerateBtn);
 
-    m_kitSaveBtn = new QPushButton(tr("保存素材包"), page);
+    m_kitSaveBtn = new QPushButton(tr("保存素材包"), body);
     m_kitSaveBtn->setObjectName(QStringLiteral("payloadKitSaveBtn"));
+    m_kitSaveBtn->setFixedHeight(30);
     m_kitSaveBtn->setEnabled(false);
     connect(m_kitSaveBtn, &QPushButton::clicked, this, &PayloadDialog::saveDeliveryKit);
     actionRow->addWidget(m_kitSaveBtn);
 
-    m_kitQrBtn = new QPushButton(tr("刷新二维码"), page);
+    m_kitQrBtn = new QPushButton(tr("刷新二维码"), body);
     m_kitQrBtn->setObjectName(QStringLiteral("payloadKitQrBtn"));
+    m_kitQrBtn->setFixedHeight(30);
     connect(m_kitQrBtn, &QPushButton::clicked, this, &PayloadDialog::refreshLandingQR);
     actionRow->addWidget(m_kitQrBtn);
 
     actionRow->addStretch(1);
     root->addLayout(actionRow);
 
-    // Wrapper export row: the same selected payload is wrapped by
+    // Wrapper export card: the same selected payload is wrapped by
     // POST /generate/delivery in CHM, CMD LNK, ISO 9660, or hidden-exe ISO+LNK form.
+    auto* exportCard = new QFrame(body);
+    exportCard->setProperty("panel", QStringLiteral("subtle"));
+    auto* exportCardLayout = new QVBoxLayout(exportCard);
+    exportCardLayout->setContentsMargins(12, 10, 12, 10);
+    exportCardLayout->setSpacing(8);
+
+    auto* exportTitle = new QLabel(tr("单格式封装导出"), exportCard);
+    exportTitle->setProperty("role", QStringLiteral("sectionTitle"));
+    exportCardLayout->addWidget(exportTitle);
+
     auto* exportRow = new QHBoxLayout();
     exportRow->setSpacing(8);
-    m_kitFormatCombo = new QComboBox(page);
+    m_kitFormatCombo = new QComboBox(exportCard);
     m_kitFormatCombo->setObjectName(QStringLiteral("payloadKitFormatCombo"));
+    m_kitFormatCombo->setFixedHeight(30);
+    m_kitFormatCombo->setMinimumWidth(92);
     m_kitFormatCombo->addItem(QStringLiteral("chm"));
     m_kitFormatCombo->addItem(QStringLiteral("lnk"));
     m_kitFormatCombo->addItem(QStringLiteral("iso"));
@@ -503,52 +635,61 @@ void PayloadDialog::setupDeliveryKitTab(QWidget* page) {
     m_kitFormatCombo->setToolTip(tr("封装格式：chm（帮助文档）、lnk（cmd.exe 快捷方式）、iso（单文件镜像）、iso_lnk（可见快捷方式 + 隐藏 exe 镜像）、zip（ZIP 图标快捷方式 + 隐藏 exe 的归档）、docm（Word 宏文档）、xlsm（Excel 宏文档）"));
     exportRow->addWidget(m_kitFormatCombo);
 
-    m_kitLnkCommandEdit = new QLineEdit(page);
+    m_kitLnkCommandEdit = new QLineEdit(exportCard);
     m_kitLnkCommandEdit->setObjectName(QStringLiteral("payloadKitLnkCommandEdit"));
+    m_kitLnkCommandEdit->setFixedHeight(30);
     m_kitLnkCommandEdit->setPlaceholderText(tr("LNK 命令（仅 lnk 格式使用），如 cmd.exe /c calc.exe"));
     exportRow->addWidget(m_kitLnkCommandEdit, 1);
 
-    m_kitExportBtn = new QPushButton(tr("导出封装"), page);
+    m_kitExportBtn = new QPushButton(tr("导出封装"), exportCard);
     m_kitExportBtn->setObjectName(QStringLiteral("payloadKitExportBtn"));
+    m_kitExportBtn->setFixedHeight(30);
     m_kitExportBtn->setToolTip(tr("用所选载荷调用 POST /generate/delivery（format=所选格式）"));
     connect(m_kitExportBtn, &QPushButton::clicked, this, &PayloadDialog::exportDelivery);
     exportRow->addWidget(m_kitExportBtn);
 
-    m_kitExportSaveBtn = new QPushButton(tr("保存封装"), page);
+    m_kitExportSaveBtn = new QPushButton(tr("保存封装"), exportCard);
     m_kitExportSaveBtn->setObjectName(QStringLiteral("payloadKitExportSaveBtn"));
+    m_kitExportSaveBtn->setFixedHeight(30);
     m_kitExportSaveBtn->setEnabled(false);
     connect(m_kitExportSaveBtn, &QPushButton::clicked, this, &PayloadDialog::saveDelivery);
     exportRow->addWidget(m_kitExportSaveBtn);
-    root->addLayout(exportRow);
+    exportCardLayout->addLayout(exportRow);
 
     auto* macroRow = new QHBoxLayout();
     macroRow->setSpacing(8);
-    auto* macroLabel = new QLabel(tr("宏载荷 URL"), page);
+    auto* macroLabel = new QLabel(tr("宏载荷 URL"), exportCard);
+    macroLabel->setProperty("role", QStringLiteral("secondary"));
     macroRow->addWidget(macroLabel);
-    m_kitMacroUrlEdit = new QLineEdit(page);
+    m_kitMacroUrlEdit = new QLineEdit(exportCard);
     m_kitMacroUrlEdit->setObjectName(QStringLiteral("payloadKitMacroUrlEdit"));
+    m_kitMacroUrlEdit->setFixedHeight(30);
     m_kitMacroUrlEdit->setPlaceholderText(tr("docm/xlsm 宏文档下载载荷的 http(s) URL（仅宏格式使用）"));
     macroRow->addWidget(m_kitMacroUrlEdit, 1);
-    root->addLayout(macroRow);
+    exportCardLayout->addLayout(macroRow);
 
-    auto* exportHint = new QLabel(tr("chm/iso/iso_lnk/zip 使用所选载荷（未选时自动复用最近构建产物）与载荷文件名；zip 默认快捷方式名 Report.zip.lnk；lnk 使用 LNK 命令（文件名框留空 = 服务端默认）；docm/xlsm 使用“宏载荷 URL”与载荷文件名（文件名框留空 = update.exe），打开文档时由 VBA 宏下载并启动载荷。"), page);
-    exportHint->setProperty("role", QStringLiteral("secondary"));
+    auto* exportHint = new QLabel(tr("chm/iso/iso_lnk/zip 使用所选载荷（未选时自动复用最近构建产物）与载荷文件名；zip 默认快捷方式名 Report.zip.lnk；lnk 使用 LNK 命令（文件名框留空 = 服务端默认）；docm/xlsm 使用“宏载荷 URL”与载荷文件名（文件名框留空 = update.exe），打开文档时由 VBA 宏下载并启动载荷。"), exportCard);
+    exportHint->setProperty("role", QStringLiteral("muted"));
     exportHint->setWordWrap(true);
-    root->addWidget(exportHint);
+    exportCardLayout->addWidget(exportHint);
+    root->addWidget(exportCard);
 
     auto* previewRow = new QHBoxLayout();
-    m_kitStatusLabel = new QLabel(tr("尚未生成素材包"), page);
+    previewRow->setSpacing(12);
+    m_kitStatusLabel = new QLabel(tr("尚未生成素材包"), body);
     m_kitStatusLabel->setObjectName(QStringLiteral("payloadKitStatus"));
     m_kitStatusLabel->setProperty("role", QStringLiteral("secondary"));
     m_kitStatusLabel->setWordWrap(true);
     previewRow->addWidget(m_kitStatusLabel, 1);
-    m_kitQrPreview = new QLabel(page);
+    m_kitQrPreview = new QLabel(body);
     m_kitQrPreview->setObjectName(QStringLiteral("payloadKitQrPreview"));
+    m_kitQrPreview->setProperty("role", QStringLiteral("thumbSurface"));
     m_kitQrPreview->setFixedSize(168, 168);
     m_kitQrPreview->setAlignment(Qt::AlignCenter);
     m_kitQrPreview->setText(tr("二维码预览"));
     previewRow->addWidget(m_kitQrPreview);
-    root->addLayout(previewRow, 1);
+    root->addLayout(previewRow);
+    root->addStretch(1);
 }
 
 void PayloadDialog::populateListeners() {
@@ -560,7 +701,7 @@ void PayloadDialog::populateListeners() {
                                        l.protocol,
                                        l.host,
                                        QString::number(l.port));
-    m_listenerCombo->addItem(title, l.id);
+        m_listenerCombo->addItem(title, l.id);
     }
 }
 
@@ -571,51 +712,56 @@ void PayloadDialog::populateListeners() {
 // imported DLL names, and zips host + proxy (named after the chosen import).
 // Nothing is signed, renamed on disk, or executed here.
 void PayloadDialog::setupSideloadTab(QWidget* page) {
-    auto* root = new QVBoxLayout(page);
+    QWidget* body = wrapInScrollArea(page, QStringLiteral("payloadSideloadScroll"));
+    auto* root = new QVBoxLayout(body);
     root->setContentsMargins(14, 12, 14, 12);
-    root->setSpacing(8);
+    root->setSpacing(10);
 
-    auto* intro = new QLabel(tr("白加黑：由操作员提供已签名的宿主 EXE 与编译好的代理 DLL，服务端校验 PE 架构/位数后按宿主导入表命名代理 DLL 并打成 zip（不重签名、不内置任何带签名宿主，不落盘）。"), page);
+    auto* intro = new QLabel(tr("白加黑：由操作员提供已签名的宿主 EXE 与编译好的代理 DLL，服务端校验 PE 架构/位数后按宿主导入表命名代理 DLL 并打成 zip（不重签名、不内置任何带签名宿主，不落盘）。"), body);
     intro->setProperty("role", QStringLiteral("secondary"));
     intro->setWordWrap(true);
     root->addWidget(intro);
 
-    auto* form = new QFormLayout();
-    form->setSpacing(8);
+    auto* form = makeDialogForm(96);
 
     auto* hostRow = new QHBoxLayout();
-    m_sideloadHostEdit = new QLineEdit(page);
+    hostRow->setSpacing(8);
+    m_sideloadHostEdit = new QLineEdit(body);
     m_sideloadHostEdit->setObjectName(QStringLiteral("payloadSideloadHostEdit"));
+    m_sideloadHostEdit->setFixedHeight(30);
     m_sideloadHostEdit->setReadOnly(true);
     m_sideloadHostEdit->setPlaceholderText(tr("尚未选择带签名的宿主 EXE"));
     hostRow->addWidget(m_sideloadHostEdit, 1);
-    m_sideloadHostBtn = new QPushButton(tr("选择宿主 EXE..."), page);
+    m_sideloadHostBtn = new QPushButton(tr("选择宿主 EXE..."), body);
     m_sideloadHostBtn->setObjectName(QStringLiteral("payloadSideloadHostBtn"));
-    m_sideloadHostBtn->setFixedHeight(26);
+    m_sideloadHostBtn->setFixedHeight(30);
     connect(m_sideloadHostBtn, &QPushButton::clicked, this, &PayloadDialog::chooseSideloadHost);
     hostRow->addWidget(m_sideloadHostBtn);
-    form->addRow(tr("宿主 EXE"), hostRow);
+    addFormLayoutRow(form, body, tr("宿主 EXE"), hostRow);
 
     auto* proxyRow = new QHBoxLayout();
-    m_sideloadDllEdit = new QLineEdit(page);
+    proxyRow->setSpacing(8);
+    m_sideloadDllEdit = new QLineEdit(body);
     m_sideloadDllEdit->setObjectName(QStringLiteral("payloadSideloadProxyEdit"));
+    m_sideloadDllEdit->setFixedHeight(30);
     m_sideloadDllEdit->setReadOnly(true);
     m_sideloadDllEdit->setPlaceholderText(tr("尚未选择代理 DLL"));
     proxyRow->addWidget(m_sideloadDllEdit, 1);
-    m_sideloadDllBtn = new QPushButton(tr("选择代理 DLL..."), page);
+    m_sideloadDllBtn = new QPushButton(tr("选择代理 DLL..."), body);
     m_sideloadDllBtn->setObjectName(QStringLiteral("payloadSideloadProxyBtn"));
-    m_sideloadDllBtn->setFixedHeight(26);
+    m_sideloadDllBtn->setFixedHeight(30);
     connect(m_sideloadDllBtn, &QPushButton::clicked, this, &PayloadDialog::chooseSideloadProxy);
     proxyRow->addWidget(m_sideloadDllBtn);
-    form->addRow(tr("代理 DLL"), proxyRow);
+    addFormLayoutRow(form, body, tr("代理 DLL"), proxyRow);
 
-    m_sideloadProxyNameEdit = new QLineEdit(page);
+    m_sideloadProxyNameEdit = new QLineEdit(body);
     m_sideloadProxyNameEdit->setObjectName(QStringLiteral("payloadSideloadDllNameEdit"));
+    m_sideloadProxyNameEdit->setFixedHeight(30);
     m_sideloadProxyNameEdit->setPlaceholderText(tr("留空 = 用宿主导入表中建议的 DLL 名（如 version.dll）"));
-    form->addRow(tr("伪装 DLL 名"), m_sideloadProxyNameEdit);
+    addFormField(form, body, tr("伪装 DLL 名"), m_sideloadProxyNameEdit);
     root->addLayout(form);
 
-    m_sideloadStatusLabel = new QLabel(tr("尚未生成白加黑素材包"), page);
+    m_sideloadStatusLabel = new QLabel(tr("尚未生成白加黑素材包"), body);
     m_sideloadStatusLabel->setObjectName(QStringLiteral("payloadSideloadStatus"));
     m_sideloadStatusLabel->setProperty("role", QStringLiteral("secondary"));
     m_sideloadStatusLabel->setWordWrap(true);
@@ -623,13 +769,15 @@ void PayloadDialog::setupSideloadTab(QWidget* page) {
 
     auto* actionRow = new QHBoxLayout();
     actionRow->setSpacing(8);
-    m_sideloadGenerateBtn = new QPushButton(tr("生成白加黑素材包"), page);
+    m_sideloadGenerateBtn = new QPushButton(tr("生成白加黑素材包"), body);
     m_sideloadGenerateBtn->setObjectName(QStringLiteral("payloadSideloadGenerateBtn"));
     m_sideloadGenerateBtn->setProperty("variant", QStringLiteral("primary"));
+    m_sideloadGenerateBtn->setFixedHeight(30);
     connect(m_sideloadGenerateBtn, &QPushButton::clicked, this, &PayloadDialog::generateSideload);
     actionRow->addWidget(m_sideloadGenerateBtn);
-    m_sideloadSaveBtn = new QPushButton(tr("保存白加黑 zip"), page);
+    m_sideloadSaveBtn = new QPushButton(tr("保存白加黑 zip"), body);
     m_sideloadSaveBtn->setObjectName(QStringLiteral("payloadSideloadSaveBtn"));
+    m_sideloadSaveBtn->setFixedHeight(30);
     m_sideloadSaveBtn->setEnabled(false);
     connect(m_sideloadSaveBtn, &QPushButton::clicked, this, &PayloadDialog::saveSideload);
     actionRow->addWidget(m_sideloadSaveBtn);

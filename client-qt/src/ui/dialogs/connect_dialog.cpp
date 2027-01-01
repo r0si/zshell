@@ -39,10 +39,17 @@ void styleFormLabels(QFormLayout* form) {
     if (!form) {
         return;
     }
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(10);
     for (int row = 0; row < form->rowCount(); ++row) {
         if (QLayoutItem* item = form->itemAt(row, QFormLayout::LabelRole)) {
             if (auto* label = qobject_cast<QLabel*>(item->widget())) {
                 label->setProperty("role", QStringLiteral("secondary"));
+                label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                label->setMinimumWidth(88);
             }
         }
     }
@@ -69,7 +76,7 @@ ConnectDialog::ConnectDialog(zshell::net::ApiClient* apiClient,
     setWindowTitle(tr("连接 Zshell Teamserver"));
     setObjectName(QStringLiteral("connectDialog"));
     setModal(true);
-    setMinimumWidth(540);
+    setMinimumWidth(560);
 
     setupUi();
 
@@ -286,6 +293,7 @@ void ConnectDialog::setupUi() {
     localBtnRow->addStretch(1);
     m_startLocalBtn = new QPushButton(tr("启动并连接"), localTab);
     m_startLocalBtn->setProperty("variant", QStringLiteral("primary"));
+    m_startLocalBtn->setFixedHeight(32);
     m_startLocalBtn->setDefault(true);
     localBtnRow->addWidget(m_startLocalBtn);
     localLayout->addLayout(localBtnRow);
@@ -305,6 +313,7 @@ void ConnectDialog::setupUi() {
     profileRow->setSpacing(6);
     m_profileCombo = new QComboBox(remoteTab);
     m_deleteProfileBtn = new QPushButton(tr("删除"), remoteTab);
+    m_deleteProfileBtn->setProperty("variant", QStringLiteral("danger"));
     profileRow->addWidget(m_profileCombo, 1);
     profileRow->addWidget(m_deleteProfileBtn);
     remoteForm->addRow(tr("已保存配置:"), profileRow);
@@ -364,6 +373,7 @@ void ConnectDialog::setupUi() {
     remoteBtnRow->addStretch(1);
     m_connectRemoteBtn = new QPushButton(tr("连接"), remoteTab);
     m_connectRemoteBtn->setProperty("variant", QStringLiteral("primary"));
+    m_connectRemoteBtn->setFixedHeight(32);
     remoteBtnRow->addWidget(m_connectRemoteBtn);
     remoteLayout->addLayout(remoteBtnRow);
 

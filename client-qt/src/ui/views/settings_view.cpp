@@ -80,10 +80,17 @@ void styleFormLabels(QFormLayout* form) {
     if (!form) {
         return;
     }
+    form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
     for (int row = 0; row < form->rowCount(); ++row) {
         if (QLayoutItem* item = form->itemAt(row, QFormLayout::LabelRole)) {
             if (auto* label = qobject_cast<QLabel*>(item->widget())) {
                 label->setProperty("role", QStringLiteral("secondary"));
+                label->setMinimumWidth(132);
+                label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
             }
         }
     }
@@ -157,19 +164,25 @@ void SettingsView::setupUi() {
 
     auto* content = new QWidget(scrollArea);
     content->setProperty("surface", QStringLiteral("canvas"));
-    auto* cardsLayout = new QVBoxLayout(content);
-    cardsLayout->setContentsMargins(0, 0, 4, 8);
-    cardsLayout->setSpacing(12);
+    auto* contentOuter = new QHBoxLayout(content);
+    contentOuter->setContentsMargins(0, 0, 4, 8);
+    contentOuter->setSpacing(0);
+
+    auto* columnHost = new QWidget(content);
+    columnHost->setObjectName(QStringLiteral("settingsColumnHost"));
+    columnHost->setMaximumWidth(920);
+    auto* cardsLayout = new QVBoxLayout(columnHost);
+    cardsLayout->setContentsMargins(0, 0, 0, 0);
+    cardsLayout->setSpacing(14);
 
     // Card 1: Connection Profile & Local Managed Mode Summary
-    auto* connCard = makeCardFrame(QStringLiteral("settingsConnectionCard"), content);
+    auto* connCard = makeCardFrame(QStringLiteral("settingsConnectionCard"), columnHost);
     auto* connLayout = new QVBoxLayout(connCard);
-    connLayout->setContentsMargins(14, 12, 14, 12);
-    connLayout->setSpacing(8);
+    connLayout->setContentsMargins(18, 16, 18, 16);
+    connLayout->setSpacing(10);
     connLayout->addWidget(makeSectionTitle(tr("连接配置摘要与本机受管目录"), connCard));
 
     auto* connForm = new QFormLayout();
-    connForm->setSpacing(8);
     m_connUrlLabel = new QLabel(connCard);
     m_connUrlLabel->setFont(theme::Tokens::monoFont());
     connForm->addRow(tr("Teamserver 地址:"), m_connUrlLabel);
@@ -195,18 +208,18 @@ void SettingsView::setupUi() {
     cardsLayout->addWidget(connCard);
 
     // Card 2: Teamserver Server Config
-    auto* serverCard = makeCardFrame(QStringLiteral("settingsServerCard"), content);
+    auto* serverCard = makeCardFrame(QStringLiteral("settingsServerCard"), columnHost);
     auto* serverLayout = new QVBoxLayout(serverCard);
-    serverLayout->setContentsMargins(14, 12, 14, 12);
-    serverLayout->setSpacing(10);
+    serverLayout->setContentsMargins(18, 16, 18, 16);
+    serverLayout->setSpacing(12);
     serverLayout->addWidget(makeSectionTitle(tr("Teamserver 服务端设置 (/settings/server)"), serverCard));
 
     auto* serverForm = new QFormLayout();
-    serverForm->setSpacing(8);
 
     m_serverAddrEdit = new QLineEdit(serverCard);
     m_serverAddrEdit->setReadOnly(true);
     m_serverAddrEdit->setFont(theme::Tokens::monoFont());
+    m_serverAddrEdit->setMaximumWidth(360);
     serverForm->addRow(tr("监听地址:"), m_serverAddrEdit);
 
     m_tlsBadgeLabel = new QLabel(tr("未知"), serverCard);
@@ -216,6 +229,7 @@ void SettingsView::setupUi() {
     m_logLevelCombo->setObjectName(QStringLiteral("settingsLogLevelCombo"));
     m_logLevelCombo->addItems({QStringLiteral("debug"), QStringLiteral("info"), QStringLiteral("warn"), QStringLiteral("error")});
     m_logLevelCombo->setCurrentText(QStringLiteral("info"));
+    m_logLevelCombo->setMaximumWidth(220);
     serverForm->addRow(tr("日志级别:"), m_logLevelCombo);
 
     m_tcpEnabledCheck = new QCheckBox(tr("启用 TCP 传输通道"), serverCard);
@@ -224,30 +238,35 @@ void SettingsView::setupUi() {
     m_tcpAddrEdit = new QLineEdit(serverCard);
     m_tcpAddrEdit->setFont(theme::Tokens::monoFont());
     m_tcpAddrEdit->setPlaceholderText(QStringLiteral("0.0.0.0:4444"));
+    m_tcpAddrEdit->setMaximumWidth(360);
     serverForm->addRow(tr("TCP 监听地址:"), m_tcpAddrEdit);
 
     m_offlineThresholdSpin = new QSpinBox(serverCard);
     m_offlineThresholdSpin->setRange(5, 3600);
     m_offlineThresholdSpin->setValue(60);
     m_offlineThresholdSpin->setSuffix(tr(" 秒"));
+    m_offlineThresholdSpin->setMaximumWidth(220);
     serverForm->addRow(tr("离线判定阈值:"), m_offlineThresholdSpin);
 
     m_sessionMaxAgeSpin = new QSpinBox(serverCard);
     m_sessionMaxAgeSpin->setRange(1, 720);
     m_sessionMaxAgeSpin->setValue(24);
     m_sessionMaxAgeSpin->setSuffix(tr(" 小时"));
+    m_sessionMaxAgeSpin->setMaximumWidth(220);
     serverForm->addRow(tr("会话有效期:"), m_sessionMaxAgeSpin);
 
     m_cleanupRetentionSpin = new QSpinBox(serverCard);
     m_cleanupRetentionSpin->setRange(1, 365);
     m_cleanupRetentionSpin->setValue(30);
     m_cleanupRetentionSpin->setSuffix(tr(" 天"));
+    m_cleanupRetentionSpin->setMaximumWidth(220);
     serverForm->addRow(tr("历史保留天数:"), m_cleanupRetentionSpin);
 
     serverLayout->addLayout(serverForm);
     styleFormLabels(serverForm);
 
     auto* serverBtnRow = new QHBoxLayout();
+    serverBtnRow->setSpacing(8);
     m_saveServerBtn = new QPushButton(tr("保存服务器设置"), serverCard);
     m_saveServerBtn->setObjectName(QStringLiteral("settingsSaveServerBtn"));
     m_saveServerBtn->setProperty("variant", QStringLiteral("primary"));
@@ -264,25 +283,26 @@ void SettingsView::setupUi() {
     cardsLayout->addWidget(serverCard);
 
     // Card 3: Default Agent Config
-    auto* agentCard = makeCardFrame(QStringLiteral("settingsAgentCard"), content);
+    auto* agentCard = makeCardFrame(QStringLiteral("settingsAgentCard"), columnHost);
     auto* agentLayout = new QVBoxLayout(agentCard);
-    agentLayout->setContentsMargins(14, 12, 14, 12);
-    agentLayout->setSpacing(10);
+    agentLayout->setContentsMargins(18, 16, 18, 16);
+    agentLayout->setSpacing(12);
     agentLayout->addWidget(makeSectionTitle(tr("默认 Beacon 参数 (/settings/agent)"), agentCard));
 
     auto* agentForm = new QFormLayout();
-    agentForm->setSpacing(8);
 
     m_agentIntervalSpin = new QSpinBox(agentCard);
     m_agentIntervalSpin->setRange(0, 3600);
     m_agentIntervalSpin->setValue(5);
     m_agentIntervalSpin->setSuffix(tr(" 秒"));
+    m_agentIntervalSpin->setMaximumWidth(220);
     agentForm->addRow(tr("默认心跳间隔:"), m_agentIntervalSpin);
 
     m_agentJitterSpin = new QSpinBox(agentCard);
     m_agentJitterSpin->setRange(0, 100);
     m_agentJitterSpin->setValue(10);
     m_agentJitterSpin->setSuffix(QStringLiteral(" %"));
+    m_agentJitterSpin->setMaximumWidth(220);
     agentForm->addRow(tr("默认 Jitter:"), m_agentJitterSpin);
 
     m_agentSkipTlsCheck = new QCheckBox(tr("默认跳过 TLS 证书校验"), agentCard);
@@ -307,14 +327,13 @@ void SettingsView::setupUi() {
     cardsLayout->addWidget(agentCard);
 
     // Card 4: AI Provider Config
-    auto* aiCard = makeCardFrame(QStringLiteral("settingsAiCard"), content);
+    auto* aiCard = makeCardFrame(QStringLiteral("settingsAiCard"), columnHost);
     auto* aiLayout = new QVBoxLayout(aiCard);
-    aiLayout->setContentsMargins(14, 12, 14, 12);
-    aiLayout->setSpacing(10);
+    aiLayout->setContentsMargins(18, 16, 18, 16);
+    aiLayout->setSpacing(12);
     aiLayout->addWidget(makeSectionTitle(tr("AI 引擎配置 (/ai/config)"), aiCard));
 
     auto* aiForm = new QFormLayout();
-    aiForm->setSpacing(8);
 
     m_aiEnabledCheck = new QCheckBox(tr("启用 AI 助手"), aiCard);
     aiForm->addRow(tr("功能开关:"), m_aiEnabledCheck);
@@ -330,10 +349,12 @@ void SettingsView::setupUi() {
         QStringLiteral("longcat"),
         QStringLiteral("custom"),
     });
+    m_aiProviderCombo->setMaximumWidth(240);
     aiForm->addRow(tr("模型提供方:"), m_aiProviderCombo);
 
     m_aiModelEdit = new QLineEdit(aiCard);
     m_aiModelEdit->setFont(theme::Tokens::monoFont());
+    m_aiModelEdit->setMaximumWidth(360);
     aiForm->addRow(tr("模型名称:"), m_aiModelEdit);
 
     m_aiEndpointEdit = new QLineEdit(aiCard);
@@ -362,6 +383,9 @@ void SettingsView::setupUi() {
 
     cardsLayout->addWidget(aiCard);
     cardsLayout->addStretch(1);
+
+    contentOuter->addWidget(columnHost, 1);
+    contentOuter->addStretch(0);
 
     scrollArea->setWidget(content);
     root->addWidget(scrollArea, 1);

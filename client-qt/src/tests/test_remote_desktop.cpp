@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTableView>
@@ -1836,6 +1837,37 @@ private slots:
         QCOMPARE(countPosts(hdPath), 1);
         api.deferredPosts[hdPath].takeFirst()(QByteArrayLiteral("{\"success\":true}"), 200, {});
         QVERIFY(ws.isHiddenDesktopActive());
+    }
+
+    void remoteDesktopAndManageLayoutSplittersAndCanvasProportion() {
+        zshell::core::AppState state;
+        MockRemoteDesktopTransport api;
+
+        zshell::ui::RemoteDesktopWorkspace ws(makeTestBeacon(), &state, &api);
+        ws.resize(900, 620);
+        ws.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&ws));
+        QCoreApplication::processEvents();
+
+        auto* toolbar = ws.findChild<QFrame*>(QStringLiteral("screenToolbarCard"));
+        auto* splitter = ws.findChild<QSplitter*>(QStringLiteral("screenBodySplitter"));
+        auto* toolsTabs = ws.findChild<QTabWidget*>(QStringLiteral("screenToolsTabs"));
+        auto* canvas = ws.findChild<QWidget*>(QStringLiteral("screenCanvas"));
+        QVERIFY(toolbar && splitter && toolsTabs && canvas);
+        QCOMPARE(splitter->orientation(), Qt::Vertical);
+        QCOMPARE(toolsTabs->count(), 4);
+        QVERIFY2(ws.minimumSizeHint().width() <= 760,
+                 qPrintable(QStringLiteral("RemoteDesktopWorkspace min width too large: %1").arg(ws.minimumSizeHint().width())));
+        QVERIFY2(canvas->height() > toolsTabs->height(),
+                 qPrintable(QStringLiteral("Expected canvas (%1) taller than auxiliary tabs (%2)")
+                                .arg(canvas->height()).arg(toolsTabs->height())));
+
+        zshell::ui::BeaconManageWorkspace manage(makeTestBeacon(), &state, &api);
+        auto* tokenSplitter = manage.findChild<QSplitter*>(QStringLiteral("manageTokenSplitter"));
+        auto* sysadminSplitter = manage.findChild<QSplitter*>(QStringLiteral("manageSysadminSplitter"));
+        QVERIFY(tokenSplitter && sysadminSplitter);
+        QCOMPARE(tokenSplitter->orientation(), Qt::Vertical);
+        QCOMPARE(sysadminSplitter->orientation(), Qt::Vertical);
     }
 };
 

@@ -175,7 +175,7 @@ MediaCaptureWorkspace::MediaCaptureWorkspace(const core::Beacon& beacon,
       m_state(state),
       m_api(api) {
     setProperty("surface", QStringLiteral("canvas"));
-    setMinimumSize(720, 480);
+    setMinimumSize(560, 400);
     setupUi();
     updateActionControls();
     if (m_api && !m_beacon.id.isEmpty()) {
@@ -214,10 +214,11 @@ void MediaCaptureWorkspace::setupUi() {
     root->setSpacing(10);
 
     auto* toolbar = new QFrame(this);
+    toolbar->setObjectName(QStringLiteral("mediaToolbarCard"));
     toolbar->setProperty("panel", QStringLiteral("surface"));
     auto* toolbarLayout = new QHBoxLayout(toolbar);
-    toolbarLayout->setContentsMargins(10, 8, 10, 8);
-    toolbarLayout->setSpacing(8);
+    toolbarLayout->setContentsMargins(12, 8, 12, 8);
+    toolbarLayout->setSpacing(10);
 
     auto* devicesTitle = new QLabel(tr("摄像头与麦克风"), toolbar);
     devicesTitle->setProperty("role", QStringLiteral("sectionTitle"));
@@ -258,46 +259,59 @@ void MediaCaptureWorkspace::setupUi() {
 
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName(QStringLiteral("mediaTabs"));
+    m_tabs->setDocumentMode(true);
 
     // ---- Camera tab ------------------------------------------------------
     auto* cameraTab = new QWidget(m_tabs);
     cameraTab->setObjectName(QStringLiteral("mediaCameraTab"));
+    cameraTab->setProperty("surface", QStringLiteral("canvas"));
     auto* camLayout = new QVBoxLayout(cameraTab);
-    camLayout->setContentsMargins(14, 12, 14, 12);
+    camLayout->setContentsMargins(0, 10, 0, 0);
     camLayout->setSpacing(10);
+
+    auto* camCtrlCard = new QFrame(cameraTab);
+    camCtrlCard->setProperty("panel", QStringLiteral("surface"));
+    auto* camCtrlWrap = new QVBoxLayout(camCtrlCard);
+    camCtrlWrap->setContentsMargins(12, 10, 12, 10);
+    camCtrlWrap->setSpacing(6);
 
     auto* camControls = new QHBoxLayout();
     camControls->setSpacing(8);
-    auto* camLabel = new QLabel(tr("摄像头"), cameraTab);
+    auto* camLabel = new QLabel(tr("摄像头"), camCtrlCard);
+    camLabel->setProperty("role", QStringLiteral("secondary"));
     camControls->addWidget(camLabel);
-    m_cameraCombo = new QComboBox(cameraTab);
+    m_cameraCombo = new QComboBox(camCtrlCard);
     m_cameraCombo->setObjectName(QStringLiteral("mediaCameraCombo"));
-    m_cameraCombo->setMinimumWidth(260);
+    m_cameraCombo->setMinimumWidth(180);
+    m_cameraCombo->setFixedHeight(30);
     m_cameraCombo->setToolTip(tr("由 media_devices 返回的摄像头列表；device_index 即列表索引"));
     camControls->addWidget(m_cameraCombo, 1);
-    m_captureBtn = new QPushButton(tr("拍照"), cameraTab);
+    m_captureBtn = new QPushButton(tr("拍照"), camCtrlCard);
     m_captureBtn->setObjectName(QStringLiteral("mediaCaptureBtn"));
+    m_captureBtn->setProperty("variant", QStringLiteral("primary"));
     m_captureBtn->setFixedHeight(30);
     m_captureBtn->setToolTip(tr("下发 webcam 任务，从所选摄像头抓取一帧 JPEG"));
     connect(m_captureBtn, &QPushButton::clicked, this, &MediaCaptureWorkspace::capturePhoto);
     camControls->addWidget(m_captureBtn);
-    m_saveImageBtn = new QPushButton(tr("保存图片…"), cameraTab);
+    m_saveImageBtn = new QPushButton(tr("保存图片…"), camCtrlCard);
     m_saveImageBtn->setObjectName(QStringLiteral("mediaSaveImageBtn"));
     m_saveImageBtn->setFixedHeight(30);
     m_saveImageBtn->setToolTip(tr("将最近一帧原始图像保存到本机"));
     connect(m_saveImageBtn, &QPushButton::clicked, this, &MediaCaptureWorkspace::saveImage);
     camControls->addWidget(m_saveImageBtn);
-    camLayout->addLayout(camControls);
+    camCtrlWrap->addLayout(camControls);
 
-    m_cameraStatusLabel = new QLabel(tr("尚未拍照"), cameraTab);
+    m_cameraStatusLabel = new QLabel(tr("尚未拍照"), camCtrlCard);
     m_cameraStatusLabel->setObjectName(QStringLiteral("mediaCameraStatusLabel"));
     m_cameraStatusLabel->setProperty("role", QStringLiteral("muted"));
-    camLayout->addWidget(m_cameraStatusLabel);
+    camCtrlWrap->addWidget(m_cameraStatusLabel);
+    camLayout->addWidget(camCtrlCard);
 
     m_imagePreview = new QLabel(cameraTab);
     m_imagePreview->setObjectName(QStringLiteral("mediaCameraPreview"));
+    m_imagePreview->setProperty("role", QStringLiteral("thumbSurface"));
     m_imagePreview->setAlignment(Qt::AlignCenter);
-    m_imagePreview->setMinimumSize(480, 300);
+    m_imagePreview->setMinimumSize(360, 220);
     m_imagePreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_imagePreview->setText(tr("拍照结果将在这里显示"));
     camLayout->addWidget(m_imagePreview, 1);
@@ -312,59 +326,87 @@ void MediaCaptureWorkspace::setupUi() {
     // ---- Microphone tab --------------------------------------------------
     auto* audioTab = new QWidget(m_tabs);
     audioTab->setObjectName(QStringLiteral("mediaAudioTab"));
+    audioTab->setProperty("surface", QStringLiteral("canvas"));
     auto* audLayout = new QVBoxLayout(audioTab);
-    audLayout->setContentsMargins(14, 12, 14, 12);
+    audLayout->setContentsMargins(0, 10, 0, 0);
     audLayout->setSpacing(10);
+
+    auto* audCard = new QFrame(audioTab);
+    audCard->setProperty("panel", QStringLiteral("surface"));
+    auto* audCardLayout = new QVBoxLayout(audCard);
+    audCardLayout->setContentsMargins(12, 10, 12, 10);
+    audCardLayout->setSpacing(8);
 
     auto* audControls = new QHBoxLayout();
     audControls->setSpacing(8);
-    audControls->addWidget(new QLabel(tr("麦克风"), audioTab));
-    m_micCombo = new QComboBox(audioTab);
+    auto* micLabel = new QLabel(tr("麦克风"), audCard);
+    micLabel->setProperty("role", QStringLiteral("secondary"));
+    audControls->addWidget(micLabel);
+    m_micCombo = new QComboBox(audCard);
     m_micCombo->setObjectName(QStringLiteral("mediaMicCombo"));
-    m_micCombo->setMinimumWidth(260);
+    m_micCombo->setMinimumWidth(180);
+    m_micCombo->setFixedHeight(30);
     m_micCombo->setToolTip(tr("由 media_devices 返回的麦克风列表；device_index 即列表索引"));
     audControls->addWidget(m_micCombo, 1);
-    audControls->addWidget(new QLabel(tr("时长"), audioTab));
-    m_durationSpin = new QSpinBox(audioTab);
+    auto* durLabel = new QLabel(tr("时长"), audCard);
+    durLabel->setProperty("role", QStringLiteral("secondary"));
+    audControls->addWidget(durLabel);
+    m_durationSpin = new QSpinBox(audCard);
     m_durationSpin->setObjectName(QStringLiteral("mediaDurationSpin"));
     m_durationSpin->setRange(1, kMaxDurationSeconds);
     m_durationSpin->setValue(5);
     m_durationSpin->setSuffix(tr(" 秒"));
     m_durationSpin->setFixedHeight(30);
+    m_durationSpin->setMaximumWidth(100);
     audControls->addWidget(m_durationSpin);
-    m_recordBtn = new QPushButton(tr("开始录音"), audioTab);
+    m_recordBtn = new QPushButton(tr("开始录音"), audCard);
     m_recordBtn->setObjectName(QStringLiteral("mediaRecordBtn"));
+    m_recordBtn->setProperty("variant", QStringLiteral("primary"));
     m_recordBtn->setFixedHeight(30);
     m_recordBtn->setToolTip(tr("下发 mic 任务，按时长录制所选麦克风的 WAV"));
     connect(m_recordBtn, &QPushButton::clicked, this, &MediaCaptureWorkspace::recordAudio);
     audControls->addWidget(m_recordBtn);
-    audLayout->addLayout(audControls);
+    audCardLayout->addLayout(audControls);
+
+    auto* audDivider = new QFrame(audCard);
+    audDivider->setFrameShape(QFrame::HLine);
+    audDivider->setProperty("role", QStringLiteral("divider"));
+    audDivider->setFixedHeight(1);
+    audCardLayout->addWidget(audDivider);
 
     auto* audioActions = new QHBoxLayout();
     audioActions->setSpacing(8);
-    m_saveAudioBtn = new QPushButton(tr("保存录音…"), audioTab);
+    m_saveAudioBtn = new QPushButton(tr("保存录音…"), audCard);
     m_saveAudioBtn->setObjectName(QStringLiteral("mediaSaveAudioBtn"));
-    m_saveAudioBtn->setFixedHeight(30);
+    m_saveAudioBtn->setFixedHeight(28);
     connect(m_saveAudioBtn, &QPushButton::clicked, this, &MediaCaptureWorkspace::saveAudio);
     audioActions->addWidget(m_saveAudioBtn);
-    m_playAudioBtn = new QPushButton(tr("播放录音"), audioTab);
+    m_playAudioBtn = new QPushButton(tr("播放录音"), audCard);
     m_playAudioBtn->setObjectName(QStringLiteral("mediaPlayAudioBtn"));
-    m_playAudioBtn->setFixedHeight(30);
+    m_playAudioBtn->setFixedHeight(28);
     m_playAudioBtn->setToolTip(tr("写入临时 WAV 文件后交给系统默认播放器"));
     connect(m_playAudioBtn, &QPushButton::clicked, this, &MediaCaptureWorkspace::playAudio);
     audioActions->addWidget(m_playAudioBtn);
     audioActions->addStretch(1);
-    audLayout->addLayout(audioActions);
+    audCardLayout->addLayout(audioActions);
+    audLayout->addWidget(audCard);
 
-    m_audioStatusLabel = new QLabel(tr("尚未录音"), audioTab);
+    auto* audioInfoCard = new QFrame(audioTab);
+    audioInfoCard->setProperty("panel", QStringLiteral("subtle"));
+    auto* audioInfoLayout = new QVBoxLayout(audioInfoCard);
+    audioInfoLayout->setContentsMargins(12, 10, 12, 10);
+    audioInfoLayout->setSpacing(6);
+
+    m_audioStatusLabel = new QLabel(tr("尚未录音"), audioInfoCard);
     m_audioStatusLabel->setObjectName(QStringLiteral("mediaAudioStatusLabel"));
-    m_audioStatusLabel->setProperty("role", QStringLiteral("muted"));
-    audLayout->addWidget(m_audioStatusLabel);
+    m_audioStatusLabel->setProperty("role", QStringLiteral("secondary"));
+    audioInfoLayout->addWidget(m_audioStatusLabel);
 
-    auto* audioHint = new QLabel(tr("录音为 16 kHz 单声道 PCM WAV，单次最长 60 秒、原始大小上限 4 MiB。需目标机安装 ffmpeg；没有录音时不会向目标发送任何请求。"), audioTab);
+    auto* audioHint = new QLabel(tr("录音为 16 kHz 单声道 PCM WAV，单次最长 60 秒、原始大小上限 4 MiB。需目标机安装 ffmpeg；没有录音时不会向目标发送任何请求。"), audioInfoCard);
     audioHint->setProperty("role", QStringLiteral("muted"));
     audioHint->setWordWrap(true);
-    audLayout->addWidget(audioHint);
+    audioInfoLayout->addWidget(audioHint);
+    audLayout->addWidget(audioInfoCard);
     audLayout->addStretch(1);
 
     m_tabs->addTab(audioTab, tr("麦克风"));

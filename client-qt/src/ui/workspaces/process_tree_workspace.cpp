@@ -160,16 +160,18 @@ void ProcessTreeWorkspace::setupUi() {
 
     // Toolbar
     auto* toolbar = new QFrame(this);
+    toolbar->setObjectName(QStringLiteral("processToolbarCard"));
     toolbar->setProperty("panel", QStringLiteral("surface"));
     auto* tbLayout = new QHBoxLayout(toolbar);
-    tbLayout->setContentsMargins(10, 8, 10, 8);
+    tbLayout->setContentsMargins(12, 8, 12, 8);
     tbLayout->setSpacing(8);
 
     m_searchEdit = new QLineEdit(toolbar);
     m_searchEdit->setObjectName(QStringLiteral("processSearchEdit"));
     m_searchEdit->setPlaceholderText(tr("搜索 PID、进程名、用户或路径..."));
     m_searchEdit->setClearButtonEnabled(true);
-    m_searchEdit->setMinimumWidth(220);
+    m_searchEdit->setFixedHeight(30);
+    m_searchEdit->setMinimumWidth(180);
     connect(m_searchEdit, &QLineEdit::textChanged,
             this, &ProcessTreeWorkspace::onSearchTextChanged);
     tbLayout->addWidget(m_searchEdit, 1);
@@ -232,13 +234,18 @@ void ProcessTreeWorkspace::setupUi() {
     m_treeView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_treeView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_treeView->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_treeView->header()->setMinimumSectionSize(60);
     m_treeView->header()->setStretchLastSection(true);
-    m_treeView->header()->setSectionResizeMode(ColPid, QHeaderView::ResizeToContents);
-    m_treeView->header()->setSectionResizeMode(ColPpid, QHeaderView::ResizeToContents);
+    m_treeView->header()->setSectionResizeMode(ColPid, QHeaderView::Interactive);
+    m_treeView->header()->setSectionResizeMode(ColPpid, QHeaderView::Interactive);
     m_treeView->header()->setSectionResizeMode(ColName, QHeaderView::Interactive);
-    m_treeView->header()->resizeSection(ColName, 200);
-    m_treeView->header()->setSectionResizeMode(ColUser, QHeaderView::ResizeToContents);
-    m_treeView->header()->setSectionResizeMode(ColArch, QHeaderView::ResizeToContents);
+    m_treeView->header()->setSectionResizeMode(ColUser, QHeaderView::Interactive);
+    m_treeView->header()->setSectionResizeMode(ColArch, QHeaderView::Interactive);
+    m_treeView->header()->resizeSection(ColPid, 76);
+    m_treeView->header()->resizeSection(ColPpid, 76);
+    m_treeView->header()->resizeSection(ColName, 210);
+    m_treeView->header()->resizeSection(ColUser, 145);
+    m_treeView->header()->resizeSection(ColArch, 72);
 
     connect(m_treeView, &QTreeView::customContextMenuRequested,
             this, &ProcessTreeWorkspace::onContextMenuRequested);
@@ -555,6 +562,17 @@ QList<core::ProcessNode> ProcessTreeWorkspace::parseProcessResponse(const QByteA
 }
 
 void ProcessTreeWorkspace::setProcessNodes(const QList<core::ProcessNode>& nodes) {
+    QList<int> savedWidths;
+    if (m_treeView && m_treeView->header() && m_treeView->header()->count() >= 5) {
+        savedWidths = {
+            m_treeView->header()->sectionSize(ColPid),
+            m_treeView->header()->sectionSize(ColPpid),
+            m_treeView->header()->sectionSize(ColName),
+            m_treeView->header()->sectionSize(ColUser),
+            m_treeView->header()->sectionSize(ColArch),
+        };
+    }
+
     QStandardItemModel* nextModel = buildProcessTreeModel(nodes, this);
     QStandardItemModel* oldModel = m_model;
     m_model = nextModel;
@@ -565,6 +583,17 @@ void ProcessTreeWorkspace::setProcessNodes(const QList<core::ProcessNode>& nodes
         oldModel->deleteLater();
     }
     if (m_treeView) {
+        auto* hdr = m_treeView->header();
+        hdr->setMinimumSectionSize(60);
+        hdr->setStretchLastSection(true);
+        const int defaults[5] = {76, 76, 210, 145, 72};
+        for (int c = 0; c < 5; ++c) {
+            hdr->setSectionResizeMode(c, QHeaderView::Interactive);
+            const int w = (c < savedWidths.size() && savedWidths.at(c) >= 60)
+                              ? savedWidths.at(c)
+                              : defaults[c];
+            hdr->resizeSection(c, w);
+        }
         m_treeView->expandAll();
     }
 }

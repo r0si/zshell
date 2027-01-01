@@ -173,79 +173,106 @@ void TerminalWorkspace::setupUi() {
     rootLayout->setContentsMargins(16, 12, 16, 14);
     rootLayout->setSpacing(10);
 
-    // Toolbar
+    // Toolbar (2 clean rows so it fits comfortably inside the 760px min workspace width)
     auto* toolbar = new QFrame(this);
+    toolbar->setObjectName(QStringLiteral("terminalToolbarCard"));
     toolbar->setProperty("panel", QStringLiteral("surface"));
-    auto* tbLayout = new QHBoxLayout(toolbar);
-    tbLayout->setContentsMargins(10, 8, 10, 8);
-    tbLayout->setSpacing(8);
+    auto* tbVBox = new QVBoxLayout(toolbar);
+    tbVBox->setContentsMargins(12, 8, 12, 8);
+    tbVBox->setSpacing(6);
+
+    auto* primaryRow = new QHBoxLayout();
+    primaryRow->setContentsMargins(0, 0, 0, 0);
+    primaryRow->setSpacing(6);
 
     m_beaconBadge = new QLabel(toolbar);
     m_beaconBadge->setObjectName(QStringLiteral("terminalBeaconBadge"));
     m_beaconBadge->setProperty("role", QStringLiteral("workspaceBadge"));
-    tbLayout->addWidget(m_beaconBadge);
+    m_beaconBadge->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    m_beaconBadge->setMaximumWidth(280);
+    primaryRow->addWidget(m_beaconBadge);
 
-    m_browserHistoryBtn = new QPushButton(tr("获取浏览器历史"), toolbar);
-    m_browserHistoryBtn->setObjectName(QStringLiteral("terminalBrowserHistoryBtn"));
-    m_browserHistoryBtn->setIcon(theme::svgIcon(QStringLiteral("events"), theme::Tokens::textSecondary, 14));
-    m_browserHistoryBtn->setIconSize(QSize(14, 14));
-    m_browserHistoryBtn->setFixedHeight(30);
-    m_browserHistoryBtn->setToolTip(tr("下发 browser_history 任务（browser=all），读取目标本机 Chromium/Firefox/Safari 浏览历史"));
-    connect(m_browserHistoryBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectBrowserHistory);
-    tbLayout->addWidget(m_browserHistoryBtn);
-
-    m_qqContactsBtn = new QPushButton(tr("获取 QQ 联系人"), toolbar);
-    m_qqContactsBtn->setObjectName(QStringLiteral("terminalQQContactsBtn"));
-    m_qqContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
-    m_qqContactsBtn->setIconSize(QSize(14, 14));
-    m_qqContactsBtn->setFixedHeight(30);
-    m_qqContactsBtn->setToolTip(tr("下发 qq_contacts 任务，读取目标本机已登录 QQ 的好友与群列表"));
-    connect(m_qqContactsBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectQQContacts);
-    tbLayout->addWidget(m_qqContactsBtn);
-
-    m_wechatContactsBtn = new QPushButton(tr("获取微信联系人"), toolbar);
-    m_wechatContactsBtn->setObjectName(QStringLiteral("terminalWechatContactsBtn"));
-    m_wechatContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
-    m_wechatContactsBtn->setIconSize(QSize(14, 14));
-    m_wechatContactsBtn->setFixedHeight(30);
-    m_wechatContactsBtn->setToolTip(tr("下发 wechat_history 任务（filter=contacts），读取目标本机微信联系人"));
-    connect(m_wechatContactsBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectWechatContacts);
-    tbLayout->addWidget(m_wechatContactsBtn);
-
-    tbLayout->addStretch(1);
+    primaryRow->addStretch(1);
 
     m_themeToggleBtn = new QToolButton(toolbar);
     m_themeToggleBtn->setObjectName(QStringLiteral("terminalThemeToggleBtn"));
+    m_themeToggleBtn->setProperty("chip", true);
     m_themeToggleBtn->setCheckable(true);
-    m_themeToggleBtn->setFixedHeight(30);
+    m_themeToggleBtn->setFixedHeight(28);
     m_themeToggleBtn->setText(tr("浅色终端"));
     m_themeToggleBtn->setToolTip(tr("切换浅色纸面 / 暗色石板终端主题"));
     connect(m_themeToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
         setTerminalTheme(checked ? TerminalTheme::DarkSlate : TerminalTheme::PaperLight);
     });
-    tbLayout->addWidget(m_themeToggleBtn);
+    primaryRow->addWidget(m_themeToggleBtn);
 
     m_searchToggleBtn = new QToolButton(toolbar);
     m_searchToggleBtn->setObjectName(QStringLiteral("terminalSearchToggleBtn"));
+    m_searchToggleBtn->setProperty("chip", true);
     m_searchToggleBtn->setCheckable(true);
-    m_searchToggleBtn->setFixedHeight(30);
+    m_searchToggleBtn->setFixedHeight(28);
     m_searchToggleBtn->setIcon(theme::svgIcon(QStringLiteral("search"), theme::Tokens::textSecondary, 14));
     m_searchToggleBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_searchToggleBtn->setText(tr("搜索 (Ctrl+F)"));
+    m_searchToggleBtn->setText(tr("搜索"));
+    m_searchToggleBtn->setToolTip(tr("搜索终端输出 (Ctrl+F)"));
     connect(m_searchToggleBtn, &QToolButton::clicked, this, &TerminalWorkspace::toggleSearchBar);
-    tbLayout->addWidget(m_searchToggleBtn);
+    primaryRow->addWidget(m_searchToggleBtn);
 
     m_clearBtn = new QPushButton(tr("清空"), toolbar);
     m_clearBtn->setObjectName(QStringLiteral("terminalClearBtn"));
-    m_clearBtn->setFixedHeight(30);
+    m_clearBtn->setFixedHeight(28);
     connect(m_clearBtn, &QPushButton::clicked, this, &TerminalWorkspace::clearOutput);
-    tbLayout->addWidget(m_clearBtn);
+    primaryRow->addWidget(m_clearBtn);
 
     m_exportBtn = new QPushButton(tr("导出日志"), toolbar);
     m_exportBtn->setObjectName(QStringLiteral("terminalExportBtn"));
-    m_exportBtn->setFixedHeight(30);
+    m_exportBtn->setFixedHeight(28);
     connect(m_exportBtn, &QPushButton::clicked, this, &TerminalWorkspace::exportLog);
-    tbLayout->addWidget(m_exportBtn);
+    primaryRow->addWidget(m_exportBtn);
+    tbVBox->addLayout(primaryRow);
+
+    auto* tbDivider = new QFrame(toolbar);
+    tbDivider->setProperty("role", QStringLiteral("divider"));
+    tbDivider->setFixedHeight(1);
+    tbVBox->addWidget(tbDivider);
+
+    auto* quickRow = new QHBoxLayout();
+    quickRow->setContentsMargins(0, 0, 0, 0);
+    quickRow->setSpacing(6);
+
+    auto* quickLabel = new QLabel(tr("快捷采集:"), toolbar);
+    quickLabel->setProperty("role", QStringLiteral("muted"));
+    quickRow->addWidget(quickLabel);
+
+    m_browserHistoryBtn = new QPushButton(tr("浏览器历史"), toolbar);
+    m_browserHistoryBtn->setObjectName(QStringLiteral("terminalBrowserHistoryBtn"));
+    m_browserHistoryBtn->setIcon(theme::svgIcon(QStringLiteral("events"), theme::Tokens::textSecondary, 14));
+    m_browserHistoryBtn->setIconSize(QSize(14, 14));
+    m_browserHistoryBtn->setFixedHeight(28);
+    m_browserHistoryBtn->setToolTip(tr("下发 browser_history 任务（browser=all），读取目标本机 Chromium/Firefox/Safari 浏览历史"));
+    connect(m_browserHistoryBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectBrowserHistory);
+    quickRow->addWidget(m_browserHistoryBtn);
+
+    m_qqContactsBtn = new QPushButton(tr("QQ 联系人"), toolbar);
+    m_qqContactsBtn->setObjectName(QStringLiteral("terminalQQContactsBtn"));
+    m_qqContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
+    m_qqContactsBtn->setIconSize(QSize(14, 14));
+    m_qqContactsBtn->setFixedHeight(28);
+    m_qqContactsBtn->setToolTip(tr("下发 qq_contacts 任务，读取目标本机已登录 QQ 的好友与群列表"));
+    connect(m_qqContactsBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectQQContacts);
+    quickRow->addWidget(m_qqContactsBtn);
+
+    m_wechatContactsBtn = new QPushButton(tr("微信联系人"), toolbar);
+    m_wechatContactsBtn->setObjectName(QStringLiteral("terminalWechatContactsBtn"));
+    m_wechatContactsBtn->setIcon(theme::svgIcon(QStringLiteral("profile"), theme::Tokens::textSecondary, 14));
+    m_wechatContactsBtn->setIconSize(QSize(14, 14));
+    m_wechatContactsBtn->setFixedHeight(28);
+    m_wechatContactsBtn->setToolTip(tr("下发 wechat_history 任务（filter=contacts），读取目标本机微信联系人"));
+    connect(m_wechatContactsBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectWechatContacts);
+    quickRow->addWidget(m_wechatContactsBtn);
+    quickRow->addStretch(1);
+
+    tbVBox->addLayout(quickRow);
 
     rootLayout->addWidget(toolbar);
 
@@ -342,7 +369,9 @@ void TerminalWorkspace::updateBeaconBadge() {
         : (!m_beacon.externalIp.isEmpty() ? m_beacon.externalIp : QStringLiteral("-"));
 
     if (m_beaconBadge) {
-        m_beaconBadge->setText(QStringLiteral("%1 / %2@%3").arg(host, user, ip));
+        const QString badgeText = QStringLiteral("%1 / %2@%3").arg(host, user, ip);
+        m_beaconBadge->setText(badgeText);
+        m_beaconBadge->setToolTip(badgeText);
     }
     const QString prompt = QStringLiteral("%1> ").arg(host);
     if (prompt != m_promptText) {

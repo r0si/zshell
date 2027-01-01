@@ -36,6 +36,7 @@ PageHeader::PageHeader(const QString& eyebrow,
     m_subtitle->setObjectName(QStringLiteral("pageHeaderSubtitle"));
     m_subtitle->setProperty("role", QStringLiteral("pageSubtitle"));
     m_subtitle->setWordWrap(true);
+    m_subtitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     titleCol->addWidget(m_subtitle);
 
     setTexts(eyebrow, title, subtitle);

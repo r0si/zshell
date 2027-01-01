@@ -603,8 +603,8 @@ void TopologyView::setupUi() {
     auto* toolbarFrame = new QFrame(this);
     toolbarFrame->setProperty("panel", QStringLiteral("surface"));
     auto* toolbarLayout = new QHBoxLayout(toolbarFrame);
-    toolbarLayout->setContentsMargins(10, 6, 10, 6);
-    toolbarLayout->setSpacing(6);
+    toolbarLayout->setContentsMargins(12, 8, 12, 8);
+    toolbarLayout->setSpacing(8);
 
     auto makeToolBtn = [toolbarFrame](const QString& text, const QString& objectName) {
         auto* btn = new QToolButton(toolbarFrame);

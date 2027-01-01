@@ -16,9 +16,11 @@
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStandardPaths>
 #include <QStackedWidget>
 #include <QTabWidget>
@@ -3325,6 +3327,84 @@ private slots:
         transport.flushDeferredPost(0);
         // Stale Server A OPSEC verdict must NOT overwrite Server B's clean label.
         QVERIFY(resLbl->text().isEmpty());
+    }
+
+    void layoutPolishResponsiveColumnsSplittersAndScrollableDialogs() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/generate/modules")] = {
+            QByteArrayLiteral("{\"modules\":[]}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/api/screens/latest?limit=64")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"screens\":[],\"count\":0}}"), 200, {}
+        };
+
+        QList<zshell::core::Beacon> beacons;
+        for (int i = 1; i <= 4; ++i) {
+            zshell::core::Beacon b;
+            b.id = QStringLiteral("b%1").arg(i);
+            b.hostname = QStringLiteral("HOST-%1").arg(i);
+            b.os = QStringLiteral("windows");
+            b.status = QStringLiteral("online");
+            beacons.append(b);
+        }
+        state.setBeacons(beacons);
+
+        // 1. ScreenWallView adapts column count to viewport width.
+        zshell::ui::ScreenWallView wall(&state, &transport);
+        wall.resize(580, 520);
+        wall.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&wall));
+        QCoreApplication::processEvents();
+        QCOMPARE(wall.columnCount(), 2);
+
+        wall.resize(1380, 720);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(wall.columnCount() >= 4);
+
+        // 2. OpsLootView uses vertical splitter + segmented drawer (without nested QTabWidget).
+        zshell::ui::OpsLootView ops(&state, &transport);
+        QVERIFY(ops.findChild<QTabWidget*>() == nullptr);
+        auto* lootSplitter = ops.findChild<QSplitter*>(QStringLiteral("opsLootSplitter"));
+        auto* lootSubStack = ops.findChild<QStackedWidget*>(QStringLiteral("opsLootSubStack"));
+        auto* uploadsTabBtn = ops.findChild<QToolButton*>(QStringLiteral("opsLootUploadsTabBtn"));
+        auto* deliveryTabBtn = ops.findChild<QToolButton*>(QStringLiteral("opsLootDeliveryTabBtn"));
+        QVERIFY(lootSplitter && lootSubStack && uploadsTabBtn && deliveryTabBtn);
+        QCOMPARE(lootSplitter->orientation(), Qt::Vertical);
+        QCOMPARE(lootSubStack->count(), 2);
+        QCOMPARE(lootSubStack->currentIndex(), 0);
+        deliveryTabBtn->click();
+        QCOMPARE(lootSubStack->currentIndex(), 1);
+        uploadsTabBtn->click();
+        QCOMPARE(lootSubStack->currentIndex(), 0);
+
+        // 3. AiConsoleView mounts resizable horizontal splitter.
+        zshell::ui::AiConsoleView ai(&state, &transport);
+        auto* aiSplitter = ai.findChild<QSplitter*>(QStringLiteral("aiBodySplitter"));
+        QVERIFY(aiSplitter != nullptr);
+        QCOMPARE(aiSplitter->orientation(), Qt::Horizontal);
+
+        // 4. SessionsView & TerminalWorkspace two-row toolbars fit minimum window widths.
+        zshell::ui::SessionsView sessions(&state, &transport);
+        QVERIFY(sessions.findChild<QFrame*>(QStringLiteral("sessionsToolbarCard")) != nullptr);
+        QVERIFY2(sessions.minimumSizeHint().width() <= 900,
+                 qPrintable(QStringLiteral("SessionsView min width too large: %1").arg(sessions.minimumSizeHint().width())));
+
+        zshell::ui::TerminalWorkspace term(beacons.first(), &state, &transport);
+        QVERIFY(term.findChild<QFrame*>(QStringLiteral("terminalToolbarCard")) != nullptr);
+        QVERIFY2(term.minimumSizeHint().width() <= 760,
+                 qPrintable(QStringLiteral("TerminalWorkspace min width too large: %1").arg(term.minimumSizeHint().width())));
+
+        // 5. PayloadDialog wraps tall tabs in scroll areas and stays compact vertically.
+        zshell::ui::PayloadDialog dlg(&state, &transport);
+        QVERIFY(dlg.findChild<QScrollArea*>(QStringLiteral("payloadGenerationScroll")) != nullptr);
+        QVERIFY(dlg.findChild<QScrollArea*>(QStringLiteral("payloadDeliveryKitScroll")) != nullptr);
+        QVERIFY(dlg.findChild<QScrollArea*>(QStringLiteral("payloadSideloadScroll")) != nullptr);
+        QVERIFY(dlg.findChild<QSplitter*>(QStringLiteral("payloadRolloutSplitter")) != nullptr);
+        QVERIFY2(dlg.minimumSizeHint().height() <= 600,
+                 qPrintable(QStringLiteral("PayloadDialog min height too large: %1").arg(dlg.minimumSizeHint().height())));
+        QVERIFY2(dlg.minimumSizeHint().width() <= 760,
+                 qPrintable(QStringLiteral("PayloadDialog min width too large: %1").arg(dlg.minimumSizeHint().width())));
     }
 
 };

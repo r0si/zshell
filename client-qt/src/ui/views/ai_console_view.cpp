@@ -21,6 +21,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSplitter>
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QUrl>
@@ -136,16 +137,18 @@ void AiConsoleView::setupUi() {
     m_errorBanner->hide();
     root->addWidget(m_errorBanner);
 
-    // Main split body: Left 220px session pane + Center conversation & composer
-    auto* bodyRow = new QHBoxLayout();
-    bodyRow->setSpacing(12);
+    // Main split body: Resizable left session pane + Center conversation & composer
+    auto* bodySplitter = new QSplitter(Qt::Horizontal, this);
+    bodySplitter->setObjectName(QStringLiteral("aiBodySplitter"));
+    bodySplitter->setChildrenCollapsible(false);
 
-    auto* sidebarCard = new QFrame(this);
+    auto* sidebarCard = new QFrame(bodySplitter);
     sidebarCard->setObjectName(QStringLiteral("aiSessionSidebar"));
-    sidebarCard->setFixedWidth(220);
+    sidebarCard->setMinimumWidth(190);
+    sidebarCard->setMaximumWidth(340);
     sidebarCard->setProperty("panel", QStringLiteral("surface"));
     auto* sidebarLayout = new QVBoxLayout(sidebarCard);
-    sidebarLayout->setContentsMargins(10, 10, 10, 10);
+    sidebarLayout->setContentsMargins(12, 12, 12, 12);
     sidebarLayout->setSpacing(8);
 
     auto* sidebarHeader = new QLabel(tr("对话会话"), sidebarCard);
@@ -156,6 +159,7 @@ void AiConsoleView::setupUi() {
 
     m_newSessionBtn = new QPushButton(tr("新建会话"), sidebarCard);
     m_newSessionBtn->setObjectName(QStringLiteral("aiNewSessionBtn"));
+    m_newSessionBtn->setFixedHeight(32);
     m_newSessionBtn->setIcon(theme::svgIcon(QStringLiteral("plus"), theme::Tokens::accent, 14));
     connect(m_newSessionBtn, &QPushButton::clicked, this, [this]() {
         createSession();
@@ -171,6 +175,7 @@ void AiConsoleView::setupUi() {
 
     m_deleteSessionBtn = new QPushButton(tr("删除会话"), sidebarCard);
     m_deleteSessionBtn->setObjectName(QStringLiteral("aiDeleteSessionBtn"));
+    m_deleteSessionBtn->setFixedHeight(30);
     m_deleteSessionBtn->setIcon(theme::svgIcon(QStringLiteral("trash"), theme::Tokens::textSecondary, 14));
     connect(m_deleteSessionBtn, &QPushButton::clicked, this, [this]() {
         if (!m_activeSessionId.isEmpty()) {
@@ -179,13 +184,15 @@ void AiConsoleView::setupUi() {
     });
     sidebarLayout->addWidget(m_deleteSessionBtn);
 
-    bodyRow->addWidget(sidebarCard);
+    bodySplitter->addWidget(sidebarCard);
 
     // Center column
-    auto* centerCol = new QVBoxLayout();
+    auto* centerHost = new QWidget(bodySplitter);
+    auto* centerCol = new QVBoxLayout(centerHost);
+    centerCol->setContentsMargins(0, 0, 0, 0);
     centerCol->setSpacing(10);
 
-    auto* conversationCard = new QFrame(this);
+    auto* conversationCard = new QFrame(centerHost);
     conversationCard->setObjectName(QStringLiteral("aiConversationCard"));
     conversationCard->setProperty("panel", QStringLiteral("surface"));
     auto* convLayout = new QVBoxLayout(conversationCard);
@@ -272,7 +279,7 @@ void AiConsoleView::setupUi() {
     centerCol->addWidget(conversationCard, 1);
 
     // Bottom composer card
-    auto* composerCard = new QFrame(this);
+    auto* composerCard = new QFrame(centerHost);
     composerCard->setObjectName(QStringLiteral("aiComposerCard"));
     composerCard->setProperty("panel", QStringLiteral("surface"));
     auto* composerLayout = new QVBoxLayout(composerCard);
@@ -287,7 +294,8 @@ void AiConsoleView::setupUi() {
 
     m_beaconCombo = new QComboBox(composerCard);
     m_beaconCombo->setObjectName(QStringLiteral("aiBeaconCombo"));
-    m_beaconCombo->setMinimumWidth(220);
+    m_beaconCombo->setMinimumWidth(200);
+    m_beaconCombo->setMaximumWidth(360);
     m_beaconCombo->addItem(tr("全局上下文 (不绑定 Beacon)"), QString());
     contextRow->addWidget(m_beaconCombo);
 
@@ -305,8 +313,8 @@ void AiConsoleView::setupUi() {
     m_promptEdit = new QPlainTextEdit(composerCard);
     m_promptEdit->setObjectName(QStringLiteral("aiPromptEdit"));
     m_promptEdit->setPlaceholderText(tr("输入问题或操作意图… (Ctrl+Enter 发送)"));
-    m_promptEdit->setMaximumHeight(88);
-    m_promptEdit->setMinimumHeight(56);
+    m_promptEdit->setMaximumHeight(92);
+    m_promptEdit->setMinimumHeight(68);
     m_promptEdit->installEventFilter(this);
     inputRow->addWidget(m_promptEdit, 1);
 
@@ -316,11 +324,15 @@ void AiConsoleView::setupUi() {
     m_sendBtn = new QPushButton(tr("发送"), composerCard);
     m_sendBtn->setObjectName(QStringLiteral("aiSendBtn"));
     m_sendBtn->setProperty("variant", QStringLiteral("primary"));
+    m_sendBtn->setMinimumWidth(92);
+    m_sendBtn->setFixedHeight(32);
     connect(m_sendBtn, &QPushButton::clicked, this, &AiConsoleView::sendPrompt);
     btnCol->addWidget(m_sendBtn);
 
     m_stopBtn = new QPushButton(tr("停止生成"), composerCard);
     m_stopBtn->setObjectName(QStringLiteral("aiStopBtn"));
+    m_stopBtn->setMinimumWidth(92);
+    m_stopBtn->setFixedHeight(32);
     m_stopBtn->setEnabled(false);
     connect(m_stopBtn, &QPushButton::clicked, this, &AiConsoleView::stopGeneration);
     btnCol->addWidget(m_stopBtn);
@@ -330,9 +342,12 @@ void AiConsoleView::setupUi() {
     composerLayout->addLayout(inputRow);
 
     centerCol->addWidget(composerCard);
-    bodyRow->addLayout(centerCol, 1);
+    bodySplitter->addWidget(centerHost);
+    bodySplitter->setStretchFactor(0, 0);
+    bodySplitter->setStretchFactor(1, 1);
+    bodySplitter->setSizes({230, 760});
 
-    root->addLayout(bodyRow, 1);
+    root->addWidget(bodySplitter, 1);
     renderConversation();
 }
 

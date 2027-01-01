@@ -333,15 +333,21 @@ void FileBrowserWorkspace::setupUi() {
 
     // Navigation & drive toolbar
     auto* navBar = new QFrame(this);
+    navBar->setObjectName(QStringLiteral("fileNavBarCard"));
     navBar->setProperty("panel", QStringLiteral("surface"));
-    auto* navLayout = new QHBoxLayout(navBar);
-    navLayout->setContentsMargins(10, 8, 10, 8);
-    navLayout->setSpacing(8);
+    auto* navWrap = new QVBoxLayout(navBar);
+    navWrap->setContentsMargins(12, 8, 12, 8);
+    navWrap->setSpacing(6);
+
+    auto* navRow1 = new QHBoxLayout();
+    navRow1->setContentsMargins(0, 0, 0, 0);
+    navRow1->setSpacing(8);
 
     m_driveCombo = new QComboBox(navBar);
     m_driveCombo->setObjectName(QStringLiteral("fileDriveCombo"));
     m_driveCombo->setFont(theme::Tokens::monoFont(9.0));
     m_driveCombo->setMinimumWidth(84);
+    m_driveCombo->setFixedHeight(30);
     m_driveCombo->addItem(defaultRootPath());
     connect(m_driveCombo, &QComboBox::activated, this, [this](int index) {
         if (index < 0) {
@@ -353,7 +359,7 @@ void FileBrowserWorkspace::setupUi() {
             navigateTo(target);
         }
     });
-    navLayout->addWidget(m_driveCombo);
+    navRow1->addWidget(m_driveCombo);
 
     m_drivesRefreshBtn = new QToolButton(navBar);
     m_drivesRefreshBtn->setObjectName(QStringLiteral("fileDrivesRefreshBtn"));
@@ -361,22 +367,23 @@ void FileBrowserWorkspace::setupUi() {
     m_drivesRefreshBtn->setToolTip(tr("刷新驱动器 / 挂载点列表"));
     m_drivesRefreshBtn->setFixedHeight(30);
     connect(m_drivesRefreshBtn, &QToolButton::clicked, this, &FileBrowserWorkspace::refreshDrives);
-    navLayout->addWidget(m_drivesRefreshBtn);
+    navRow1->addWidget(m_drivesRefreshBtn);
 
     m_upBtn = new QPushButton(tr("上级"), navBar);
     m_upBtn->setObjectName(QStringLiteral("fileUpBtn"));
     m_upBtn->setFixedHeight(30);
     connect(m_upBtn, &QPushButton::clicked, this, &FileBrowserWorkspace::navigateUp);
-    navLayout->addWidget(m_upBtn);
+    navRow1->addWidget(m_upBtn);
 
     m_pathEdit = new QLineEdit(m_currentPath, navBar);
     m_pathEdit->setObjectName(QStringLiteral("filePathEdit"));
     m_pathEdit->setFont(theme::Tokens::monoFont(9.5));
+    m_pathEdit->setFixedHeight(30);
     m_pathEdit->setPlaceholderText(tr("输入远程路径..."));
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this]() {
         navigateTo(m_pathEdit->text());
     });
-    navLayout->addWidget(m_pathEdit, 1);
+    navRow1->addWidget(m_pathEdit, 1);
 
     m_goBtn = new QPushButton(tr("前往"), navBar);
     m_goBtn->setObjectName(QStringLiteral("fileGoBtn"));
@@ -385,25 +392,43 @@ void FileBrowserWorkspace::setupUi() {
     connect(m_goBtn, &QPushButton::clicked, this, [this]() {
         navigateTo(m_pathEdit->text());
     });
-    navLayout->addWidget(m_goBtn);
+    navRow1->addWidget(m_goBtn);
+    navWrap->addLayout(navRow1);
+
+    auto* navDivider = new QFrame(navBar);
+    navDivider->setFrameShape(QFrame::HLine);
+    navDivider->setProperty("role", QStringLiteral("divider"));
+    navDivider->setFixedHeight(1);
+    navWrap->addWidget(navDivider);
+
+    auto* navRow2 = new QHBoxLayout();
+    navRow2->setContentsMargins(0, 0, 0, 0);
+    navRow2->setSpacing(8);
 
     m_refreshBtn = new QPushButton(tr("刷新"), navBar);
     m_refreshBtn->setObjectName(QStringLiteral("fileRefreshBtn"));
-    m_refreshBtn->setFixedHeight(30);
+    m_refreshBtn->setFixedHeight(28);
     connect(m_refreshBtn, &QPushButton::clicked, this, &FileBrowserWorkspace::refreshDirectory);
-    navLayout->addWidget(m_refreshBtn);
+    navRow2->addWidget(m_refreshBtn);
 
     auto* uploadBtn = new QPushButton(tr("上传"), navBar);
     uploadBtn->setObjectName(QStringLiteral("fileUploadBtn"));
-    uploadBtn->setFixedHeight(30);
+    uploadBtn->setFixedHeight(28);
     connect(uploadBtn, &QPushButton::clicked, this, &FileBrowserWorkspace::promptAndUploadToCurrentDir);
-    navLayout->addWidget(uploadBtn);
+    navRow2->addWidget(uploadBtn);
 
     auto* mkdirBtn = new QPushButton(tr("新建目录"), navBar);
     mkdirBtn->setObjectName(QStringLiteral("fileMkdirBtn"));
-    mkdirBtn->setFixedHeight(30);
+    mkdirBtn->setFixedHeight(28);
     connect(mkdirBtn, &QPushButton::clicked, this, &FileBrowserWorkspace::promptAndMkdir);
-    navLayout->addWidget(mkdirBtn);
+    navRow2->addWidget(mkdirBtn);
+
+    navRow2->addStretch(1);
+
+    auto* navHint = new QLabel(tr("双击进入目录 · 右键操作文件"), navBar);
+    navHint->setProperty("role", QStringLiteral("muted"));
+    navRow2->addWidget(navHint);
+    navWrap->addLayout(navRow2);
 
     rootLayout->addWidget(navBar);
 
@@ -463,11 +488,15 @@ void FileBrowserWorkspace::setupUi() {
     m_treeView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_treeView->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_treeView->setContextMenuPolicy(Qt::CustomContextMenu);
-    m_treeView->header()->setStretchLastSection(true);
+    m_treeView->header()->setStretchLastSection(false);
+    m_treeView->header()->setMinimumSectionSize(76);
     m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColName, QHeaderView::Stretch);
-    m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColSize, QHeaderView::ResizeToContents);
-    m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColModified, QHeaderView::ResizeToContents);
-    m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColPermissions, QHeaderView::ResizeToContents);
+    m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColSize, QHeaderView::Interactive);
+    m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColModified, QHeaderView::Interactive);
+    m_treeView->header()->setSectionResizeMode(models::FileTreeModel::ColPermissions, QHeaderView::Interactive);
+    m_treeView->header()->resizeSection(models::FileTreeModel::ColSize, 100);
+    m_treeView->header()->resizeSection(models::FileTreeModel::ColModified, 155);
+    m_treeView->header()->resizeSection(models::FileTreeModel::ColPermissions, 110);
 
     connect(m_treeView, &QTreeView::customContextMenuRequested,
             this, &FileBrowserWorkspace::onContextMenuRequested);
