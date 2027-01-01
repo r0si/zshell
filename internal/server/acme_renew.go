@@ -109,10 +109,12 @@ func (s *Server) startACMERenewalLoop() {
 		defer ticker.Stop()
 		// One check shortly after boot (staggered so a fleet restarting
 		// together does not hammer the CA), then daily.
+		startTimer := time.NewTimer(2 * time.Minute)
 		select {
 		case <-s.ctx.Done():
+			startTimer.Stop()
 			return
-		case <-time.After(2 * time.Minute):
+		case <-startTimer.C:
 		}
 		s.renewDueCertificates("startup")
 		for {
@@ -170,7 +172,11 @@ func (s *Server) renewOneCertificate(dataDir string, st acmeRenewalState, reason
 	}
 
 	slog.Info("ACME renewal starting", "domain", st.Domain, "days_left", daysLeft, "reason", reason)
-	ctx, cancel := context.WithTimeout(s.ctx, acmeRenewTimeout)
+	baseCtx := s.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, acmeRenewTimeout)
 	defer cancel()
 	certPEM, keyPEM, err := client.Renew(ctx)
 	if err != nil {

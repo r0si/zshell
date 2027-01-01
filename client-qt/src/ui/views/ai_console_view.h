@@ -123,6 +123,7 @@ private:
     QString m_activeRunId;
     quint64 m_sessionGen = 0;
     quint64 m_viewGen = 0;
+    quint64 m_sessionsLoadGen = 0;
     bool m_streaming = false;
     bool m_approvalInFlight = false;
 

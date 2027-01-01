@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSet>
@@ -57,6 +58,10 @@ public:
     void get(const QString& path, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("GET"), path, {}});
         if (cb) {
+            if (deferGetPaths.contains(path)) {
+                deferredGets.append({path, std::move(cb)});
+                return;
+            }
             if (routes.contains(path)) {
                 const auto& r = routes[path];
                 cb(r.body, r.status, r.error);
@@ -95,6 +100,12 @@ public:
     void deleteReq(const QString& path, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("DELETE"), path, {}});
         if (cb) {
+            if (deferDeletePaths.contains(path)) {
+                deferredDeletes.append([cb = std::move(cb)]() mutable {
+                    cb(QByteArrayLiteral("{\"success\":true}"), 200, {});
+                });
+                return;
+            }
             cb(QByteArrayLiteral("{\"success\":true}"), 200, {});
         }
     }
@@ -112,9 +123,18 @@ public:
         QString error;
     };
 
+    struct DeferredGet {
+        QString path;
+        zshell::net::ApiCallback cb;
+    };
+
     QHash<QString, RouteResponse> routes;
+    QSet<QString> deferGetPaths;
+    QList<DeferredGet> deferredGets;
     QSet<QString> deferPostPaths;
     QList<std::function<void()>> deferredPosts;
+    QSet<QString> deferDeletePaths;
+    QList<std::function<void()>> deferredDeletes;
     QList<RecordedRequest> requests;
 
 private:
@@ -627,6 +647,86 @@ private slots:
             }
         }
         QVERIFY(sawEncodedApprove);
+    }
+
+    void aiConsoleGuardsDeleteSessionApprovalSwitchAndOutOfOrderList() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"sessions\":[{\"id\":\"1\",\"title\":\"Session One\"}]}}"),
+            200,
+            {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/1/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200,
+            {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/2/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200,
+            {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        auto* list = view.findChild<QListWidget*>(QStringLiteral("aiSessionList"));
+        QVERIFY(list != nullptr);
+
+        // 1. Cross-server deleteSession isolation: deleting session "1" on Server A
+        //    must not delete Server B's session "1" when the stale callback arrives.
+        view.loadSessions();
+        QCOMPARE(list->count(), 1);
+        transport.deferDeletePaths.insert(QStringLiteral("/ai/sessions/1"));
+        view.deleteSession(QStringLiteral("1"));
+        QCOMPARE(transport.deferredDeletes.size(), 1);
+
+        view.resetForServerSwitch();
+        view.loadSessions();
+        QCOMPARE(list->count(), 1);
+
+        transport.deferredDeletes.takeFirst()();
+        QCOMPARE(list->count(), 1);
+
+        // 2. Out-of-order loadSessions responses on the same server drop older list.
+        transport.deferGetPaths.insert(QStringLiteral("/ai/sessions"));
+        view.loadSessions();
+        view.loadSessions();
+        QCOMPARE(transport.deferredGets.size(), 2);
+
+        // Newer response (2 sessions) arrives first, older response (1 session) arrives late.
+        transport.deferredGets.at(1).cb(
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"sessions\":[{\"id\":\"1\",\"title\":\"One\"},{\"id\":\"2\",\"title\":\"Two\"}]}}"),
+            200, {});
+        QCOMPARE(list->count(), 2);
+        transport.deferredGets.at(0).cb(
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"sessions\":[{\"id\":\"1\",\"title\":\"Stale\"}]}}"),
+            200, {});
+        QCOMPARE(list->count(), 2);
+        transport.deferredGets.clear();
+        transport.deferGetPaths.remove(QStringLiteral("/ai/sessions"));
+
+        // 3. Stale approval callback from session 1 must not hide session 2's approval card.
+        view.selectSession(QStringLiteral("1"));
+        transport.deferPostPaths.insert(QStringLiteral("/api/ai/intents/intent-a/approve"));
+        view.handleSseEvent({QStringLiteral("tool_approval_required"),
+                             QStringLiteral("{\"call_id\":\"intent-a\",\"tool_name\":\"run_a\",\"arguments\":{}}"),
+                             QStringLiteral("1")});
+        QVERIFY(view.isToolApprovalVisible());
+        view.approvePendingTool(true);
+        QCOMPARE(transport.deferredPosts.size(), 1);
+
+        view.selectSession(QStringLiteral("2"));
+        view.handleSseEvent({QStringLiteral("tool_approval_required"),
+                             QStringLiteral("{\"call_id\":\"intent-b\",\"tool_name\":\"run_b\",\"arguments\":{}}"),
+                             QStringLiteral("2")});
+        QVERIFY(view.isToolApprovalVisible());
+
+        // Stale approval response for intent-a finishes after switching to session 2.
+        transport.deferredPosts.takeFirst()();
+        QVERIFY(view.isToolApprovalVisible());
+        auto* toolLabel = view.findChild<QLabel*>(QStringLiteral("aiApprovalToolLabel"));
+        QVERIFY(toolLabel != nullptr);
+        QCOMPARE(toolLabel->text(), QStringLiteral("run_b"));
     }
 };
 

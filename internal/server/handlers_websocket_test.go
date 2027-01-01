@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -590,5 +592,91 @@ func TestWebSocketShutdownClosesActiveOperatorAndLegacyConns(t *testing.T) {
 	case <-wgDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("s.wg.Wait() timed out after context cancel; active WS goroutines did not exit")
+	}
+}
+
+func TestWSClientTrySendConcurrentCloseAndUTF8Truncation(t *testing.T) {
+	// 1. Concurrent trySend + closeDone must never panic or trigger -race.
+	client := &wsClientConn{
+		ch:   make(chan []byte, 4),
+		done: make(chan struct{}),
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_, _ = client.trySend([]byte(`{"type":"ping"}`))
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			client.closeDone()
+		}()
+	}
+	wg.Wait()
+	if sent, closed := client.trySend([]byte(`{"type":"late"}`)); sent || !closed {
+		t.Fatalf("trySend after closeDone = (%v, %v), want (false, true)", sent, closed)
+	}
+
+	// 2. suppressAgentStatusEvent caps agentStatusCooldown growth under storms.
+	s := &Server{
+		db:                  newContractDB(t),
+		wsClients:           make(map[*websocket.Conn]*wsClientConn),
+		agentStatusCooldown: make(map[string]time.Time),
+	}
+	for i := 0; i < maxAgentStatusCooldownCap+20; i++ {
+		if !s.suppressAgentStatusEvent(fmt.Sprintf("agent-%d", i)) {
+			t.Fatalf("first event for agent-%d unexpectedly suppressed", i)
+		}
+	}
+	s.agentStatusCooldownMu.Lock()
+	gotCap := len(s.agentStatusCooldown)
+	s.agentStatusCooldownMu.Unlock()
+	if gotCap > maxAgentStatusCooldownCap {
+		t.Fatalf("agentStatusCooldown grew to %d, want <= %d", gotCap, maxAgentStatusCooldownCap)
+	}
+
+	// 3. truncateString preserves valid UTF-8 on multi-byte boundaries.
+	zh := strings.Repeat("中文", 20) // 120 bytes (each rune is 3 bytes)
+	for _, limit := range []int{1, 2, 4, 5, 7, 10} {
+		out := truncateString(zh, limit)
+		if !utf8.ValidString(out) {
+			t.Fatalf("truncateString(zh, %d) produced invalid UTF-8: %q", limit, out)
+		}
+	}
+
+	// 4. broadcastTaskOutputFrames preserves valid UTF-8 on long single-line CJK output.
+	if err := s.db.Create(&db.Implant{ID: "ag-utf8", TenantID: 0, Hostname: "HOST-ZH"}).Error; err != nil {
+		t.Fatalf("seed implant: %v", err)
+	}
+	rx := &wsClientConn{tenantID: 0, canViewTasks: true, ch: make(chan []byte, 16), done: make(chan struct{})}
+	s.wsClients[&websocket.Conn{}] = rx
+	longCJK := strings.Repeat("测", TaskOutputFrameSize) // 3 * TaskOutputFrameSize bytes, no newlines
+	s.broadcastTaskOutputFrames("ag-utf8", db.Task{ID: 77, Type: "shell", Result: longCJK})
+
+	var reassembled strings.Builder
+	frames := 0
+	for len(rx.ch) > 0 {
+		raw := <-rx.ch
+		var frame struct {
+			Chunk string `json:"chunk"`
+			Done  bool   `json:"done"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("unmarshal frame %d: %v", frames, err)
+		}
+		if !utf8.ValidString(frame.Chunk) {
+			t.Fatalf("frame %d chunk is not valid UTF-8", frames)
+		}
+		reassembled.WriteString(frame.Chunk)
+		frames++
+	}
+	if frames < 2 || reassembled.String() != longCJK {
+		t.Fatalf("reassembled CJK frames=%d len=%d want=%d", frames, reassembled.Len(), len(longCJK))
 	}
 }

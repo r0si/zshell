@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -85,21 +87,24 @@ func (s *Server) handleWebSocket(c *gin.Context) {
 	go func() {
 		defer s.wg.Done()
 		defer func() {
-			close(client.done)
+			if r := recover(); r != nil {
+				slog.Error("WebSocket writer panicked", "user", username, "recover", r)
+			}
+			client.closeDone()
+			conn.Close()
 		}()
 		ticker := time.NewTicker(WSPingInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-s.ctx.Done():
+			case <-s.shutdownDone():
 				// Close the socket so the paired reader goroutine exits
 				// ReadMessage immediately instead of blocking Shutdown().
 				conn.Close()
 				return
-			case msg, ok := <-client.ch:
-				if !ok {
-					return
-				}
+			case <-client.done:
+				return
+			case msg := <-client.ch:
 				conn.SetWriteDeadline(time.Now().Add(WSWriteDeadline))
 				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 					slog.Debug("Failed to send WebSocket message", "user", username, "err", err)
@@ -125,10 +130,7 @@ func (s *Server) handleWebSocket(c *gin.Context) {
 	// through the writer goroutine, never written from the reader.
 	builds := s.buildJobSnapshotsForTenant(tenantID)
 	if msg, ok := marshalJSONSafe(gin.H{"type": "sync", "builds": builds}); ok {
-		select {
-		case client.ch <- msg:
-		default:
-		}
+		_, _ = client.trySend(msg)
 	}
 	s.broadcastUserEvent("user_online", username, session, tenantID)
 
@@ -142,7 +144,7 @@ func (s *Server) handleWebSocket(c *gin.Context) {
 			s.wsMutex.Lock()
 			delete(s.wsClients, conn)
 			s.wsMutex.Unlock()
-			close(client.ch)
+			client.closeDone()
 			s.broadcastUserEvent("user_offline", username, session, tenantID)
 			conn.Close()
 			slog.Info("WebSocket client disconnected", "user", username)
@@ -164,12 +166,9 @@ func (s *Server) handleWebSocket(c *gin.Context) {
 				Type string `json:"type"`
 			}
 			if len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &msg) == nil && msg.Type == "ping" {
-				select {
-				case client.ch <- []byte(`{"type":"pong"}`):
-				default:
-					// Writer queue full — drop the pong rather than block the
-					// read loop; the frontend will reconnect on heartbeat timeout.
-				}
+				// Drop the pong if the writer queue is full or closed rather than
+				// blocking the read loop; the frontend will reconnect on timeout.
+				_, _ = client.trySend([]byte(`{"type":"pong"}`))
 			}
 		}
 	}()
@@ -203,9 +202,54 @@ type wsClientConn struct {
 	canViewPresence bool
 	ch              chan []byte
 	done            chan struct{}
+	closeOnce       sync.Once
 }
 
-const wsWriteChanSize = 64
+func (c *wsClientConn) closeDone() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		if c.done != nil {
+			close(c.done)
+		}
+	})
+}
+
+// trySend non-blockingly queues a frame without ever closing c.ch (avoiding
+// send-on-closed-channel data races under concurrent disconnects). Returns
+// (sent, closed).
+func (c *wsClientConn) trySend(msg []byte) (bool, bool) {
+	if c == nil || c.ch == nil {
+		return false, true
+	}
+	if c.done != nil {
+		select {
+		case <-c.done:
+			return false, true
+		default:
+		}
+		select {
+		case <-c.done:
+			return false, true
+		case c.ch <- msg:
+			return true, false
+		default:
+			return false, false
+		}
+	}
+	select {
+	case c.ch <- msg:
+		return true, false
+	default:
+		return false, false
+	}
+}
+
+const (
+	wsWriteChanSize           = 64
+	maxAgentStatusCooldownCap = 10000
+)
 
 // getOnlineUsersForTenant dedupes users across /ws and /ws/operator. Tenant 0
 // is the legacy global view; nonzero tenants see only their own operators.
@@ -257,16 +301,17 @@ func (s *Server) broadcastUserEvent(eventType, username string, session UserSess
 // audience tenant. Tenant 0 is the legacy global audience.
 func (s *Server) broadcastPresenceToTenant(message []byte, tenantID uint) {
 	s.wsMutex.RLock()
+	clients := make([]*wsClientConn, 0, len(s.wsClients))
 	for _, client := range s.wsClients {
 		if client.tenantID != tenantID || !client.canViewPresence {
 			continue
 		}
-		select {
-		case client.ch <- message:
-		default:
-		}
+		clients = append(clients, client)
 	}
 	s.wsMutex.RUnlock()
+	for _, client := range clients {
+		_, _ = client.trySend(message)
+	}
 	if s.operatorSessions != nil {
 		for _, session := range s.operatorSessions.snapshot() {
 			if session.TenantID == tenantID && session.CanViewPresence {
@@ -484,25 +529,24 @@ func (s *Server) deliverLocalFanout(message []byte, reliable bool, allow func(ws
 
 // deliverToLegacyClient non-blockingly queues one frame for a /ws client.
 func (s *Server) deliverToLegacyClient(client *wsClientConn, message []byte, reliable bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			// The reader goroutine closed the channel between the snapshot
-			// and this send; the client is already gone.
-			slog.Debug("Operator broadcast to closed channel", "user", client.session.Username)
-		}
-	}()
 	select {
 	case <-s.shutdownDone():
 		return
-	case client.ch <- message:
 	default:
-		if !reliable {
-			slog.Debug("WebSocket write channel full, dropping message", "user", client.session.Username)
-			return
-		}
-		s.wsSlowClientDrops.Add(1)
-		slog.Warn("WebSocket client cannot keep up; closing so it resyncs on reconnect",
-			"user", client.session.Username)
+	}
+	sent, closed := client.trySend(message)
+	if sent || closed {
+		return
+	}
+	if !reliable {
+		slog.Debug("WebSocket write channel full, dropping message", "user", client.session.Username)
+		return
+	}
+	s.wsSlowClientDrops.Add(1)
+	slog.Warn("WebSocket client cannot keep up; closing so it resyncs on reconnect",
+		"user", client.session.Username)
+	client.closeDone()
+	if client.conn != nil {
 		client.conn.Close()
 	}
 }
@@ -570,10 +614,35 @@ func (s *Server) broadcastAgentOffline(agent db.Implant, status string) {
 func (s *Server) suppressAgentStatusEvent(agentID string) bool {
 	s.agentStatusCooldownMu.Lock()
 	defer s.agentStatusCooldownMu.Unlock()
-	last, ok := s.agentStatusCooldown[agentID]
+	if s.agentStatusCooldown == nil {
+		s.agentStatusCooldown = make(map[string]time.Time)
+	}
 	now := time.Now()
-	if ok && now.Sub(last) < AgentStatusCooldown {
-		return false
+	if last, ok := s.agentStatusCooldown[agentID]; ok {
+		if now.Sub(last) < AgentStatusCooldown {
+			return false
+		}
+		delete(s.agentStatusCooldown, agentID)
+	}
+	if len(s.agentStatusCooldown) >= maxAgentStatusCooldownCap {
+		for k, at := range s.agentStatusCooldown {
+			if now.Sub(at) >= AgentStatusCooldown {
+				delete(s.agentStatusCooldown, k)
+			}
+		}
+		if len(s.agentStatusCooldown) >= maxAgentStatusCooldownCap {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, at := range s.agentStatusCooldown {
+				if oldestKey == "" || at.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = at
+				}
+			}
+			if oldestKey != "" {
+				delete(s.agentStatusCooldown, oldestKey)
+			}
+		}
 	}
 	s.agentStatusCooldown[agentID] = now
 	return true
@@ -725,14 +794,22 @@ func (s *Server) broadcastTaskOutputFrames(agentID string, task db.Task) {
 		} else {
 			// Prefer a chunk boundary that does not split a line or a
 			// multi-byte UTF-8 rune.
+			splitAtNewline := false
 			for i := end - 1; i > start; i-- {
 				if result[i] == '\n' {
 					end = i + 1
+					splitAtNewline = true
 					break
 				}
 			}
-			if end <= start {
-				end = start + TaskOutputFrameSize
+			if !splitAtNewline {
+				cut := end
+				for cut > start && !utf8.RuneStart(result[cut]) {
+					cut--
+				}
+				if cut > start {
+					end = cut
+				}
 			}
 		}
 		isLast := end >= len(result)
@@ -765,10 +842,17 @@ func (s *Server) broadcastTaskOutputFrames(agentID string, task db.Task) {
 }
 
 func truncateString(s string, max int) string {
-	if len(s) > max {
-		return s[:max] + "..."
+	if max <= 0 {
+		return "..."
 	}
-	return s
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 func (s *Server) pushBulkResult(r BulkResult) {

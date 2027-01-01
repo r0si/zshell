@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -141,5 +142,66 @@ func TestExecuteWebhookReturnsReceiverFailure(t *testing.T) {
 	t.Cleanup(func() { webhookTargetValidator = validateWebhookURL })
 	if err := s.executeWebhook(webhookParams{URL: srv.URL}, Event{Type: EventImplantCheckin}); err == nil || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("receiver failure error = %v", err)
+	}
+}
+
+func TestExecuteWebhookRespectsServerContextCancelAndPrunesCooldown(t *testing.T) {
+	release := make(chan struct{})
+	inHandler := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case inHandler <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := mustTenantServer(t)
+	s.ctx = ctx
+	s.httpClient = &http.Client{Timeout: 10 * time.Second}
+	webhookTargetValidator = func(string) error { return nil }
+	t.Cleanup(func() { webhookTargetValidator = validateWebhookURL })
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.executeWebhook(webhookParams{URL: srv.URL}, Event{Type: EventImplantCheckin})
+	}()
+
+	select {
+	case <-inHandler:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("webhook request did not reach stalled handler")
+	}
+	cancelAt := time.Now()
+	cancel()
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected cancellation error from executeWebhook")
+		}
+		if elapsed := time.Since(cancelAt); elapsed > 2*time.Second {
+			t.Fatalf("executeWebhook took %v after ctx cancel, want prompt return", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("executeWebhook did not return promptly after ctx cancel")
+	}
+
+	// Deleted rule IDs in ruleLastTriggered are pruned when loadAutomationRules refreshes.
+	s.claimRuleCooldown("deleted-rule-id", 60, time.Time{}, time.Now())
+	s.invalidateAutomationCache()
+	_ = s.loadAutomationRules()
+	s.automationRulesMu.RLock()
+	_, stillTracked := s.ruleLastTriggered["deleted-rule-id"]
+	s.automationRulesMu.RUnlock()
+	if stillTracked {
+		t.Fatal("deleted rule remained in ruleLastTriggered after cache refresh")
 	}
 }

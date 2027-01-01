@@ -374,6 +374,7 @@ void AiConsoleView::refreshBeaconContextList() {
 void AiConsoleView::resetForServerSwitch() {
     ++m_viewGen;
     ++m_sessionGen;
+    ++m_sessionsLoadGen;
     cleanupActiveReply();
     m_sseParser.reset();
     m_activeRunId.clear();
@@ -398,10 +399,11 @@ void AiConsoleView::loadSessions() {
         return;
     }
     const quint64 viewGen = m_viewGen;
+    const quint64 loadGen = ++m_sessionsLoadGen;
     QPointer<AiConsoleView> self(this);
     m_api->get(QStringLiteral("/ai/sessions"),
-               [self, viewGen](const QByteArray& body, int status, const QString& err) {
-                   if (!self || self->m_viewGen != viewGen) return;
+               [self, viewGen, loadGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen || self->m_sessionsLoadGen != loadGen) return;
                    if (!err.isEmpty() || status < 200 || status >= 300) {
                        self->showErrorBanner(tr("加载 AI 会话失败: %1")
                                                  .arg(extractErrorMessage(body, status, err)));
@@ -550,10 +552,11 @@ void AiConsoleView::deleteSession(const QString& sessionId) {
     if (sessionId == m_activeSessionId) {
         stopGeneration();
     }
+    const quint64 viewGen = m_viewGen;
     QPointer<AiConsoleView> self(this);
     m_api->deleteReq(QStringLiteral("/ai/sessions/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(sessionId))),
-                     [self, sessionId](const QByteArray& body, int status, const QString& err) {
-                         if (!self) return;
+                     [self, sessionId, viewGen](const QByteArray& body, int status, const QString& err) {
+                         if (!self || self->m_viewGen != viewGen) return;
                          if (!err.isEmpty() || status < 200 || status >= 300) {
                              self->showErrorBanner(tr("删除会话失败: %1")
                                                        .arg(extractErrorMessage(body, status, err)));
@@ -761,11 +764,23 @@ void AiConsoleView::openRunEventStream(const QString& runId) {
         const QByteArray tail = reply->readAll();
         if (!tail.isEmpty()) {
             for (const auto& ev : self->m_sseParser.feed(tail)) {
+                if (!self) {
+                    reply->deleteLater();
+                    return;
+                }
                 self->handleSseEvent(ev);
             }
         }
         for (const auto& ev : self->m_sseParser.finish()) {
+            if (!self) {
+                reply->deleteLater();
+                return;
+            }
             self->handleSseEvent(ev);
+        }
+        if (!self) {
+            reply->deleteLater();
+            return;
         }
 
         const auto netErr = reply->error();
@@ -1175,11 +1190,12 @@ void AiConsoleView::approvePendingTool(bool approved) {
         : QStringLiteral("/api/ai/intents/%1/reject").arg(encodedCallId);
 
     const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
     QPointer<AiConsoleView> self(this);
     m_api->postJson(path,
                     QJsonObject{},
-                    [self, callId, approved, viewGen](const QByteArray& body, int status, const QString& err) {
-                        if (!self || self->m_viewGen != viewGen) return;
+                    [self, callId, approved, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
                         self->m_approvalInFlight = false;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
                             self->m_approveToolBtn->setEnabled(true);
@@ -1189,7 +1205,9 @@ void AiConsoleView::approvePendingTool(bool approved) {
                             return;
                         }
                         self->clearErrorBanner();
-                        self->showNextPendingApprovalOrHide();
+                        if (self->m_hasCurrentApproval && self->m_currentApproval.approval.callId == callId) {
+                            self->showNextPendingApprovalOrHide();
+                        }
                         emit self->toolApprovalDecided(callId, approved);
                     });
 }

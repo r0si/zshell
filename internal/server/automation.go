@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -233,6 +234,9 @@ func (s *Server) executeAction(rule AutomationRule, action RuleAction, evt Event
 		if err := webhookTargetValidator(params.URL); err != nil {
 			return fmt.Errorf("webhook: %w", err)
 		}
+		if s.ctx != nil && s.ctx.Err() != nil {
+			return fmt.Errorf("webhook: server shutting down")
+		}
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -378,7 +382,11 @@ func (s *Server) executeWebhook(params struct {
 	if method == "" {
 		method = "POST"
 	}
-	req, err := http.NewRequest(method, params.URL, bytes.NewReader(body))
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, params.URL, bytes.NewReader(body))
 	if err != nil {
 		slog.Error("Automation: create webhook request", "error", err)
 		return err
@@ -412,6 +420,7 @@ func logWebhookResponse(targetURL string, evt Event, resp *http.Response) error 
 		return fmt.Errorf("webhook returned no response")
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	host := targetURL
 	if u, err := url.Parse(targetURL); err == nil && u.Host != "" {
 		host = u.Host
@@ -491,9 +500,18 @@ func (s *Server) loadAutomationRules() []AutomationRule {
 		})
 	}
 
+	activeIDs := make(map[string]struct{}, len(rules))
+	for _, r := range rules {
+		activeIDs[r.ID] = struct{}{}
+	}
 	s.automationRulesMu.Lock()
 	s.automationRules = rules
 	s.automationRulesAt = time.Now()
+	for id := range s.ruleLastTriggered {
+		if _, ok := activeIDs[id]; !ok {
+			delete(s.ruleLastTriggered, id)
+		}
+	}
 	s.automationRulesMu.Unlock()
 
 	return rules
@@ -698,11 +716,16 @@ func (s *Server) persistScheduleState(ruleID string, updates map[string]interfac
 // (event_type="schedule"). It runs every 30s and only touches rules whose
 // next_run is due, so interval and cron expressions both work.
 func (s *Server) schedulerLoop() {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("Automation: scheduler loop panicked", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.ctx.Done():
+		case <-s.shutdownDone():
 			return
 		case <-ticker.C:
 			s.dispatchScheduledRules()

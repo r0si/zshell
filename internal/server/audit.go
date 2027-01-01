@@ -212,9 +212,17 @@ func (s *Server) flushAuditEntries(entries []db.AuditLog) {
 		s.flushAuditEntriesSync(entries)
 		return
 	}
+	// Fast non-blocking path avoids allocating a 200ms timer on every request.
 	select {
 	case s.auditQueue <- entries:
-	case <-time.After(auditEnqueueWait):
+		return
+	default:
+	}
+	timer := time.NewTimer(auditEnqueueWait)
+	defer timer.Stop()
+	select {
+	case s.auditQueue <- entries:
+	case <-timer.C:
 		// The queue is still full. The audit log is the compliance record, so a
 		// burst must not lose rows: park the batch on disk and let the worker
 		// write it on the next tick (or after a restart). The request path
@@ -1059,7 +1067,7 @@ func (s *Server) auditWorkerLoop() {
 		case <-s.ctx.Done():
 			// Drain remaining entries with a bounded budget, then exit so
 			// shutdown is never held hostage by a wedged database.
-			drainDeadline := time.After(auditWriteTimeout)
+			drainTimer := time.NewTimer(auditWriteTimeout)
 		drain:
 			for {
 				select {
@@ -1068,12 +1076,13 @@ func (s *Server) auditWorkerLoop() {
 					if len(pending) >= auditBatchMax {
 						flush()
 					}
-				case <-drainDeadline:
+				case <-drainTimer.C:
 					break drain
 				default:
 					break drain
 				}
 			}
+			drainTimer.Stop()
 			flush()
 			return
 		case entries := <-s.auditQueue:
@@ -1099,11 +1108,13 @@ func (s *Server) writeAuditBatchWithRetry(batch []db.AuditLog) {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
+			retryTimer := time.NewTimer(time.Duration(attempt) * 100 * time.Millisecond)
 			select {
 			case <-s.ctx.Done():
+				retryTimer.Stop()
 				s.auditNoteDropped(len(batch))
 				return
-			case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
+			case <-retryTimer.C:
 			}
 		}
 		if err = s.persistAuditBatch(batch, s.auditLastHash); err == nil {

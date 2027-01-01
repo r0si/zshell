@@ -98,3 +98,21 @@ func TestACMERenewSkipsExpiringCachedCert(t *testing.T) {
 		t.Fatal("Provision() returned cached expiring certificate instead of attempting renewal")
 	}
 }
+
+func TestACMERenewalLoopStopsPromptlyOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{ctx: ctx}
+	s.startACMERenewalLoop()
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ACME renewal loop did not exit promptly when server context cancelled")
+	}
+}

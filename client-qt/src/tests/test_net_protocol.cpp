@@ -735,6 +735,54 @@ private slots:
         // The stale 401 from Server A must NOT trigger sessionExpired() on Server B.
         QCOMPARE(expiredSpy.count(), 0);
     }
+
+    void staleLoginFromPreviousServerDoesNotRequestMeOnNewServer() {
+        QTcpServer slowServerA;
+        QVERIFY(slowServerA.listen(QHostAddress::LocalHost, 0));
+        QList<QTcpSocket*> pendingSocketsA;
+        QObject::connect(&slowServerA, &QTcpServer::newConnection, &slowServerA, [&]() {
+            while (QTcpSocket* sock = slowServerA.nextPendingConnection()) {
+                pendingSocketsA.append(sock);
+            }
+        });
+
+        MiniHttpServer serverB;
+        QVERIFY(serverB.start());
+        serverB.setHandler([](const MiniHttpServer::RecordedRequest&) -> QByteArray {
+            return httpResponse(200, "OK", R"({"success":true})");
+        });
+
+        zshell::net::ApiClient api;
+        api.setBaseUrl(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(slowServerA.serverPort())));
+
+        bool loginDone = false;
+        QString loginErr;
+        api.login(QStringLiteral("operator"), QStringLiteral("secret"),
+                  [&](const QByteArray&, int, const QString& err) {
+                      loginErr = err;
+                      loginDone = true;
+                  });
+
+        QTRY_VERIFY_WITH_TIMEOUT(!pendingSocketsA.isEmpty(), 3000);
+        // Wait until Server A has received the POST /api/login request bytes.
+        QTRY_VERIFY_WITH_TIMEOUT(pendingSocketsA.first()->bytesAvailable() > 0, 3000);
+        pendingSocketsA.first()->readAll();
+
+        // Switch ApiClient to Server B before Server A responds.
+        api.setBaseUrl(serverB.baseUrl());
+
+        // Now Server A completes POST /api/login with 200 OK.
+        const QByteArray loginResp = httpResponse(200, "OK", R"({"success":true})");
+        pendingSocketsA.first()->write(loginResp);
+        pendingSocketsA.first()->flush();
+        pendingSocketsA.first()->disconnectFromHost();
+
+        QTRY_VERIFY_WITH_TIMEOUT(loginDone, 3000);
+        QVERIFY(!loginErr.isEmpty());
+        // Let event loop spin briefly to ensure no stray GET /api/me hits Server B.
+        QTest::qWait(150);
+        QCOMPARE(serverB.requests.size(), 0);
+    }
 };
 
 QTEST_MAIN(NetProtocolTest)

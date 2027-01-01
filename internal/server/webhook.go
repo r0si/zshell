@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -18,6 +19,9 @@ import (
 const webhookMaxRetries = 3
 
 func (s *Server) triggerWebhooks(evt Event) {
+	if s == nil || s.db == nil {
+		return
+	}
 	if s.ctx != nil && s.ctx.Err() != nil {
 		return
 	}
@@ -168,6 +172,7 @@ func (s *Server) fireWebhook(wh db.WebhookConfig, evt Event) error {
 			slog.Error("Webhook delivery failed, exhausted retries", "name", wh.Name, "url", redactURLForLog(wh.URL), "error", redactURLFromMessage(err.Error(), wh.URL))
 			return err
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -179,14 +184,16 @@ func (s *Server) fireWebhook(wh db.WebhookConfig, evt Event) error {
 			}})
 			// Record the real delivery so the integrations list can show
 			// truthful event_count/last_trigger instead of fabricated zeroes.
-			now := time.Now()
-			if err := s.db.Model(&db.WebhookConfig{}).
-				Where("id = ?", wh.ID).
-				Updates(map[string]interface{}{
-					"event_count":  gorm.Expr("event_count + 1"),
-					"last_trigger": now,
-				}).Error; err != nil {
-				slog.Error("Failed to update webhook delivery stats", "name", wh.Name, "error", err)
+			if s.db != nil {
+				now := time.Now()
+				if err := s.db.Model(&db.WebhookConfig{}).
+					Where("id = ?", wh.ID).
+					Updates(map[string]interface{}{
+						"event_count":  gorm.Expr("event_count + 1"),
+						"last_trigger": now,
+					}).Error; err != nil {
+					slog.Error("Failed to update webhook delivery stats", "name", wh.Name, "error", err)
+				}
 			}
 			return nil
 		}

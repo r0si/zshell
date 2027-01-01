@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QUrlQuery>
 
 namespace zshell::net {
@@ -341,27 +342,36 @@ void ApiClient::login(const QString& username, const QString& password, ApiCallb
     // application/x-www-form-urlencoded treats '+' as space on the Go server (url.ParseQuery).
     formBytes.replace("+", "%2B");
 
+    const quint64 connGen = m_connectionGen;
+    QPointer<ApiClient> self(this);
     sendRequest(QByteArrayLiteral("POST"),
                 QStringLiteral("/api/login"),
                 formBytes,
                 QStringLiteral("application/x-www-form-urlencoded"),
                 true,
                 false,
-                [this, cb = std::move(cb)](const QByteArray& body, int status, const QString& err) mutable {
+                [self, connGen, cb = std::move(cb)](const QByteArray& body, int status, const QString& err) mutable {
+                    if (!self) {
+                        return;
+                    }
+                    if (connGen != self->m_connectionGen) {
+                        if (cb) cb({}, 0, QStringLiteral("connection changed"));
+                        return;
+                    }
                     if (!err.isEmpty() || status < 200 || status >= 300) {
                         if (cb) cb(body, status, err);
                         return;
                     }
-                    m_sessionExpiredEmitted = false;
+                    self->m_sessionExpiredEmitted = false;
                     // Prime/rotate CSRF token via GET /api/me after login succeeds without
                     // firing sessionExpired() if the handshake check itself returns 401.
-                    sendRequest(QByteArrayLiteral("GET"),
-                                QStringLiteral("/api/me"),
-                                {},
-                                {},
-                                false,
-                                false,
-                                std::move(cb));
+                    self->sendRequest(QByteArrayLiteral("GET"),
+                                      QStringLiteral("/api/me"),
+                                      {},
+                                      {},
+                                      false,
+                                      false,
+                                      std::move(cb));
                 });
 }
 
@@ -401,6 +411,7 @@ QNetworkReply* ApiClient::getStream(const QString& path) {
     const quint64 connGen = m_connectionGen;
 
     QNetworkReply* reply = m_nam->get(req);
+    reply->setProperty("zshell_conn_gen", QVariant::fromValue(connGen));
     connect(reply, &QNetworkReply::finished, this, [this, reply, connGen]() {
         if (connGen != m_connectionGen) {
             return;
@@ -421,6 +432,7 @@ QNetworkReply* ApiClient::postSseStream(const QString& path, const QJsonValue& b
     const quint64 connGen = m_connectionGen;
 
     QNetworkReply* reply = m_nam->post(req, serializeJsonValue(body));
+    reply->setProperty("zshell_conn_gen", QVariant::fromValue(connGen));
     connect(reply, &QNetworkReply::finished, this, [this, reply, connGen]() {
         if (connGen != m_connectionGen) {
             return;
@@ -459,6 +471,7 @@ void ApiClient::sendRequest(const QByteArray& verb,
     } else {
         reply = m_nam->sendCustomRequest(req, verb, payload);
     }
+    reply->setProperty("zshell_conn_gen", QVariant::fromValue(connGen));
 
     connect(reply, &QNetworkReply::finished, this,
             [this, reply, emitExpiredOn401, connGen, cb = std::move(cb)]() {
@@ -526,6 +539,11 @@ void ApiClient::reportTlsUntrusted(const QString& host, const QString& actualFp)
 
 void ApiClient::onSslErrors(QNetworkReply* reply, const QList<QSslError>& errors) {
     if (!reply) return;
+    const QVariant genProp = reply->property("zshell_conn_gen");
+    if (genProp.isValid() && genProp.toULongLong() != m_connectionGen) {
+        reply->abort();
+        return;
+    }
     const QString host = normalizeHost(reply->url().host());
     const QSslCertificate cert = peerCertFromReply(reply);
     const QString actualFp = formatCertSha256(cert);
@@ -544,6 +562,11 @@ void ApiClient::onSslErrors(QNetworkReply* reply, const QList<QSslError>& errors
 
 void ApiClient::onEncrypted(QNetworkReply* reply) {
     if (!reply) return;
+    const QVariant genProp = reply->property("zshell_conn_gen");
+    if (genProp.isValid() && genProp.toULongLong() != m_connectionGen) {
+        reply->abort();
+        return;
+    }
     const QString host = normalizeHost(reply->url().host());
     if (lookupExpectedFingerprint(host).isEmpty()) {
         return;

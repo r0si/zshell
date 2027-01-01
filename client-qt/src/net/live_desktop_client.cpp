@@ -343,8 +343,9 @@ void LiveDesktopClient::openOperatorSocket() {
     }
     QPointer<LiveDesktopClient> self(this);
     const QString pendingSession = m_sessionId;
-    QTimer::singleShot(kOpenTimeoutMs, this, [self, pendingSession]() {
-        if (!self || self->m_socketOpen || self->m_sessionId != pendingSession) {
+    const quint64 generation = m_generation;
+    QTimer::singleShot(kOpenTimeoutMs, this, [self, pendingSession, generation]() {
+        if (!self || self->m_socketOpen || self->m_generation != generation || self->m_sessionId != pendingSession) {
             return;
         }
         self->m_error = QStringLiteral("实时桌面信令连接超时");
@@ -614,7 +615,10 @@ void LiveDesktopClient::handleSignalFrame(const QJsonObject& obj) {
     if (type == QLatin1String("session_end")) {
         const QString reason = obj.value(QStringLiteral("reason")).toString();
         const bool wasStopping = m_stopping;
+        m_stopping = true;
         resetLocal();
+        closeSocket();
+        m_stopping = wasStopping;
         if (!wasStopping) {
             setStatus(QStringLiteral("idle"));
             emit sessionEnded(reason.isEmpty() ? QStringLiteral("实时桌面会话已结束") : reason);
