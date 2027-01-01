@@ -383,3 +383,47 @@ func TestCleanupOldBackupsSkipsVanishedDirEntry(t *testing.T) {
 		t.Fatal("newest real backup was unexpectedly removed")
 	}
 }
+
+// TestCleanupOldBackupsSameModTimeDeterministicTieBreak verifies that backups
+// sharing an identical ModTime fall back to filename order and keep the newest.
+func TestCleanupOldBackupsSameModTimeDeterministicTieBreak(t *testing.T) {
+	conn := backupTestDB(t)
+	backupDir := t.TempDir()
+	bm, err := NewBackupManager(conn, "", backupDir, strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm.SetRetention(1)
+
+	stamp := time.Now().Truncate(time.Second)
+	names := []string{
+		"zshell_backup_20260101_000001.fbk",
+		"zshell_backup_20260101_000001_2.fbk",
+		"zshell_backup_20260101_000001_3.fbk",
+	}
+	for _, n := range names {
+		p := filepath.Join(backupDir, n)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bm.cleanupOldBackups()
+
+	if _, err := os.Stat(filepath.Join(backupDir, names[2])); err != nil {
+		t.Fatalf("expected newest tie-broken backup %s to survive: %v", names[2], err)
+	}
+	for _, older := range names[:2] {
+		if _, err := os.Stat(filepath.Join(backupDir, older)); !os.IsNotExist(err) {
+			t.Fatalf("expected older tie-broken backup %s to be pruned", older)
+		}
+	}
+
+	var nilSrv *Server
+	if nilSrv.backupKeyHex() != "" || (&Server{}).backupKeyHex() != "" {
+		t.Fatal("backupKeyHex should return empty string on nil server/cfg")
+	}
+}

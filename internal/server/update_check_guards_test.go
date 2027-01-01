@@ -103,3 +103,22 @@ func TestHotUpdateGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateCheckHandlesNilConfigAndNilContext(t *testing.T) {
+	prevFmt := updateCheckURLFmt
+	updateCheckURLFmt = "http://invalid\x00host/%s"
+	t.Cleanup(func() { updateCheckURLFmt = prevFmt })
+
+	s := &Server{}
+	if got := s.releaseURL("v1.0.0"); !strings.Contains(got, "v1.0.0") {
+		t.Fatalf("releaseURL with nil cfg = %q", got)
+	}
+	s.checkForUpdate()
+	s.updateState.mu.RLock()
+	checkOK := s.updateState.CheckOK
+	errMsg := s.updateState.Error
+	s.updateState.mu.RUnlock()
+	if checkOK || errMsg == "" {
+		t.Fatalf("expected failed check with nil cfg/ctx, got checkOK=%v err=%q", checkOK, errMsg)
+	}
+}

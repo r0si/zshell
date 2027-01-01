@@ -51,7 +51,18 @@ ServerLauncher::ServerLauncher(QObject* parent)
 }
 
 ServerLauncher::~ServerLauncher() {
+    if (m_process) {
+        QObject::disconnect(m_process, nullptr, this, nullptr);
+    }
     stopGracefully();
+}
+
+void ServerLauncher::abortActiveProbe() {
+    if (m_activeProbeReply) {
+        QNetworkReply* reply = m_activeProbeReply;
+        m_activeProbeReply = nullptr;
+        reply->abort();
+    }
 }
 
 QString ServerLauncher::defaultDataDir() {
@@ -179,10 +190,11 @@ void ServerLauncher::startLocalServer(const QString& serverExePath, const QStrin
     m_process->setWorkingDirectory(effectiveDataDir);
 
     ++m_launchGen;
+    abortActiveProbe();
     m_consoleUrl.clear();
     m_loopbackCertFingerprint.clear();
     m_stdoutBuffer.clear();
-    m_stderrBuffer.clear();
+    m_stderrBytes.clear();
     m_expectReadiness = true;
     m_readyEmitted = false;
     m_stopping = false;
@@ -208,10 +220,11 @@ void ServerLauncher::startCustomProcess(const QString& program, const QStringLis
     }
 
     ++m_launchGen;
+    abortActiveProbe();
     m_consoleUrl.clear();
     m_loopbackCertFingerprint.clear();
     m_stdoutBuffer.clear();
-    m_stderrBuffer.clear();
+    m_stderrBytes.clear();
     m_expectReadiness = false;
     m_readyEmitted = false;
     m_stopping = false;
@@ -224,6 +237,7 @@ void ServerLauncher::startCustomProcess(const QString& program, const QStringLis
 
 void ServerLauncher::stopGracefully(int timeoutMs) {
     ++m_launchGen;
+    abortActiveProbe();
     m_probeTimer.stop();
     m_readyTimeoutTimer.stop();
     m_expectReadiness = false;
@@ -266,12 +280,21 @@ void ServerLauncher::onReadyReadStandardOutput() {
 void ServerLauncher::onReadyReadStandardError() {
     const QByteArray chunk = m_process->readAllStandardError();
     if (!m_expectReadiness || m_readyEmitted || m_stopping) {
-        m_stderrBuffer.clear();
+        m_stderrBytes.clear();
         return;
     }
-    m_stderrBuffer.append(QString::fromUtf8(chunk));
-    if (m_stderrBuffer.size() > 8192) {
-        m_stderrBuffer = m_stderrBuffer.right(4096);
+    m_stderrBytes.append(chunk);
+    if (m_stderrBytes.size() > 8192) {
+        m_stderrBytes = m_stderrBytes.right(4096);
+        // Drop leading UTF-8 continuation bytes so the trimmed tail decodes cleanly.
+        int trim = 0;
+        while (trim < m_stderrBytes.size() &&
+               (static_cast<unsigned char>(m_stderrBytes.at(trim)) & 0xC0) == 0x80) {
+            ++trim;
+        }
+        if (trim > 0) {
+            m_stderrBytes.remove(0, trim);
+        }
     }
 }
 
@@ -305,15 +328,17 @@ void ServerLauncher::processStdoutLines(bool flushRemainder) {
 }
 
 void ServerLauncher::onProcessFinished(int exitCode, QProcess::ExitStatus) {
-    processStdoutLines(true);
+    ++m_launchGen;
+    abortActiveProbe();
     m_probeTimer.stop();
     m_readyTimeoutTimer.stop();
+    m_probeInFlight = false;
 
     const bool unexpectedExit = m_expectReadiness && !m_readyEmitted && !m_stopping;
     m_expectReadiness = false;
 
     if (unexpectedExit) {
-        const QString errSnippet = m_stderrBuffer.trimmed();
+        const QString errSnippet = QString::fromUtf8(m_stderrBytes).trimmed();
         const QString reason = errSnippet.isEmpty()
             ? tr("本地 Teamserver 提前退出 (exitCode=%1)").arg(exitCode)
             : tr("本地 Teamserver 提前退出 (exitCode=%1): %2").arg(exitCode).arg(errSnippet);
@@ -361,6 +386,7 @@ void ServerLauncher::probeHealth() {
     m_probeInFlight = true;
     const quint64 launchGen = m_launchGen;
     QNetworkReply* reply = m_probeNam->get(req);
+    m_activeProbeReply = reply;
 
     if (probeUrl.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
         isLoopbackHost(probeUrl.host())) {
@@ -369,6 +395,9 @@ void ServerLauncher::probeHealth() {
     }
 
     connect(reply, &QNetworkReply::finished, this, [this, reply, launchGen]() {
+        if (m_activeProbeReply == reply) {
+            m_activeProbeReply = nullptr;
+        }
         if (launchGen != m_launchGen) {
             reply->deleteLater();
             return;
@@ -398,7 +427,7 @@ void ServerLauncher::probeHealth() {
             m_readyEmitted = true;
             m_expectReadiness = false;
             m_stdoutBuffer.clear();
-            m_stderrBuffer.clear();
+            m_stderrBytes.clear();
             m_probeTimer.stop();
             m_readyTimeoutTimer.stop();
             emit ready(m_consoleUrl);

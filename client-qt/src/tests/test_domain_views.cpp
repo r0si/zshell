@@ -148,6 +148,10 @@ public:
 
     void postRaw(const QString& path, const QByteArray& data, const QString&, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("POST_RAW"), path, data, {}});
+        if (deferPosts) {
+            deferredPosts.append({path, std::move(cb)});
+            return;
+        }
         if (cb) {
             if (routes.contains(path)) {
                 const auto& r = routes[path];
@@ -3205,6 +3209,72 @@ private slots:
         QVERIFY(!wall.hasThumbnail(QStringLiteral("b1")));
         QVERIFY(tileImg->pixmap().isNull());
         QCOMPARE(tileState->text(), QStringLiteral("尚未拉取"));
+    }
+
+    void infraPayloadsViewGuardsServerSwitchDuringPayloadDialogAndQuickBuild() {
+        zshell::core::AppState state;
+        zshell::core::Listener l1;
+        l1.id = QStringLiteral("1");
+        l1.name = QStringLiteral("http-1");
+        l1.protocol = QStringLiteral("http");
+        l1.port = 8080;
+        state.setListeners({l1});
+
+        MockTransport transport;
+        transport.routes[QStringLiteral("/api/listeners")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"listeners\":[{\"id\":99,\"name\":\"server-a-only\",\"protocol\":\"https\",\"port\":443}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/generate/exe")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"build_id\":\"bld-1\",\"status\":\"completed\"}}"),
+            200, {}
+        };
+
+        zshell::ui::InfraPayloadsView view(&state, &transport);
+        view.setActiveSection(zshell::ui::InfraPayloadsView::Section::Payloads);
+
+        // 1. Trigger payload dialog open while /api/listeners is deferred, then switch servers.
+        auto* openBtn = view.findChild<QPushButton*>(QStringLiteral("payloadOpenDialogBtn"));
+        QVERIFY(openBtn != nullptr);
+        transport.deferGets = true;
+        openBtn->click();
+        QCOMPARE(transport.deferredGets.size(), 1);
+
+        // Switch server before Server A's listener response returns.
+        state.resetForServerSwitch();
+        view.resetForServerSwitch();
+        QVERIFY(state.listeners().isEmpty());
+
+        // Flushing Server A's stale /api/listeners must NOT repopulate state or pop PayloadDialog.
+        transport.flushDeferredGet(0);
+        QVERIFY(state.listeners().isEmpty());
+
+        // Re-clicking after resetForServerSwitch() must NOT be wedged by stale m_openingPayloadDialog.
+        openBtn->click();
+        QCOMPARE(transport.deferredGets.size(), 2);
+        view.resetForServerSwitch();
+        transport.deferGets = false;
+        transport.deferredGets.clear();
+
+        // 2. Programmatic duplicate quickBuild() calls while POST /generate/exe is in flight must send only 1 POST.
+        state.setListeners({l1});
+        auto countRawPosts = [&transport]() {
+            int n = 0;
+            for (const auto& r : transport.requests) {
+                if (r.method == QLatin1String("POST_RAW") && r.path == QLatin1String("/generate/exe")) ++n;
+            }
+            return n;
+        };
+        transport.deferPosts = true;
+        view.quickBuild();
+        view.quickBuild();
+        QCOMPARE(countRawPosts(), 1);
+        QCOMPARE(transport.deferredPosts.size(), 1);
+
+        // Flush POST response -> completes and unlocks quickBuild.
+        transport.deferPosts = false;
+        transport.flushDeferredPost(0);
+        QCOMPARE(view.quickBuildId(), QStringLiteral("bld-1"));
     }
 
 };

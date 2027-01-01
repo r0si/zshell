@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -136,6 +137,9 @@ func (sw *SIEMWebhook) ReloadRules() {
 }
 
 func (sw *SIEMWebhook) Send(event SIEMEvent) {
+	if sw == nil {
+		return
+	}
 	sw.batchMu.Lock()
 	enabled, url, actions := sw.Enabled, sw.URL, sw.actions
 	sw.batchMu.Unlock()
@@ -145,7 +149,10 @@ func (sw *SIEMWebhook) Send(event SIEMEvent) {
 	if actions != nil && !actions[event.Action] {
 		return
 	}
-	alerts := sw.correlator.ProcessEvent(event)
+	var alerts []SIEMEvent
+	if sw.correlator != nil {
+		alerts = sw.correlator.ProcessEvent(event)
+	}
 	sw.batchMu.Lock()
 	sw.batch = append(sw.batch, event)
 	sw.batch = append(sw.batch, alerts...)
@@ -161,6 +168,11 @@ func (sw *SIEMWebhook) Send(event SIEMEvent) {
 
 func (sw *SIEMWebhook) flushLoop() {
 	defer close(sw.done)
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered from SIEM flushLoop panic", "err", r, "stack", string(debug.Stack()))
+		}
+	}()
 	for {
 		select {
 		case <-sw.batchTicker.C:
@@ -453,6 +465,17 @@ func (ec *EventCorrelator) ProcessEvent(event SIEMEvent) []SIEMEvent {
 		}
 		w.events = filtered
 		w.events = append(w.events, event)
+		// Bound per-window history so a high-rate flood on one key (e.g.
+		// login_failed with empty AgentID) cannot cause unbounded heap growth
+		// or O(N^2) linear filtering under ec.mu.
+		maxKeep := rule.Threshold * 2
+		if maxKeep < 64 {
+			maxKeep = 64
+		}
+		if overflow := len(w.events) - maxKeep; overflow > 0 {
+			copy(w.events, w.events[overflow:])
+			w.events = w.events[:maxKeep]
+		}
 		w.Latest = now
 
 		if len(w.events) >= rule.Threshold {

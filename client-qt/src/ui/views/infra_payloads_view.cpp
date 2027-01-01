@@ -391,6 +391,8 @@ void InfraPayloadsView::resetForServerSwitch() {
     ++m_viewGen;
     if (m_quickPollTimer) m_quickPollTimer->stop();
     m_quickPollInFlight = false;
+    m_quickSubmitInFlight = false;
+    m_openingPayloadDialog = false;
     m_quickBuildId.clear();
     m_quickFilename.clear();
     if (m_quickBuildBtn) m_quickBuildBtn->setEnabled(true);
@@ -497,30 +499,33 @@ void InfraPayloadsView::onCreateListenerClicked() {
 
 void InfraPayloadsView::openCreateListenerDialog() {
     if (!m_api) return;
+    const quint64 gen = m_viewGen;
+    QPointer<InfraPayloadsView> self(this);
     ListenerDialog dlg(this);
     if (dlg.exec() != QDialog::Accepted) return;
+    if (!self || self->m_viewGen != gen || !self->m_api) return;
 
-    QPointer<InfraPayloadsView> self(this);
-    m_api->postJson(QStringLiteral("/api/listeners"), dlg.requestPayload(),
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) return;
-                        if (status < 200 || status >= 300 || !err.isEmpty()) {
-                            const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
-                            self->showErrorBanner(tr("创建监听器失败：%1").arg(detail));
-                            return;
-                        }
-                        self->clearErrorBanner();
-                        self->refreshListeners();
-                    });
+    self->m_api->postJson(QStringLiteral("/api/listeners"), dlg.requestPayload(),
+                          [self, gen](const QByteArray&, int status, const QString& err) {
+                              if (!self || self->m_viewGen != gen) return;
+                              if (status < 200 || status >= 300 || !err.isEmpty()) {
+                                  const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
+                                  self->showErrorBanner(tr("创建监听器失败：%1").arg(detail));
+                                  return;
+                              }
+                              self->clearErrorBanner();
+                              self->refreshListeners();
+                          });
 }
 
 void InfraPayloadsView::onStartListenerClicked() {
     const QString id = selectedListenerId();
     if (id.isEmpty() || !m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->postJson(QStringLiteral("/api/listeners/%1/enable").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))), QJsonObject{},
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) return;
+                    [self, gen](const QByteArray&, int status, const QString& err) {
+                        if (!self || self->m_viewGen != gen) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             self->showErrorBanner(tr("启动监听器失败：%1").arg(detail));
@@ -534,10 +539,11 @@ void InfraPayloadsView::onStartListenerClicked() {
 void InfraPayloadsView::onStopListenerClicked() {
     const QString id = selectedListenerId();
     if (id.isEmpty() || !m_api) return;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->postJson(QStringLiteral("/api/listeners/%1/disable").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))), QJsonObject{},
-                    [self](const QByteArray&, int status, const QString& err) {
-                        if (!self) return;
+                    [self, gen](const QByteArray&, int status, const QString& err) {
+                        if (!self || self->m_viewGen != gen) return;
                         if (status < 200 || status >= 300 || !err.isEmpty()) {
                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                             self->showErrorBanner(tr("停止监听器失败：%1").arg(detail));
@@ -551,32 +557,35 @@ void InfraPayloadsView::onStopListenerClicked() {
 void InfraPayloadsView::onDeleteListenerClicked() {
     const QString id = selectedListenerId();
     if (id.isEmpty() || !m_api) return;
+    const quint64 gen = m_viewGen;
+    QPointer<InfraPayloadsView> self(this);
     if (QMessageBox::question(this, tr("删除监听器"), tr("确定删除选中的监听器 #%1 吗？").arg(id)) != QMessageBox::Yes) {
         return;
     }
-    QPointer<InfraPayloadsView> self(this);
-    m_api->deleteReq(QStringLiteral("/api/listeners/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
-                     [self](const QByteArray&, int status, const QString& err) {
-                         if (!self) return;
-                         if (status < 200 || status >= 300 || !err.isEmpty()) {
-                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
-                             self->showErrorBanner(tr("删除监听器失败：%1").arg(detail));
-                             return;
-                         }
-                         self->clearErrorBanner();
-                         self->refreshListeners();
-                     });
+    if (!self || self->m_viewGen != gen || !self->m_api) return;
+    self->m_api->deleteReq(QStringLiteral("/api/listeners/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
+                           [self, gen](const QByteArray&, int status, const QString& err) {
+                               if (!self || self->m_viewGen != gen) return;
+                               if (status < 200 || status >= 300 || !err.isEmpty()) {
+                                   const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
+                                   self->showErrorBanner(tr("删除监听器失败：%1").arg(detail));
+                                   return;
+                               }
+                               self->clearErrorBanner();
+                               self->refreshListeners();
+                           });
 }
 
 void InfraPayloadsView::onGeneratePayloadClicked() {
     if (!m_api || m_openingPayloadDialog) return;
     m_openingPayloadDialog = true;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     // The Payloads destination only loads build history; listeners are needed
     // only by the payload dialog, so refresh them on demand right before it.
     m_api->get(QStringLiteral("/api/listeners"),
-               [self](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (err.isEmpty() && status >= 200 && status < 300) {
                        bool ok = false;
                        const QJsonObject obj = unwrapObject(body, &ok);
@@ -593,37 +602,41 @@ void InfraPayloadsView::onGeneratePayloadClicked() {
                        }
                    }
                    PayloadDialog dlg(self->m_state, self->m_api, self);
-                   connect(&dlg, &PayloadDialog::buildSubmitted, self, [self](const QString&) {
-                       if (self) self->refreshBuilds();
+                   connect(&dlg, &PayloadDialog::buildSubmitted, self, [self, gen](const QString&) {
+                       if (self && self->m_viewGen == gen) self->refreshBuilds();
                    });
                    dlg.exec();
-                   if (self) self->m_openingPayloadDialog = false;
+                   if (self && self->m_viewGen == gen) self->m_openingPayloadDialog = false;
                });
 }
 
 void InfraPayloadsView::onDownloadBuildClicked() {
     const QString id = selectedBuildId();
     if (id.isEmpty() || !m_api) return;
-    const QString savePath = QFileDialog::getSaveFileName(this, tr("保存构建产物"), QStringLiteral("build-%1.bin").arg(id));
-    if (savePath.isEmpty()) return;
-
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
-    m_api->get(QStringLiteral("/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
-               [self, savePath](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
-                   if (status < 200 || status >= 300 || !err.isEmpty()) {
-                       const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
-                       self->showErrorBanner(tr("下载构建产物失败：%1").arg(detail));
-                       return;
-                   }
-                   QFile file(savePath);
-                   if (!file.open(QIODevice::WriteOnly)) {
-                       self->showErrorBanner(tr("保存文件失败：%1").arg(file.errorString()));
-                       return;
-                   }
-                   file.write(body);
-                   self->clearErrorBanner();
-               });
+    const QString savePath = QFileDialog::getSaveFileName(this, tr("保存构建产物"), QStringLiteral("build-%1.bin").arg(id));
+    if (!self || self->m_viewGen != gen || !self->m_api || savePath.isEmpty()) return;
+
+    self->m_api->get(QStringLiteral("/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(id))),
+                     [self, savePath, gen](const QByteArray& body, int status, const QString& err) {
+                         if (!self || self->m_viewGen != gen) return;
+                         if (status < 200 || status >= 300 || !err.isEmpty()) {
+                             const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
+                             self->showErrorBanner(tr("下载构建产物失败：%1").arg(detail));
+                             return;
+                         }
+                         QFile file(savePath);
+                         if (!file.open(QIODevice::WriteOnly)) {
+                             self->showErrorBanner(tr("保存文件失败：%1").arg(file.errorString()));
+                             return;
+                         }
+                         if (file.write(body) != body.size() || !file.flush()) {
+                             self->showErrorBanner(tr("写入构建产物失败：%1").arg(file.errorString()));
+                             return;
+                         }
+                         self->clearErrorBanner();
+                     });
 }
 
 QString InfraPayloadsView::quickBuildStatusText() const {
@@ -631,7 +644,7 @@ QString InfraPayloadsView::quickBuildStatusText() const {
 }
 
 void InfraPayloadsView::quickBuild() {
-    if (!m_api || !m_quickListenerCombo) return;
+    if (!m_api || !m_quickListenerCombo || m_quickSubmitInFlight) return;
     const QString listenerId = m_quickListenerCombo->currentData().toString();
     if (listenerId.isEmpty()) {
         showErrorBanner(tr("快速构建需要先选择监听器（列表为空时先创建或刷新监听器）"));
@@ -659,6 +672,7 @@ void InfraPayloadsView::quickBuild() {
     }
 
     clearErrorBanner();
+    m_quickSubmitInFlight = true;
     m_quickBuildBtn->setEnabled(false);
     m_quickSaveBtn->setEnabled(false);
     // Stop watching the previous build while the new one is being submitted:
@@ -677,6 +691,7 @@ void InfraPayloadsView::quickBuild() {
                    QStringLiteral("application/x-www-form-urlencoded"),
                    [self, fmt, gen](const QByteArray& body, int status, const QString& err) {
                        if (!self || self->m_viewGen != gen) return;
+                       self->m_quickSubmitInFlight = false;
                        self->m_quickBuildBtn->setEnabled(true);
                        if (status < 200 || status >= 300 || !err.isEmpty()) {
                            const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
@@ -766,21 +781,25 @@ void InfraPayloadsView::pollQuickBuild() {
 
 void InfraPayloadsView::saveQuickBuild() {
     if (!m_api || m_quickBuildId.isEmpty()) return;
+    const quint64 gen = m_viewGen;
+    const QString expectedBid = m_quickBuildId;
+    QPointer<InfraPayloadsView> self(this);
     const QString defaultName = m_quickFilename.isEmpty()
         ? QStringLiteral("build-%1.bin").arg(m_quickBuildId)
         : m_quickFilename;
     const QString savePath = QFileDialog::getSaveFileName(this, tr("保存构建产物"), defaultName);
-    if (savePath.isEmpty()) return;
-    saveQuickBuildTo(savePath);
+    if (!self || self->m_viewGen != gen || self->m_quickBuildId != expectedBid || savePath.isEmpty()) return;
+    self->saveQuickBuildTo(savePath);
 }
 
 void InfraPayloadsView::saveQuickBuildTo(const QString& savePath) {
     if (!m_api || m_quickBuildId.isEmpty() || savePath.isEmpty()) return;
     const QString bid = m_quickBuildId;
+    const quint64 gen = m_viewGen;
     QPointer<InfraPayloadsView> self(this);
     m_api->get(QStringLiteral("/generate/builds/%1/download").arg(QString::fromLatin1(QUrl::toPercentEncoding(bid))),
-               [self, savePath, bid](const QByteArray& body, int status, const QString& err) {
-                   if (!self) return;
+               [self, savePath, bid, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != gen) return;
                    if (status < 200 || status >= 300 || !err.isEmpty()) {
                        const QString detail = err.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : err;
                        self->showErrorBanner(tr("下载构建产物失败：%1").arg(detail));
@@ -791,7 +810,10 @@ void InfraPayloadsView::saveQuickBuildTo(const QString& savePath) {
                        self->showErrorBanner(tr("保存文件失败：%1").arg(file.errorString()));
                        return;
                    }
-                   file.write(body);
+                   if (file.write(body) != body.size() || !file.flush()) {
+                       self->showErrorBanner(tr("写入构建产物失败：%1").arg(file.errorString()));
+                       return;
+                   }
                    self->clearErrorBanner();
                    self->setQuickStatus(tr("快速构建：已保存 %1（%2 字节，ID %3）")
                                             .arg(savePath).arg(body.size()).arg(bid));

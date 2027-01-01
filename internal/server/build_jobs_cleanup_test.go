@@ -122,3 +122,10 @@ func TestBroadcastBulkAgentDeleteAlert(t *testing.T) {
 	s.broadcastBulkAgentDeleteAlert("admin1", 1)
 	s.broadcastBulkAgentDeleteAlert("admin1", 6)
 }
+
+func TestBuildJobNilGuards(t *testing.T) {
+	s := &Server{}
+	s.abandonBuildJob(nil)
+	s.completeBuildJob(nil, "", nil)
+	s.sweepBuildJobsOnce()
+}

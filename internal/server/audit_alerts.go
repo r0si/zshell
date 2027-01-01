@@ -25,7 +25,10 @@ type loginLockoutTracker struct {
 	accountEntries map[string]*loginLockoutState
 }
 
-const maxLockoutEntries = 10000
+const (
+	maxLockoutEntries    = 10000
+	maxAccountLockoutIPs = 64
+)
 
 func newLoginLockoutTracker() *loginLockoutTracker {
 	return &loginLockoutTracker{
@@ -36,6 +39,12 @@ func newLoginLockoutTracker() *loginLockoutTracker {
 
 // startCleanup periodically removes expired lockout entries to prevent unbounded memory growth.
 func (t *loginLockoutTracker) startCleanup(ctx context.Context, windowSec int) {
+	if ctx == nil {
+		return
+	}
+	if windowSec < 1 {
+		windowSec = DefaultLoginWindowSec
+	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -178,13 +187,6 @@ func (t *loginLockoutTracker) recordAccountFailure(username, ip string, maxAttem
 		entry = &loginLockoutState{windowStart: now, ips: make(map[string]struct{})}
 		t.accountEntries[username] = entry
 	}
-	if entry.ips == nil {
-		entry.ips = make(map[string]struct{})
-	}
-	if ip != "" {
-		entry.ips[ip] = struct{}{}
-	}
-
 	if !entry.lockedUntil.IsZero() && now.Before(entry.lockedUntil) {
 		retryAfter = int(entry.lockedUntil.Sub(now).Seconds())
 		if retryAfter < 1 {
@@ -197,6 +199,13 @@ func (t *loginLockoutTracker) recordAccountFailure(username, ip string, maxAttem
 		entry.windowStart = now
 		entry.attempts = 0
 		entry.lockedUntil = time.Time{}
+		entry.ips = make(map[string]struct{})
+	}
+	if entry.ips == nil {
+		entry.ips = make(map[string]struct{})
+	}
+	if ip != "" && len(entry.ips) < maxAccountLockoutIPs {
+		entry.ips[ip] = struct{}{}
 	}
 
 	entry.attempts++
@@ -215,6 +224,10 @@ func (t *loginLockoutTracker) recordAccountFailure(username, ip string, maxAttem
 		// legitimate user's account from a single IP.
 		entry.attempts = 0
 		entry.windowStart = now
+		entry.ips = make(map[string]struct{})
+		if ip != "" {
+			entry.ips[ip] = struct{}{}
+		}
 	}
 	return false, 0
 }
@@ -248,7 +261,10 @@ func (s *Server) checkLoginLockout(ip string) (locked bool, retryAfter int) {
 		return false, 0
 	}
 	s.configMu.RLock()
-	whitelist := s.cfg.RateLimit.Login.Whitelist
+	var whitelist []string
+	if s.cfg != nil {
+		whitelist = s.cfg.RateLimit.Login.Whitelist
+	}
 	s.configMu.RUnlock()
 	for _, wl := range whitelist {
 		if wl == ip {
@@ -264,10 +280,14 @@ func (s *Server) recordLoginFailure(ip, username string) (locked bool, retryAfte
 		return false, 0
 	}
 	s.configMu.RLock()
-	whitelist := s.cfg.RateLimit.Login.Whitelist
-	maxAttempts := s.cfg.RateLimit.Login.MaxAttempts
-	windowSec := s.cfg.RateLimit.Login.Window
-	lockoutSec := s.cfg.RateLimit.Login.LockoutTime
+	var whitelist []string
+	var maxAttempts, windowSec, lockoutSec int
+	if s.cfg != nil {
+		whitelist = s.cfg.RateLimit.Login.Whitelist
+		maxAttempts = s.cfg.RateLimit.Login.MaxAttempts
+		windowSec = s.cfg.RateLimit.Login.Window
+		lockoutSec = s.cfg.RateLimit.Login.LockoutTime
+	}
 	s.configMu.RUnlock()
 	for _, wl := range whitelist {
 		if wl == ip {
@@ -313,9 +333,12 @@ func (s *Server) recordAccountLoginFailure(username, ip string) (locked bool, re
 		return false, 0
 	}
 	s.configMu.RLock()
-	maxAttempts := s.cfg.RateLimit.Login.MaxAttempts
-	windowSec := s.cfg.RateLimit.Login.Window
-	lockoutSec := s.cfg.RateLimit.Login.LockoutTime
+	var maxAttempts, windowSec, lockoutSec int
+	if s.cfg != nil {
+		maxAttempts = s.cfg.RateLimit.Login.MaxAttempts
+		windowSec = s.cfg.RateLimit.Login.Window
+		lockoutSec = s.cfg.RateLimit.Login.LockoutTime
+	}
 	s.configMu.RUnlock()
 	if maxAttempts < 1 {
 		maxAttempts = DefaultMaxLoginAttempts

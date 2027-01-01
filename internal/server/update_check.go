@@ -127,19 +127,22 @@ func (s *Server) initUpdateChecker() {
 		select {
 		case <-initialDelay.C:
 			s.checkForUpdate()
-		case <-s.ctx.Done():
+		case <-s.shutdownDone():
 			initialDelay.Stop()
 			return
 		}
 		for {
 			// Jitter the interval so a fleet of servers that booted together
 			// does not hit api.github.com in lockstep.
-			wait := UpdateCheckInterval + time.Duration(time.Now().UnixNano()%int64(UpdateCheckJitter))
+			wait := UpdateCheckInterval
+			if UpdateCheckJitter > 0 {
+				wait += time.Duration(time.Now().UnixNano() % int64(UpdateCheckJitter))
+			}
 			timer := time.NewTimer(wait)
 			select {
 			case <-timer.C:
 				s.checkForUpdate()
-			case <-s.ctx.Done():
+			case <-s.shutdownDone():
 				timer.Stop()
 				return
 			}
@@ -150,9 +153,12 @@ func (s *Server) initUpdateChecker() {
 // checkForUpdate fetches the latest version and broadcasts if newer
 func (s *Server) checkForUpdate() {
 	s.configMu.RLock()
-	repo := s.cfg.Server.UpdateCheckRepo
+	var repo string
+	if s.cfg != nil {
+		repo = s.cfg.Server.UpdateCheckRepo
+	}
 	s.configMu.RUnlock()
-	latest, err := fetchLatestVersionContext(s.ctx, repo)
+	latest, err := fetchLatestVersionContext(s.serverContext(), repo)
 	s.updateState.mu.Lock()
 	s.updateState.CheckedAt = time.Now()
 	if err != nil {
@@ -202,6 +208,7 @@ func fetchLatestVersionContext(ctx context.Context, repo string) (string, error)
 	}
 	url := fmt.Sprintf(updateCheckURLFmt, repo)
 	client := ssrfSafeClient(&http.Client{Timeout: GitHubAPITimeout})
+	defer client.CloseIdleConnections()
 
 	backoff := []time.Duration{time.Second, 3 * time.Second}
 	var lastErr error
@@ -530,9 +537,12 @@ func (s *Server) performHotUpdate(latest string) error {
 	s.setUpdateProgress(updateStageDownloading, 0, 0, 0, latest, "")
 
 	s.configMu.RLock()
-	repo := s.cfg.Server.UpdateCheckRepo
+	var repo string
+	if s.cfg != nil {
+		repo = s.cfg.Server.UpdateCheckRepo
+	}
 	s.configMu.RUnlock()
-	assets, err := fetchReleaseAssetsContext(s.ctx, repo, latest)
+	assets, err := fetchReleaseAssetsContext(s.serverContext(), repo, latest)
 	if err != nil {
 		return fail(fmt.Errorf("fetch release assets: %w", err))
 	}
@@ -609,8 +619,12 @@ func (s *Server) performHotUpdate(latest string) error {
 	// crypto.require_release_signature is set (fail closed), otherwise warn
 	// and fall back to same-origin checksums only (upgrade compatibility).
 	s.configMu.RLock()
-	signingKey := s.cfg.Crypto.UpdateSigningKey
-	requireSig := s.cfg.Crypto.RequireReleaseSignature
+	var signingKey string
+	var requireSig bool
+	if s.cfg != nil {
+		signingKey = s.cfg.Crypto.UpdateSigningKey
+		requireSig = s.cfg.Crypto.RequireReleaseSignature
+	}
 	s.configMu.RUnlock()
 	enforceSig, policyErr := updateSignatureEnforced(signingKey, requireSig)
 	if policyErr != nil {
@@ -860,6 +874,7 @@ func releaseRepoExistsContext(ctx context.Context, repo string) (bool, error) {
 	}
 	url := fmt.Sprintf(releaseRepoURLFmt, repo)
 	client := ssrfSafeClient(&http.Client{Timeout: GitHubAPITimeout})
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return false, fmt.Errorf("create repository request: %w", err)
@@ -893,6 +908,7 @@ func fetchReleaseAssetsContext(ctx context.Context, repo, tag string) ([]GitHubA
 	}
 	url := fmt.Sprintf(releaseAssetsURLFmt, repo, tag)
 	client := ssrfSafeClient(&http.Client{Timeout: GitHubAPITimeout})
+	defer client.CloseIdleConnections()
 
 	backoff := []time.Duration{time.Second, 3 * time.Second}
 	var lastErr error
@@ -975,7 +991,8 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 func (s *Server) downloadUpdateFile(url, dest, version string) error {
 	slog.Info("Downloading update binary", "url", url, "dest", dest)
 	client := ssrfSafeClient(&http.Client{Timeout: UpdateDownloadTimeout})
-	req, err := http.NewRequest("GET", url, nil)
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(s.serverContext(), "GET", url, nil)
 	if err != nil {
 		return err
 	}
@@ -1023,7 +1040,10 @@ func (s *Server) downloadUpdateFile(url, dest, version string) error {
 // releaseURL returns the GitHub release page URL for a given version
 func (s *Server) releaseURL(version string) string {
 	s.configMu.RLock()
-	repo := s.cfg.Server.UpdateCheckRepo
+	var repo string
+	if s.cfg != nil {
+		repo = s.cfg.Server.UpdateCheckRepo
+	}
 	s.configMu.RUnlock()
 	return fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, version)
 }
@@ -1084,6 +1104,7 @@ func (s *Server) updateCheckResponse() gin.H {
 // expected asset filename from the downloaded binary path.
 func fetchChecksumFile(checksumURL, binaryPath string) ([]byte, string, error) {
 	client := ssrfSafeClient(&http.Client{Timeout: ChecksumDownloadTimeout})
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequest("GET", checksumURL, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("create checksum request: %w", err)
@@ -1184,6 +1205,7 @@ func verifyReleaseSignature(checksumData []byte, sigHex, pubHex string) error {
 // "<checksumURL>.sig" (release pipeline signs each "<bin>.sha256" file).
 func fetchReleaseSignature(checksumURL string) ([]byte, error) {
 	client := ssrfSafeClient(&http.Client{Timeout: ChecksumDownloadTimeout})
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequest("GET", checksumURL+".sig", nil)
 	if err != nil {
 		return nil, fmt.Errorf("create signature request: %w", err)

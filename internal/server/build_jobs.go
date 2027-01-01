@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -168,6 +169,9 @@ func (s *Server) startBuildJobWithProfile(platform, format, c2URL string, listen
 // inspection runs before taking the jobs lock because it reads the artifact;
 // only the small result is copied into the job.
 func (s *Server) completeBuildJob(job *BuildJob, outputPath string, err error) {
+	if job == nil {
+		return
+	}
 	var sig buildSignatureInfo
 	var haveSig bool
 	var selfcheck string
@@ -262,6 +266,9 @@ func inspectHardeningReportForPlatform(path, platform, format string) (hardening
 // abandonBuildJob removes a job that was never submitted (e.g. queue full), so
 // it does not linger as a phantom failed build.
 func (s *Server) abandonBuildJob(job *BuildJob) {
+	if job == nil {
+		return
+	}
 	s.buildJobsMu.Lock()
 	delete(s.buildJobs, job.ID)
 	s.buildJobsMu.Unlock()
@@ -274,13 +281,18 @@ var buildJobSweepInterval = 15 * time.Minute
 // cleanupBuildJobs runs for the life of the server: every buildJobSweepInterval it removes
 // completed jobs older than an hour and one-shot artifacts whose expiry has passed.
 func (s *Server) cleanupBuildJobs() {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered from cleanupBuildJobs panic", "err", r, "stack", string(debug.Stack()))
+		}
+	}()
 	ticker := time.NewTicker(buildJobSweepInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			s.sweepBuildJobsOnce()
-		case <-s.ctx.Done():
+		case <-s.shutdownDone():
 			return
 		}
 	}
@@ -291,32 +303,47 @@ func (s *Server) cleanupBuildJobs() {
 // reaped. Split out of the ticker loop so a test can drive a pass without
 // waiting fifteen minutes.
 func (s *Server) sweepBuildJobsOnce() {
+	type expiredOutput struct {
+		jobID string
+		path  string
+	}
+	var toRemove []expiredOutput
 	s.buildJobsMu.Lock()
 	cutoff := time.Now().Add(-1 * time.Hour)
 	for id, job := range s.buildJobs {
 		if job.Status != "building" && job.CompletedAt.Before(cutoff) {
 			if job.Output != "" {
-				if err := os.Remove(job.Output); err != nil {
-					slog.Error("Build jobs: failed to remove output file", "job_id", id, "err", err)
-				}
+				toRemove = append(toRemove, expiredOutput{jobID: id, path: job.Output})
 			}
 			delete(s.buildJobs, id)
 		}
 	}
 	s.buildJobsMu.Unlock()
 
+	for _, item := range toRemove {
+		if err := os.Remove(item.path); err != nil && !os.IsNotExist(err) {
+			slog.Error("Build jobs: failed to remove output file", "job_id", item.jobID, "err", err)
+		}
+	}
+
 	// Reap one-shot generated files (stager/one-liner outputs) that are not
 	// tracked as BuildJobs.
+	var expiredTransient []string
+	now := time.Now()
 	s.transientArtifactsMu.Lock()
 	for p, exp := range s.transientArtifacts {
-		if time.Now().After(exp) {
-			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-				slog.Error("transient artifact cleanup failed", "path", p, "err", err)
-			}
+		if now.After(exp) {
+			expiredTransient = append(expiredTransient, p)
 			delete(s.transientArtifacts, p)
 		}
 	}
 	s.transientArtifactsMu.Unlock()
+
+	for _, p := range expiredTransient {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			slog.Error("transient artifact cleanup failed", "path", p, "err", err)
+		}
+	}
 }
 
 // handleBuildStatus returns the current status of an async build.

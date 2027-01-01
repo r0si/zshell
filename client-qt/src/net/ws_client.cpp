@@ -26,6 +26,32 @@ QSslCertificate peerCertFromSocket(const QWebSocket* sock) {
     return cert;
 }
 
+int defaultPortForScheme(const QString& scheme) {
+    const QString s = scheme.toLower();
+    if (s == QLatin1String("https") || s == QLatin1String("wss")) {
+        return 443;
+    }
+    if (s == QLatin1String("http") || s == QLatin1String("ws")) {
+        return 80;
+    }
+    return -1;
+}
+
+bool sameHttpOrigin(const QUrl& a, const QUrl& b) {
+    if (!a.isValid() || !b.isValid()) {
+        return false;
+    }
+    const QString sa = a.scheme().toLower();
+    const QString sb = b.scheme().toLower();
+    if (sa != sb) {
+        return false;
+    }
+    if (a.host().compare(b.host(), Qt::CaseInsensitive) != 0) {
+        return false;
+    }
+    return a.port(defaultPortForScheme(sa)) == b.port(defaultPortForScheme(sb));
+}
+
 } // namespace
 
 int computeReconnectDelayMs(int attempt) {
@@ -69,6 +95,7 @@ WsClient::~WsClient() {
     m_pongTimeoutTimer.stop();
     m_reconnectTimer.stop();
     if (m_socket) {
+        QObject::disconnect(m_socket, nullptr, this, nullptr);
         m_socket->abort();
     }
 }
@@ -85,6 +112,9 @@ void WsClient::connectToServer(const QUrl& baseUrl) {
     m_manualDisconnect = false;
     m_tlsBlocked = false;
     m_reconnectAttempt = 0;
+    m_awaitingPong = false;
+    m_heartbeatTimer.stop();
+    m_pongTimeoutTimer.stop();
     m_reconnectTimer.stop();
     openSocket();
 }
@@ -167,9 +197,14 @@ void WsClient::openSocket() {
 
     if (m_apiClient) {
         const QUrl cookieUrl = httpEquivalentUrl(m_baseUrl);
-        QList<QNetworkCookie> cookies = m_apiClient->cookiesForUrl(cookieUrl);
-        if (cookies.isEmpty() && m_apiClient->baseUrl().isValid()) {
-            cookies = m_apiClient->cookiesForUrl(m_apiClient->baseUrl());
+        const bool apiHasDifferentOrigin =
+            m_apiClient->baseUrl().isValid() && !sameHttpOrigin(m_apiClient->baseUrl(), cookieUrl);
+        QList<QNetworkCookie> cookies;
+        if (!apiHasDifferentOrigin) {
+            cookies = m_apiClient->cookiesForUrl(cookieUrl);
+            if (cookies.isEmpty() && m_apiClient->baseUrl().isValid()) {
+                cookies = m_apiClient->cookiesForUrl(m_apiClient->baseUrl());
+            }
         }
         if (!cookies.isEmpty()) {
             req.setHeader(QNetworkRequest::CookieHeader, QVariant::fromValue(cookies));
@@ -197,6 +232,12 @@ void WsClient::flushOutbox() {
 }
 
 void WsClient::onSocketConnected() {
+    if (m_manualDisconnect) {
+        if (m_socket) {
+            m_socket->abort();
+        }
+        return;
+    }
     if (m_apiClient && buildWsUrl(m_baseUrl).scheme() == QLatin1String("wss")) {
         const QString host = m_baseUrl.host().trimmed().toLower();
         const QString expectedFp = m_apiClient->lookupExpectedFingerprint(host);
@@ -281,12 +322,18 @@ void WsClient::onPongTimeout() {
 }
 
 void WsClient::onNativePong(quint64 elapsedTime, const QByteArray&) {
+    if (m_manualDisconnect) {
+        return;
+    }
     m_awaitingPong = false;
     m_pongTimeoutTimer.stop();
     emit latencyMeasured(static_cast<int>(elapsedTime));
 }
 
 void WsClient::onTextMessageReceived(const QString& message) {
+    if (m_manualDisconnect) {
+        return;
+    }
     QJsonParseError err{};
     const QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8(), &err);
     if (err.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -312,7 +359,7 @@ void WsClient::onTextMessageReceived(const QString& message) {
 }
 
 void WsClient::onSslErrors(const QList<QSslError>& errors) {
-    if (!m_apiClient || !m_socket) {
+    if (m_manualDisconnect || !m_apiClient || !m_socket) {
         return;
     }
     const QString host = m_baseUrl.host().trimmed().toLower();

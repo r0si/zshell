@@ -112,6 +112,7 @@ private:
     QLabel* m_quickStatusLabel = nullptr;
     QTimer* m_quickPollTimer = nullptr;
     bool m_quickPollInFlight = false;
+    bool m_quickSubmitInFlight = false;
     bool m_openingPayloadDialog = false;
     quint64 m_viewGen = 0;
     QString m_quickBuildId;

@@ -114,3 +114,36 @@ func TestLoginLockoutTrackerIPPath(t *testing.T) {
 		t.Fatal("a cleared IP stayed locked")
 	}
 }
+
+// TestRecordAccountFailureResetsIPsAcrossWindowsAndCapsIPCardinality verifies
+// that rolling over to a new window forgets prior source IPs (preventing a
+// single-source attacker from piggybacking on yesterday's IP) and caps entry.ips.
+func TestRecordAccountFailureResetsIPsAcrossWindowsAndCapsIPCardinality(t *testing.T) {
+	tr := newLoginLockoutTracker()
+	now := time.Now()
+
+	// Single failure from IP-A in window 1.
+	if locked, _ := tr.recordAccountFailure("dave", "10.0.0.1", 3, 60, 600, now); locked {
+		t.Fatal("first failure locked")
+	}
+
+	// After the window rolls over, repeated failures from ONLY IP-B must NOT
+	// lock the account (IP-A belongs to an expired window).
+	later := now.Add(2 * time.Minute)
+	for i := 0; i < 6; i++ {
+		if locked, _ := tr.recordAccountFailure("dave", "10.0.0.2", 3, 60, 600, later); locked {
+			t.Fatalf("attempt %d from single IP after window rollover locked account", i+1)
+		}
+	}
+
+	// Distributed spray from many distinct IPs must keep entry.ips bounded.
+	for i := 0; i < maxAccountLockoutIPs+50; i++ {
+		tr.recordAccountFailure("target", "10.1.0."+jsonNumber(uint(i)), 1000, 300, 600, now)
+	}
+	tr.mu.Lock()
+	ipCount := len(tr.accountEntries["target"].ips)
+	tr.mu.Unlock()
+	if ipCount > maxAccountLockoutIPs {
+		t.Fatalf("account entry tracked %d IPs, cap is %d", ipCount, maxAccountLockoutIPs)
+	}
+}

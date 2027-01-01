@@ -341,9 +341,11 @@ func (bm *BackupManager) Stop() {
 	// caller that proceeds immediately (Shutdown closing the DB, a test removing its
 	// temp dir) would race the files it is still writing.
 	if done != nil {
+		timer := time.NewTimer(backupStopDrainTimeout)
+		defer timer.Stop()
 		select {
 		case <-done:
-		case <-time.After(backupStopDrainTimeout):
+		case <-timer.C:
 			slog.Warn("Backup manager stopped with a run still in flight", "timeout", backupStopDrainTimeout)
 		}
 	}
@@ -410,10 +412,23 @@ func (bm *BackupManager) createBackup() (string, int64, error) {
 	// VACUUM INTO is the only snapshot path: the old BEGIN IMMEDIATE +
 	// raw file-copy fallback held the write lock for the whole copy and
 	// risked WAL inconsistency. Retry briefly on busy, then fail loudly.
+	bm.mu.Lock()
+	stopCh := bm.stopCh
+	bm.mu.Unlock()
 	var vacErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+			retryTimer := time.NewTimer(time.Duration(attempt) * 500 * time.Millisecond)
+			if stopCh != nil {
+				select {
+				case <-retryTimer.C:
+				case <-stopCh:
+					retryTimer.Stop()
+					return "", 0, fmt.Errorf("backup cancelled during stop")
+				}
+			} else {
+				<-retryTimer.C
+			}
 		}
 		if vacErr = bm.db.Exec("VACUUM INTO ?", snapshotPath).Error; vacErr == nil {
 			break
@@ -441,6 +456,7 @@ func (bm *BackupManager) createBackup() (string, int64, error) {
 	// Write atomically via temp + rename so a crash never leaves a half .fbk.
 	tmpOut := backupFile + ".tmp"
 	if err := os.WriteFile(tmpOut, encryptedData, 0600); err != nil {
+		os.Remove(tmpOut)
 		slog.Error("Failed to write backup file", "error", err)
 		return "", 0, err
 	}
@@ -511,7 +527,11 @@ func (bm *BackupManager) cleanupOldBackupsFromEntries(files []os.DirEntry) {
 	}
 
 	sort.Slice(backupFiles, func(i, j int) bool {
-		return backupFiles[i].ModTime().Before(backupFiles[j].ModTime())
+		ti, tj := backupFiles[i].ModTime(), backupFiles[j].ModTime()
+		if ti.Equal(tj) {
+			return backupFiles[i].Name() < backupFiles[j].Name()
+		}
+		return ti.Before(tj)
 	})
 
 	for i := 0; i < len(backupFiles)-keepCount; i++ {
@@ -639,8 +659,14 @@ func decryptBackupData(encryptedData []byte, key []byte) ([]byte, error) {
 // cryptographically independent of other secrets. Backups created by older
 // versions that re-used the derived key can no longer be restored.
 func (s *Server) backupKeyHex() string {
+	if s == nil {
+		return ""
+	}
 	s.configMu.RLock()
-	key := s.cfg.Crypto.BackupKey
+	var key string
+	if s.cfg != nil {
+		key = s.cfg.Crypto.BackupKey
+	}
 	s.configMu.RUnlock()
 	return key
 }

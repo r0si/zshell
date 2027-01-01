@@ -542,6 +542,40 @@ func TestEventCorrelatorBoundsCardinality(t *testing.T) {
 	}
 }
 
+// TestEventCorrelatorBoundsPerWindowEvents proves a single-key flood (such as
+// login_failed with an empty AgentID) cannot grow one eventWindow slice without
+// bound while still firing the correlation alert at threshold.
+func TestEventCorrelatorBoundsPerWindowEvents(t *testing.T) {
+	var nilSW *SIEMWebhook
+	nilSW.Send(SIEMEvent{Action: "login_failed"})
+
+	ec := NewEventCorrelator()
+	now := time.Now()
+	alertCount := 0
+	for i := 0; i < 1000; i++ {
+		alerts := ec.ProcessEvent(SIEMEvent{
+			Timestamp: now.Add(time.Duration(i) * time.Millisecond),
+			Action:    "login_failed",
+			AgentID:   "",
+			User:      "admin",
+		})
+		alertCount += len(alerts)
+	}
+	if alertCount != 1 {
+		t.Fatalf("alertCount = %d, want 1 (deduped within window)", alertCount)
+	}
+	ec.mu.Lock()
+	w := ec.windows["multi_source_login_failure:"]
+	evLen := 0
+	if w != nil {
+		evLen = len(w.events)
+	}
+	ec.mu.Unlock()
+	if evLen > 64 {
+		t.Fatalf("single-key window retained %d events, want <= 64", evLen)
+	}
+}
+
 // ── Small local helpers ─────────────────────────────────────────────────────
 
 func strconvOf(id uint) string {

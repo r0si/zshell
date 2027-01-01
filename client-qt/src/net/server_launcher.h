@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
+#include <QPointer>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
@@ -8,6 +10,7 @@
 #include <QUrl>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace zshell::net {
 
@@ -51,16 +54,18 @@ private slots:
 private:
     void processStdoutLines(bool flushRemainder = false);
     void abortLaunchWithError(const QString& reason);
+    void abortActiveProbe();
 
     QProcess* m_process = nullptr;
     QNetworkAccessManager* m_probeNam = nullptr;
+    QPointer<QNetworkReply> m_activeProbeReply;
     QTimer m_probeTimer;
     QTimer m_readyTimeoutTimer;
 
     QUrl m_consoleUrl;
     QString m_loopbackCertFingerprint;
     QString m_stdoutBuffer;
-    QString m_stderrBuffer;
+    QByteArray m_stderrBytes;
     bool m_expectReadiness = false;
     bool m_readyEmitted = false;
     bool m_stopping = false;

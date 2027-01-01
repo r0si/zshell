@@ -783,6 +783,51 @@ private slots:
         QTest::qWait(150);
         QCOMPARE(serverB.requests.size(), 0);
     }
+
+    void wsDoesNotLeakCookiesAcrossDifferentOrigins() {
+        MiniHttpServer serverA;
+        QVERIFY(serverA.start());
+        serverA.setHandler([](const MiniHttpServer::RecordedRequest&) -> QByteArray {
+            return httpResponse(
+                200, "OK", R"({"success":true})",
+                {"Set-Cookie: zshell_session=secret-token-A; Path=/; HttpOnly"});
+        });
+
+        zshell::net::ApiClient api;
+        api.setBaseUrl(serverA.baseUrl());
+        bool seeded = false;
+        api.get(QStringLiteral("/api/me"), [&](const QByteArray&, int status, const QString&) {
+            QCOMPARE(status, 200);
+            seeded = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(seeded, 3000);
+        QVERIFY(!api.cookiesForUrl(serverA.baseUrl()).isEmpty());
+
+        // Stand up a second server on a DIFFERENT port (different origin) and capture the raw WS upgrade request.
+        QTcpServer serverB;
+        QVERIFY(serverB.listen(QHostAddress::LocalHost, 0));
+        QByteArray receivedUpgrade;
+        QObject::connect(&serverB, &QTcpServer::newConnection, &serverB, [&]() {
+            while (QTcpSocket* sock = serverB.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, &receivedUpgrade]() {
+                    receivedUpgrade.append(sock->readAll());
+                    if (receivedUpgrade.contains("\r\n\r\n")) {
+                        sock->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    }
+                });
+            }
+        });
+
+        zshell::net::WsClient ws(&api);
+        ws.connectToServer(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(serverB.serverPort())));
+        QTRY_VERIFY_WITH_TIMEOUT(receivedUpgrade.contains("\r\n\r\n"), 3000);
+        ws.disconnectFromServer();
+
+        QVERIFY2(!receivedUpgrade.contains("secret-token-A"),
+                 qPrintable(QString::fromLatin1(receivedUpgrade)));
+    }
 };
 
 QTEST_MAIN(NetProtocolTest)
