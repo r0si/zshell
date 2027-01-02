@@ -220,8 +220,14 @@ func extractJSONBlock(text string) string {
 			return strings.TrimSpace(rest[:endFence])
 		}
 	}
-	// Bare span scan.
-	for _, openClose := range [][2]string{{"{", "}"}, {"[", "]"}} {
+	// Bare span scan: prefer whichever delimiter ('{' or '[') appears first so
+	// bare JSON arrays of objects `[{"a":1}]` are not truncated to the inner `{}`.
+	objStart, arrStart := strings.Index(t, "{"), strings.Index(t, "[")
+	pairs := [][2]string{{"{", "}"}, {"[", "]"}}
+	if arrStart >= 0 && (objStart < 0 || arrStart < objStart) {
+		pairs = [][2]string{{"[", "]"}, {"{", "}"}}
+	}
+	for _, openClose := range pairs {
 		start := strings.Index(t, openClose[0])
 		if start < 0 {
 			continue

@@ -36,7 +36,7 @@ func setupAIRunStorageTest(t *testing.T) *Server {
 	}
 	cfg := &config.Config{}
 	cfg.Crypto.LootKey = key
-	return &Server{db: database, cfg: cfg, aiRuns: newAIRunBroker()}
+	return &Server{db: database, cfg: cfg, aiRuns: newAIRunBroker(), agentPendingTasks: make(map[string]int)}
 }
 
 func TestAIToolsFilterAgentsAndTasksByTenant(t *testing.T) {

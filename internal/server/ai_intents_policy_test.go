@@ -222,9 +222,10 @@ func TestAIIntentApproveStillEnforcesSensitiveAndTwoManRule(t *testing.T) {
 		t.Fatalf("sensitive command bypassed approval gate: status=%q", sensTask.Status)
 	}
 
-	// 2. Server-wide RequireApproval two-man rule still wins over ApprovedIntent.
+	// 2. Server-wide RequireApproval two-man rule still wins over ApprovedIntent
+	// for approval-flagged task types (e.g. wallet_collect in dangerousTaskTypes).
 	s.cfg.Security.RequireApproval = true
-	twoMan := seedAIIntent(t, s, 1, "pending", "execute_command", `{"agent_id":"a-guard","command":"whoami","wait_for_result":false}`, db.PermTasksWrite)
+	twoMan := seedAIIntent(t, s, 1, "pending", "queue_collection", `{"agent_id":"a-guard","action":"wallet_collect"}`, db.PermTasksWrite)
 	c, w = intentCtx(twoMan.ID, me.ID, db.RoleAdmin)
 	s.handleAIIntentApprove(c)
 	if w.Code != http.StatusOK {
