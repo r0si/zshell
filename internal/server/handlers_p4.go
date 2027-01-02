@@ -38,6 +38,10 @@ func p4DevicePathOK(device string) bool {
 	if name == "" || len(name) > 64 {
 		return false
 	}
+	lowerName := strings.ToLower(name)
+	if strings.HasPrefix(lowerName, "physicaldrive") || strings.HasPrefix(lowerName, "harddiskvolume") {
+		return false
+	}
 	for _, r := range name {
 		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
 			return false

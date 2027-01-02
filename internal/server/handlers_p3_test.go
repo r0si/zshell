@@ -20,7 +20,7 @@ func TestP3FastSearchHandler(t *testing.T) {
 	s := mustTenantServer(t)
 	sysadminSeed(t, s, "p3-1")
 
-	c, _ := p2Ctx("p3-1", "/fast_search", `{"pattern":"*.docx","path":"C:\\\\","max_results":25,"timeout":10}`)
+	c, _ := p2Ctx("p3-1", "/fast_search", `{"pattern":"*.docx","path":"C:\\","max_results":25,"timeout":10}`)
 	s.handleP3FastSearch(c)
 	if c.Writer.Status() != http.StatusOK {
 		t.Fatalf("fast_search status=%d body=%s", c.Writer.Status(), c.Writer)
@@ -61,7 +61,7 @@ func TestP3DefenderExcludeHandler(t *testing.T) {
 	}
 	_ = p2LastTask(t, s, protocol.TaskTypeDefenderExcludeList)
 
-	c, _ = p2Ctx("p3-2", "/defender_exclude", `{"op":"add","kind":"path","value":"C:\\\\ProgramData\\\\zshell"}`)
+	c, _ = p2Ctx("p3-2", "/defender_exclude", `{"op":"add","kind":"path","value":"C:\\ProgramData\\zshell"}`)
 	s.handleP3DefenderExclude(c)
 	if c.Writer.Status() != http.StatusOK {
 		t.Fatalf("add status=%d body=%s", c.Writer.Status(), c.Writer)
@@ -79,10 +79,10 @@ func TestP3DefenderExcludeHandler(t *testing.T) {
 	for _, body := range []string{
 		`{"op":"bogus"}`,
 		`{"op":"add","kind":"path","value":""}`,
-		`{"op":"add","kind":"bogus","value":"C:\\\\x"}`,
-		`{"op":"add","kind":"path","value":"C:\\\\x; calc"}`,
+		`{"op":"add","kind":"bogus","value":"C:\\x"}`,
+		`{"op":"add","kind":"path","value":"C:\\x; calc"}`,
 		`{"op":"add","kind":"process","value":"not-an-exe"}`,
-		`{"op":"add","kind":"path","value":"C:\\\\x|y"}`,
+		`{"op":"add","kind":"path","value":"C:\\x|y"}`,
 	} {
 		c, _ := p2Ctx("p3-2", "/defender_exclude", body)
 		s.handleP3DefenderExclude(c)
@@ -119,7 +119,7 @@ func TestP3CredentialPurgeAndTelegramPackHandlers(t *testing.T) {
 		t.Fatalf("invalid purge requests queued tasks: %d -> %d", before, after)
 	}
 
-	c, _ = p2Ctx("p3-3", "/telegram_pack", `{"path":"C:\\\\Users\\\\Alice\\\\AppData\\\\Roaming\\\\Telegram Desktop\\\\tdata"}`)
+	c, _ = p2Ctx("p3-3", "/telegram_pack", `{"path":"C:\\Users\\Alice\\AppData\\Roaming\\Telegram Desktop\\tdata"}`)
 	s.handleP3TelegramPack(c)
 	if c.Writer.Status() != http.StatusOK {
 		t.Fatalf("telegram_pack status=%d body=%s", c.Writer.Status(), c.Writer)
@@ -135,7 +135,7 @@ func TestP3CredentialPurgeAndTelegramPackHandlers(t *testing.T) {
 	for _, body := range []string{
 		`{"path":"a\nb"}`,
 		`{"path":"a,b"}`,
-		`{"path":"C:\\\\x","max_bytes":1024}`,
+		`{"path":"C:\\x","max_bytes":1024}`,
 		`{"max_bytes":1}`,
 	} {
 		c, _ := p2Ctx("p3-3", "/telegram_pack", body)
@@ -165,7 +165,7 @@ func TestP3QQKeyAndDecryptHandlers(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"process":"QQ.exe","pid":1}`,
-		`{"process":"C:\\\\QQ\\\\QQ.exe"}`,
+		`{"process":"C:\\QQ\\QQ.exe"}`,
 		`{"process":"notexe"}`,
 		`{"pid":0}`,
 	} {
@@ -177,7 +177,7 @@ func TestP3QQKeyAndDecryptHandlers(t *testing.T) {
 	}
 
 	key := strings.Repeat("ab", 32)
-	c, _ = p2Ctx("p3-4", "/qq_decrypt", `{"key":"`+key+`","dir":"C:\\\\QQ\\\\nt_db","max":7}`)
+	c, _ = p2Ctx("p3-4", "/qq_decrypt", `{"key":"`+key+`","dir":"C:\\QQ\\nt_db","max":7}`)
 	s.handleP3QQDecrypt(c)
 	if c.Writer.Status() != http.StatusOK {
 		t.Fatalf("qq_decrypt status=%d body=%s", c.Writer.Status(), c.Writer)
@@ -190,7 +190,7 @@ func TestP3QQKeyAndDecryptHandlers(t *testing.T) {
 		`{"key":"deadbeef"}`,
 		`{"key":"` + strings.Repeat("zz", 32) + `"}`,
 		`{"key":"` + key + `","max":0}`,
-		`{"key":"` + key + `","dir":"C:\\\\x|evil"}`,
+		`{"key":"` + key + `","dir":"C:\\x|evil"}`,
 	} {
 		c, _ := p2Ctx("p3-4", "/qq_decrypt", body)
 		s.handleP3QQDecrypt(c)

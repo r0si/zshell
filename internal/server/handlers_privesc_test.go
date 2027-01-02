@@ -20,7 +20,7 @@ func privescCtx(s *Server, t *testing.T, username, body string) (*gin.Context, *
 	c, w := tenantScopedAdminContext(s, t, username, 1)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(body)))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user_role", "operator")
+	c.Set("user_role", db.RoleAdmin)
 	var user db.User
 	if err := s.db.Where("username = ?", username).First(&user).Error; err != nil {
 		t.Fatalf("seed caller: %v", err)

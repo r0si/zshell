@@ -22,7 +22,7 @@ func evasionCtx(s *Server, t *testing.T, username, body string) (*gin.Context, *
 	c, w := tenantScopedAdminContext(s, t, username, 1)
 	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(body)))
 	c.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	c.Set("user_role", "operator")
+	c.Set("user_role", db.RoleAdmin)
 	var user db.User
 	if err := s.db.Where("username = ?", username).First(&user).Error; err != nil {
 		t.Fatalf("seed caller: %v", err)
@@ -302,9 +302,9 @@ func TestBOFUploadDispatches(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/", &buf)
 	c.Request.Header.Set("Content-Type", mw.FormDataContentType())
 	c.Set("user", "ev-op")
-	c.Set("user_role", "operator")
+	c.Set("user_role", db.RoleAdmin)
 	var user db.User
-	if err := s.db.Where("username = ?", "ev-op").FirstOrCreate(&user, db.User{Username: "ev-op", TenantID: 1, Role: "operator", IsActive: true}).Error; err != nil {
+	if err := s.db.Where("username = ?", "ev-op").FirstOrCreate(&user, db.User{Username: "ev-op", TenantID: 1, Role: db.RoleAdmin, IsActive: true}).Error; err != nil {
 		t.Fatalf("seed caller: %v", err)
 	}
 	c.Set("user_id", user.ID)

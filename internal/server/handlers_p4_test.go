@@ -19,7 +19,7 @@ func TestP4DriverIoctlHandler(t *testing.T) {
 	s := mustTenantServer(t)
 	sysadminSeed(t, s, "p4-1")
 
-	c, _ := p2Ctx("p4-1", "/driver_ioctl", `{"device":"\\\\\\\\.\\\\SovereignDrv","ioctl":"0x222004","input_hex":"00","output_size":256}`)
+	c, _ := p2Ctx("p4-1", "/driver_ioctl", `{"device":"\\\\.\\SovereignDrv","ioctl":"0x222004","input_hex":"00","output_size":256}`)
 	s.handleP4DriverIoctl(c)
 	if c.Writer.Status() != http.StatusOK {
 		t.Fatalf("driver_ioctl status=%d body=%s", c.Writer.Status(), c.Writer)
@@ -29,7 +29,7 @@ func TestP4DriverIoctlHandler(t *testing.T) {
 		t.Fatalf("driver_ioctl command=%q data=%q", task.Command, task.Data)
 	}
 	// No input → "-" placeholder; decimal ioctl with 0x spelling normalized.
-	c, _ = p2Ctx("p4-1", "/driver_ioctl", `{"device":"\\\\Device\\\\MyDrv","ioctl":3052}`)
+	c, _ = p2Ctx("p4-1", "/driver_ioctl", `{"device":"\\Device\\MyDrv","ioctl":3052}`)
 	s.handleP4DriverIoctl(c)
 	if task := p2LastTask(t, s, protocol.TaskTypeDriverIoctl); c.Writer.Status() != http.StatusOK || task.Command != `\Device\MyDrv|0xbec|-` || task.Data != "" {
 		t.Fatalf("decimal ioctl status=%d command=%q data=%q", c.Writer.Status(), task.Command, task.Data)
@@ -38,13 +38,13 @@ func TestP4DriverIoctlHandler(t *testing.T) {
 	before := p2Count(t, s, []string{protocol.TaskTypeDriverIoctl})
 	for _, body := range []string{
 		`{"device":"","ioctl":"0x222004"}`,
-		`{"device":"C:\\\\file","ioctl":"0x222004"}`,
-		`{"device":"\\\\\\\\.\\\\PhysicalDrive0","ioctl":"0x222004"}`,
-		`{"device":"\\\\\\\\.\\\\SovereignDrv","ioctl":"0"}`,
-		`{"device":"\\\\\\\\.\\\\SovereignDrv","ioctl":"zz"}`,
-		`{"device":"\\\\\\\\.\\\\SovereignDrv","ioctl":"0x222004","input_hex":"abc"}`,
-		`{"device":"\\\\\\\\.\\\\SovereignDrv","ioctl":"0x222004","output_size":0}`,
-		`{"device":"\\\\\\\\.\\\\SovereignDrv","ioctl":"0x222004","output_size":5000}`,
+		`{"device":"C:\\file","ioctl":"0x222004"}`,
+		`{"device":"\\\\.\\PhysicalDrive0","ioctl":"0x222004"}`,
+		`{"device":"\\\\.\\SovereignDrv","ioctl":"0"}`,
+		`{"device":"\\\\.\\SovereignDrv","ioctl":"zz"}`,
+		`{"device":"\\\\.\\SovereignDrv","ioctl":"0x222004","input_hex":"abc"}`,
+		`{"device":"\\\\.\\SovereignDrv","ioctl":"0x222004","output_size":0}`,
+		`{"device":"\\\\.\\SovereignDrv","ioctl":"0x222004","output_size":5000}`,
 	} {
 		c, _ := p2Ctx("p4-1", "/driver_ioctl", body)
 		s.handleP4DriverIoctl(c)
@@ -92,17 +92,17 @@ func TestP4RootkitHandler(t *testing.T) {
 	}
 	_ = p2LastTask(t, s, protocol.TaskTypeRootkitStatus)
 
-	c, _ = p2Ctx("p4-3", "/rootkit", `{"op":"load","driver_path":"C:\\\\Temp\\\\rk.sys","service":"MyRk"}`)
+	c, _ = p2Ctx("p4-3", "/rootkit", `{"op":"load","driver_path":"C:\\Temp\\rk.sys","service":"MyRk"}`)
 	s.handleP4Rootkit(c)
 	if task := p2LastTask(t, s, protocol.TaskTypeRootkitLoad); c.Writer.Status() != http.StatusOK || task.Command != `C:\Temp\rk.sys|MyRk` {
 		t.Fatalf("load status=%d command=%q", c.Writer.Status(), task.Command)
 	}
-	c, _ = p2Ctx("p4-3", "/rootkit", `{"op":"load","driver_path":"C:\\\\Temp\\\\rk.sys"}`)
+	c, _ = p2Ctx("p4-3", "/rootkit", `{"op":"load","driver_path":"C:\\Temp\\rk.sys"}`)
 	s.handleP4Rootkit(c)
 	if task := p2LastTask(t, s, protocol.TaskTypeRootkitLoad); c.Writer.Status() != http.StatusOK || task.Command != `C:\Temp\rk.sys|SovereignRootkit` {
 		t.Fatalf("default-service load status=%d command=%q", c.Writer.Status(), task.Command)
 	}
-	c, _ = p2Ctx("p4-3", "/rootkit", `{"op":"hide","kind":"file","target":"C:\\\\secret\\\\x.bin"}`)
+	c, _ = p2Ctx("p4-3", "/rootkit", `{"op":"hide","kind":"file","target":"C:\\secret\\x.bin"}`)
 	s.handleP4Rootkit(c)
 	if task := p2LastTask(t, s, protocol.TaskTypeRootkitHide); c.Writer.Status() != http.StatusOK || task.Command != `file|C:\secret\x.bin` {
 		t.Fatalf("hide status=%d command=%q", c.Writer.Status(), task.Command)
@@ -131,13 +131,13 @@ func TestP4RootkitHandler(t *testing.T) {
 
 	for _, body := range []string{
 		`{"op":"bogus"}`,
-		`{"op":"load","driver_path":"C:\\\\x\\\\rk.dll"}`,
-		`{"op":"load","driver_path":"C:\\\\x\\\\rk.sys","service":"bad name"}`,
+		`{"op":"load","driver_path":"C:\\x\\rk.dll"}`,
+		`{"op":"load","driver_path":"C:\\x\\rk.sys","service":"bad name"}`,
 		`{"op":"hide","kind":"bogus","target":"x"}`,
-		`{"op":"hide","kind":"file","target":"C:\\\\x|y"}`,
-		`{"op":"hide","kind":"process","target":"C:\\\\a.exe"}`,
-		`{"op":"hide","kind":"regkey","target":"C:\\\\x"}`,
-		`{"op":"protect","image":"C:\\\\a\\\\b.exe"}`,
+		`{"op":"hide","kind":"file","target":"C:\\x|y"}`,
+		`{"op":"hide","kind":"process","target":"C:\\a.exe"}`,
+		`{"op":"hide","kind":"regkey","target":"C:\\x"}`,
+		`{"op":"protect","image":"C:\\a\\b.exe"}`,
 		`{"op":"inject","pid":0,"shellcode_b64":"` + code + `"}`,
 		`{"op":"inject","pid":4321,"shellcode_b64":"not-base64!!"}`,
 		`{"op":"unprotect","image":""}`,
@@ -197,7 +197,7 @@ func TestP4ModuleHandler(t *testing.T) {
 		`{"op":"load","data_base64":"not-base64"}`,
 		`{"op":"load","data_base64":"` + base64.StdEncoding.EncodeToString([]byte("notpe")) + `"}`,
 		`{"op":"load","data_base64":"` + b64 + `","export":"1bad"}`,
-		`{"op":"load","data_base64":"` + b64 + `","args":"a\\nb"}`,
+		`{"op":"load","data_base64":"` + b64 + `","args":"a\nb"}`,
 		`{"op":"call","module_id":"bad","export":"Run"}`,
 		`{"op":"call","module_id":"mod-abcd1234","export":"1bad"}`,
 		`{"op":"call","module_id":"mod-abcd1234","export":"Run","args":"a|b"}`,
@@ -251,7 +251,11 @@ func TestP4ApprovalGating(t *testing.T) {
 	}
 	for _, tt := range dangerous {
 		seedAgent(t, s, "agent-p4-"+tt)
-		task, err := s.createTask("agent-p4-"+tt, tt, "op", "", "", "", 0, 0)
+		data := ""
+		if tt == protocol.TaskTypeRootkitInject || tt == protocol.TaskTypeModuleLoad {
+			data = "kMM="
+		}
+		task, err := s.createTask("agent-p4-"+tt, tt, "op", "", "", data, 0, 0)
 		if err != nil {
 			t.Fatalf("createTask(%s): %v", tt, err)
 		}

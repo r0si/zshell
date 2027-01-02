@@ -260,6 +260,8 @@ var agentModuleCatalog = []AgentModule{
 			"defender_exclude_windows.go",
 			"defender_exclude_other.go",
 			"task_driver_control.go",
+			"driver_control_windows.go",
+			"driver_control_other.go",
 		},
 	},
 	{

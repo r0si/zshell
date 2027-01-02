@@ -42,6 +42,18 @@ const (
 	dcServiceStopPending = 0x00000003
 )
 
+type dcServiceStatusProcess struct {
+	ServiceType             uint32
+	CurrentState            uint32
+	ControlsAccepted        uint32
+	Win32ExitCode           uint32
+	ServiceSpecificExitCode uint32
+	CheckPoint              uint32
+	WaitHint                uint32
+	ProcessID               uint32
+	ServiceFlags            uint32
+}
+
 func driverIoctlWindows(req driverIoctlRequest) (string, error) {
 	devPtr, err := syscall.UTF16PtrFromString(req.Device)
 	if err != nil {
@@ -103,12 +115,12 @@ func driverUnloadWindows(name string) (string, error) {
 
 	// Query current state first: stopping a stopped service returns an error
 	// that would otherwise hide the real result.
-	var st serviceStatusProcess
+	var st dcServiceStatusProcess
 	var needed uint32
 	qr, _, _ := dcQueryServiceStatusEx.Call(svc, 0, uintptr(unsafe.Pointer(&st)), unsafe.Sizeof(st), uintptr(unsafe.Pointer(&needed)))
 	wasRunning := qr != 0 && st.CurrentState != dcServiceStopped && st.CurrentState != dcServiceStopPending
 	if wasRunning {
-		var ctl serviceStatusProcess
+		var ctl dcServiceStatusProcess
 		r, _, ctlErr := dcControlService.Call(svc, dcServiceControlStop, uintptr(unsafe.Pointer(&ctl)))
 		if r == 0 {
 			if errno, ok := ctlErr.(syscall.Errno); !ok || errno != 1062 { // 1062 = not active
@@ -117,7 +129,7 @@ func driverUnloadWindows(name string) (string, error) {
 		}
 		// Wait briefly for the driver to unload before deletion.
 		for i := 0; i < 50; i++ {
-			var probe serviceStatusProcess
+			var probe dcServiceStatusProcess
 			var n uint32
 			ok, _, _ := dcQueryServiceStatusEx.Call(svc, 0, uintptr(unsafe.Pointer(&probe)), unsafe.Sizeof(probe), uintptr(unsafe.Pointer(&n)))
 			if ok == 0 || probe.CurrentState == dcServiceStopped {

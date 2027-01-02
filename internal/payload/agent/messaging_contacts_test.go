@@ -533,8 +533,21 @@ func sqliteRecord(vals []any) []byte {
 			types = append(types, sqliteVarint(uint64(13+2*len(x)))...)
 			body = append(body, x...)
 		case int:
-			types = append(types, sqliteVarint(1)...)
-			body = append(body, byte(x))
+			switch {
+			case x >= -128 && x <= 127:
+				types = append(types, sqliteVarint(1)...)
+				body = append(body, byte(int8(x)))
+			case x >= -32768 && x <= 32767:
+				types = append(types, sqliteVarint(2)...)
+				var b [2]byte
+				binary.BigEndian.PutUint16(b[:], uint16(int16(x)))
+				body = append(body, b[:]...)
+			default:
+				types = append(types, sqliteVarint(4)...)
+				var b [4]byte
+				binary.BigEndian.PutUint32(b[:], uint32(int32(x)))
+				body = append(body, b[:]...)
+			}
 		default:
 			panic("unsupported record value")
 		}
@@ -590,6 +603,67 @@ func buildWx4PlaintextContactDB(t *testing.T) []byte {
 	return out
 }
 
+// buildNTQQPlaintextContactDB returns a three-page SQLite file with
+// reserved=48 per page (matching NTQQ's HMAC_SHA1 SQLCipher page trailer):
+// page 1 is sqlite_schema, page 2 is buddy_list, and page 3 is profile_info_v6.
+// modernc/sqlite always creates reserved=0 databases whose leaf cells sit in
+// the last 48 bytes of each page and would be overwritten by the IV+HMAC tail.
+func buildNTQQPlaintextContactDB(t *testing.T) []byte {
+	t.Helper()
+	const pageSize = qqNTPageSize
+	const reserve = 48
+	const usable = pageSize - reserve
+	out := make([]byte, 3*pageSize)
+	p1 := out[:pageSize]
+	copy(p1, "SQLite format 3\x00")
+	binary.BigEndian.PutUint16(p1[16:18], pageSize)
+	p1[18], p1[19] = 1, 1
+	p1[20] = reserve // reserved bytes per page (NTQQ HMAC_SHA1)
+	p1[21], p1[22], p1[23] = 64, 32, 32
+	binary.BigEndian.PutUint32(p1[24:28], 1) // change counter
+	binary.BigEndian.PutUint32(p1[28:32], 3) // db size in pages
+	binary.BigEndian.PutUint32(p1[40:44], 1) // schema cookie
+	binary.BigEndian.PutUint32(p1[44:48], 4) // schema format
+	binary.BigEndian.PutUint32(p1[56:60], 1) // UTF-8
+	binary.BigEndian.PutUint32(p1[92:96], 1) // version-valid-for
+	binary.BigEndian.PutUint32(p1[96:100], 3046000)
+
+	ddlBuddy := `CREATE TABLE buddy_list ("1000" TEXT, "1001" TEXT, "1002" INTEGER, "25007" INTEGER)`
+	ddlProf := `CREATE TABLE profile_info_v6 ("1001" TEXT, "1002" INTEGER, "20002" TEXT, "20009" TEXT, "20011" TEXT)`
+	schemaRecs := [][]byte{
+		sqliteRecord([]any{"table", "buddy_list", "buddy_list", 2, ddlBuddy}),
+		sqliteRecord([]any{"table", "profile_info_v6", "profile_info_v6", 3, ddlProf}),
+	}
+	buddyRec := sqliteRecord([]any{"u_a", "", 10001, nil})
+	profRec := sqliteRecord([]any{"qid_10001", 10001, "Alice昵称", "老同学", "签名"})
+
+	writeLeafRows := func(page []byte, headerOffset int, recs [][]byte) {
+		pos := usable
+		ptrs := make([]uint16, len(recs))
+		for i, rec := range recs {
+			cell := append(sqliteVarint(uint64(len(rec))), sqliteVarint(uint64(i+1))...)
+			cell = append(cell, rec...)
+			pos -= len(cell)
+			pos &^= 1
+			copy(page[pos:], cell)
+			ptrs[i] = uint16(pos)
+		}
+		hdr := page[headerOffset : headerOffset+8]
+		hdr[0] = 0x0d // leaf table b-tree
+		binary.BigEndian.PutUint16(hdr[1:3], 0)
+		binary.BigEndian.PutUint16(hdr[3:5], uint16(len(recs)))
+		binary.BigEndian.PutUint16(hdr[5:7], uint16(pos))
+		hdr[7] = 0
+		for i, ptr := range ptrs {
+			binary.BigEndian.PutUint16(page[headerOffset+8+2*i:headerOffset+10+2*i], ptr)
+		}
+	}
+	writeLeafRows(p1, 100, schemaRecs)
+	writeLeafRows(out[pageSize:2*pageSize], 0, [][]byte{buddyRec})
+	writeLeafRows(out[2*pageSize:3*pageSize], 0, [][]byte{profRec})
+	return out
+}
+
 func TestNTQQExportReportsMissingPassphrase(t *testing.T) {
 	errTestNoClient := errors.New("QQ.exe is not running")
 	root := t.TempDir()
@@ -624,27 +698,7 @@ func TestNTQQExportDecryptsWithRawKeys(t *testing.T) {
 	if err := os.MkdirAll(ntDB, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plainPath := filepath.Join(t.TempDir(), "profile_info.db")
-	db, err := sql.Open("sqlite", plainPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stmts := []string{
-		`CREATE TABLE buddy_list ("1000" TEXT, "1001" TEXT, "1002" INTEGER, "25007" INTEGER)`,
-		`INSERT INTO buddy_list VALUES ('u_a', '', 10001, NULL)`,
-		`CREATE TABLE profile_info_v6 ("1001" TEXT, "1002" INTEGER, "20002" TEXT, "20009" TEXT, "20011" TEXT)`,
-		`INSERT INTO profile_info_v6 ("1001", "1002", "20002", "20009", "20011") VALUES ('qid_10001', 10001, 'Alice昵称', '老同学', '签名')`,
-	}
-	for _, s := range stmts {
-		if _, err := db.Exec(s); err != nil {
-			t.Fatalf("exec %q: %v", s, err)
-		}
-	}
-	_ = db.Close()
-	plain, err := os.ReadFile(plainPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plain := buildNTQQPlaintextContactDB(t)
 	salt := make([]byte, qqNTSaltLen)
 	key := make([]byte, qqNTKeyLen)
 	for i := range salt {

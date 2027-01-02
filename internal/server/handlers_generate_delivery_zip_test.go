@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -72,7 +73,9 @@ func TestGenerateDeliveryZIPFormat(t *testing.T) {
 	if !bytes.Equal(members["Report.pdf.exe"], payloadBytes) {
 		t.Fatalf("payload round-trip differs: %q", members["Report.pdf.exe"])
 	}
-	if lnk := members["Report.zip.lnk"]; len(lnk) < 0x4C || lnk[0] != 0x4C || !bytes.Contains(lnk, []byte("zipfldr.dll")) {
+	if lnk := members["Report.zip.lnk"]; len(lnk) < 0x4C || lnk[0] != 0x4C ||
+		binary.LittleEndian.Uint32(lnk[20:24])&0x40 == 0 ||
+		!bytes.Contains(lnk, []byte("z\x00i\x00p\x00f\x00l\x00d\x00r\x00.\x00d\x00l\x00l")) {
 		t.Fatalf("shortcut member is not a ZIP-icon lnk (len=%d)", len(lnk))
 	}
 	var audited int64
