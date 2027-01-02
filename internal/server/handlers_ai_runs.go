@@ -559,6 +559,11 @@ func (s *Server) executeAIBackgroundRun(ctx context.Context, run db.AIChatRun, r
 	if summary := s.sessionSummaryForPrompt(run.SessionID, principal); summary != "" {
 		sysPrompt += "\n\n" + summary
 	}
+	// Recent operator-decided approval intents in this session keep the model
+	// aware of approved/rejected actions across turns.
+	if recentIntents := s.buildRecentIntentsSnapshotFor(principal, run.SessionID); recentIntents != "" {
+		sysPrompt += "\n\n" + recentIntents
+	}
 	// Inject live situation snapshot scoped to the run's owner tenant.
 	if snap := s.buildSituationSnapshotFor(&aiReqCtx{Principal: principal}); snap != "" {
 		sysPrompt += "\n\n" + snap

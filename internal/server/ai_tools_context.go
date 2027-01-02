@@ -178,6 +178,40 @@ func (s *Server) buildSituationSnapshotFor(reqCtx *aiReqCtx) string {
 	return sb.String()
 }
 
+// buildRecentIntentsSnapshotFor summarizes the latest operator-decided tool
+// intents for one session so follow-up runs know what was already approved,
+// executed, failed, or rejected without re-proposing the same action.
+func (s *Server) buildRecentIntentsSnapshotFor(principal aiPrincipal, sessionID uint) string {
+	if s == nil || s.db == nil || sessionID == 0 || principal.UserID == 0 || !s.db.Migrator().HasTable(&db.AIExecutionIntent{}) {
+		return ""
+	}
+	var intents []db.AIExecutionIntent
+	if err := s.db.Where("session_id = ? AND tenant_id = ? AND owner_id = ? AND status IN ?",
+		sessionID, principal.TenantID, principal.UserID, []string{"executed", "failed", "rejected"}).
+		Order("decided_at DESC, updated_at DESC").Limit(5).Find(&intents).Error; err != nil || len(intents) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## Recent operator-decided tool intents\n")
+	sb.WriteString("Treat these as completed operator decisions in this session; do not re-propose identical actions unless asked.\n")
+	for i := len(intents) - 1; i >= 0; i-- {
+		it := intents[i]
+		line := fmt.Sprintf("- [%s] %s", it.Status, it.ToolName)
+		if args := strings.TrimSpace(it.ArgumentsDigest); args != "" {
+			line += " args=" + truncateStr(args, 140)
+		}
+		if res := strings.TrimSpace(it.ResultDigest); res != "" {
+			line += " -> " + truncateStr(res, 220)
+		}
+		line += "\n"
+		if sb.Len()+len(line) > 2048 {
+			break
+		}
+		sb.WriteString(line)
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
 // ── Sensitive command guard ───────────────────────────────────────────────
 
 var sensitiveCommandKeywords = map[string]bool{

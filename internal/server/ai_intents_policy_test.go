@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +146,133 @@ func TestAIIntentsListScopesToTenant(t *testing.T) {
 	unmarshalData(t, w.Body.Bytes(), &intents)
 	if len(intents) != 1 || intents[0].ID != mine.ID {
 		t.Fatalf("intents = %+v, want only the caller's tenant", intents)
+	}
+}
+
+func TestAIIntentApproveQueuesNonSensitiveTaskWhenAllowExecuteFalse(t *testing.T) {
+	s := setupToolExecServer(t)
+	if err := s.db.AutoMigrate(&db.AIChatSession{}, &db.AIChatMessage{}); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.AI.AllowExecute = false
+	s.cfg.Security.RequireApproval = false
+	me := seedAIUser(t, s, "ai-user", 1)
+	if err := s.db.Create(&db.Implant{ID: "a-win", TenantID: 1, Hostname: "WIN-01", Status: "online"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	intent := seedAIIntent(t, s, 1, "pending", "execute_command", `{"agent_id":"a-win","command":"whoami","wait_for_result":false}`, db.PermTasksWrite)
+
+	c, w := intentCtx(intent.ID, me.ID, db.RoleAdmin)
+	s.handleAIIntentApprove(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		ID        string `json:"id"`
+		Status    string `json:"status"`
+		ToolName  string `json:"tool_name"`
+		SessionID uint   `json:"session_id"`
+		TaskID    uint   `json:"task_id"`
+	}
+	unmarshalData(t, w.Body.Bytes(), &resp)
+	if resp.Status != "executed" || resp.ToolName != "execute_command" || resp.SessionID != 1 || resp.TaskID == 0 {
+		t.Fatalf("unexpected approve response: %+v (%s)", resp, w.Body.String())
+	}
+
+	var task db.Task
+	if err := s.db.First(&task, resp.TaskID).Error; err != nil {
+		t.Fatalf("queued task missing: %v", err)
+	}
+	if task.Status != "pending" {
+		t.Fatalf("approved non-sensitive task status = %q, want pending", task.Status)
+	}
+
+	var msgs []db.AIChatMessage
+	if err := s.db.Where("session_id = ? AND role = ?", 1, "tool").Find(&msgs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].ToolName != "execute_command" || !strings.Contains(msgs[0].Content, `"status":"executed"`) {
+		t.Fatalf("expected persisted tool message, got %+v", msgs)
+	}
+}
+
+func TestAIIntentApproveStillEnforcesSensitiveAndTwoManRule(t *testing.T) {
+	s := setupToolExecServer(t)
+	if err := s.db.AutoMigrate(&db.AIChatSession{}, &db.AIChatMessage{}); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.AI.AllowExecute = false
+	me := seedAIUser(t, s, "ai-user", 1)
+	if err := s.db.Create(&db.Implant{ID: "a-guard", TenantID: 1, Hostname: "WIN-GUARD", Status: "online"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Sensitive command stays pending_approval even after AI intent approval.
+	sens := seedAIIntent(t, s, 1, "pending", "execute_command", `{"agent_id":"a-guard","command":"mimikatz sekurlsa logonpasswords","wait_for_result":false}`, db.PermTasksWrite)
+	c, w := intentCtx(sens.ID, me.ID, db.RoleAdmin)
+	s.handleAIIntentApprove(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve sensitive = %d %s", w.Code, w.Body.String())
+	}
+	var sensTask db.Task
+	if err := s.db.Where("agent_id = ?", "a-guard").Order("id DESC").First(&sensTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	if sensTask.Status != TaskStatusPendingApproval {
+		t.Fatalf("sensitive command bypassed approval gate: status=%q", sensTask.Status)
+	}
+
+	// 2. Server-wide RequireApproval two-man rule still wins over ApprovedIntent.
+	s.cfg.Security.RequireApproval = true
+	twoMan := seedAIIntent(t, s, 1, "pending", "execute_command", `{"agent_id":"a-guard","command":"whoami","wait_for_result":false}`, db.PermTasksWrite)
+	c, w = intentCtx(twoMan.ID, me.ID, db.RoleAdmin)
+	s.handleAIIntentApprove(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve under two-man rule = %d %s", w.Code, w.Body.String())
+	}
+	var gatedTask db.Task
+	if err := s.db.Where("agent_id = ?", "a-guard").Order("id DESC").First(&gatedTask).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gatedTask.Status != TaskStatusPendingApproval {
+		t.Fatalf("two-man RequireApproval bypassed: status=%q", gatedTask.Status)
+	}
+}
+
+func TestAIIntentRejectPersistsToolMessageAndInjectsContext(t *testing.T) {
+	s := setupToolExecServer(t)
+	if err := s.db.AutoMigrate(&db.AIChatSession{}, &db.AIChatMessage{}); err != nil {
+		t.Fatal(err)
+	}
+	me := seedAIUser(t, s, "ai-user", 1)
+	intent := seedAIIntent(t, s, 1, "pending", "execute_command", `{"agent_id":"a-win","command":"whoami"}`, "")
+	intent.OwnerID = me.ID
+	if err := s.db.Save(&intent).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	c, w := intentCtx(intent.ID, me.ID, db.RoleAdmin)
+	s.handleAIIntentReject(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reject = %d %s", w.Code, w.Body.String())
+	}
+
+	var msgs []db.AIChatMessage
+	if err := s.db.Where("session_id = ? AND role = ?", 1, "tool").Find(&msgs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || !strings.Contains(msgs[0].Content, `"status":"rejected"`) {
+		t.Fatalf("expected persisted rejection tool message, got %+v", msgs)
+	}
+
+	owner := aiPrincipal{UserID: me.ID, Username: "ai-user", TenantID: 1, Role: db.RoleAdmin}
+	snap := s.buildRecentIntentsSnapshotFor(owner, 1)
+	if !strings.Contains(snap, "[rejected] execute_command") {
+		t.Fatalf("expected rejected intent in session prompt context, got:\n%s", snap)
+	}
+	// Cross-tenant isolation: another tenant/owner must see empty string.
+	other := aiPrincipal{UserID: me.ID, Username: "other", TenantID: 2, Role: db.RoleAdmin}
+	if leaked := s.buildRecentIntentsSnapshotFor(other, 1); leaked != "" {
+		t.Fatalf("cross-tenant intent context leaked: %q", leaked)
 	}
 }

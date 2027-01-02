@@ -148,7 +148,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		if shell == "" {
 			shell = "cmd.exe"
 		}
-		allowExec := s.aiExecutionEnabled()
+		allowExec := s.aiCanExecuteTask(reqCtx)
 		sensitive := isSensitiveCommand(ecArgs.Command)
 		status := TaskStatusPendingApproval
 		// allow_execute is a SUBSET gate: server-wide RequireApproval for
@@ -411,7 +411,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		return string(b)
 
 	case "run_macro":
-		if !s.aiExecutionEnabled() {
+		if !s.aiCanExecuteTask(reqCtx) {
 			return `{"error":"allow_execute is disabled in AI config; enable it to run macros"}`
 		}
 		var p struct {
@@ -455,7 +455,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		return string(b)
 
 	case "create_automation_rule":
-		if !s.aiExecutionEnabled() {
+		if !s.aiCanExecuteTask(reqCtx) {
 			return `{"error":"allow_execute is disabled; enable it to create automation rules"}`
 		}
 		var p struct {
@@ -608,7 +608,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		if len(p.AgentIDs) > 20 {
 			p.AgentIDs = p.AgentIDs[:20]
 		}
-		allowExec := s.aiExecutionEnabled()
+		allowExec := s.aiCanExecuteTask(reqCtx)
 		sensitive := isSensitiveCommand(p.Command)
 		status := "pending_approval"
 		// Same subset-gate as execute_command: server RequireApproval wins.
@@ -1149,7 +1149,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		return string(b)
 
 	case "create_listener":
-		if !s.aiExecutionEnabled() {
+		if !s.aiCanExecuteTask(reqCtx) {
 			return `{"error":"allow_execute is disabled in AI config; enable it to manage listeners"}`
 		}
 		var p struct {
@@ -1225,7 +1225,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		return string(b)
 
 	case "update_listener":
-		if !s.aiExecutionEnabled() {
+		if !s.aiCanExecuteTask(reqCtx) {
 			return `{"error":"allow_execute is disabled in AI config; enable it to manage listeners"}`
 		}
 		var p struct {
@@ -1302,7 +1302,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		return string(b)
 
 	case "delete_listener":
-		if !s.aiExecutionEnabled() {
+		if !s.aiCanExecuteTask(reqCtx) {
 			return `{"error":"allow_execute is disabled in AI config; enable it to manage listeners"}`
 		}
 		var p struct {
@@ -1411,7 +1411,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		}
 		// OPSEC floors apply to AI-driven sleep changes like any other entry.
 		p.Interval, p.Jitter, _ = s.clampSleepInts(p.Interval, p.Jitter)
-		allowExec := s.aiExecutionEnabled()
+		allowExec := s.aiCanExecuteTask(reqCtx)
 		status := TaskStatusPendingApproval
 		if allowExec && s.resolveInitialTaskStatus("set_sleep") == "pending" {
 			status = "pending"
@@ -1457,7 +1457,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		if !ok {
 			return `{"error":"action must be screenshot, ps, netstat, av, users, drives, services, or beacon_now"}`
 		}
-		allowExec := s.aiExecutionEnabled()
+		allowExec := s.aiCanExecuteTask(reqCtx)
 		status := TaskStatusPendingApproval
 		if allowExec && s.resolveInitialTaskStatus(taskType) == "pending" {
 			status = "pending"
@@ -1485,4 +1485,13 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 	default:
 		return `{"error":"unknown tool"}`
 	}
+}
+
+// aiCanExecuteTask reports whether the AI tool call may queue a non-sensitive
+// task directly as pending (still subject to server-wide resolveInitialTaskStatus
+// and isSensitiveCommand). An explicit human approval of an AIExecutionIntent
+// satisfies the AI-level allow_execute gate so operators do not face a double
+// approval prompt on the same command.
+func (s *Server) aiCanExecuteTask(reqCtx *aiReqCtx) bool {
+	return s.aiExecutionEnabled() || (reqCtx != nil && reqCtx.ApprovedIntent)
 }

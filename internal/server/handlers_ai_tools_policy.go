@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -311,10 +312,47 @@ func (s *Server) handleAIIntentApprove(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "failed to approve intent")
 		return
 	}
+	var taskID uint
+	if intent.TaskID != nil {
+		taskID = *intent.TaskID
+	}
+	if intent.SessionID != 0 && s.db.Migrator().HasTable(&db.AIChatMessage{}) {
+		msgFields := map[string]interface{}{
+			"intent_id": intent.ID,
+			"tool":      intent.ToolName,
+			"status":    finalStatus,
+			"arguments": intent.ArgumentsDigest,
+			"result":    summary,
+		}
+		if taskID > 0 {
+			msgFields["task_id"] = taskID
+		}
+		if msgPayload, ok := marshalJSONSafe(msgFields); ok {
+			if err := s.db.Create(&db.AIChatMessage{
+				SessionID: intent.SessionID,
+				RunID:     intent.RunID,
+				Role:      "tool",
+				ToolName:  intent.ToolName,
+				Content:   string(msgPayload),
+			}).Error; err != nil {
+				slog.Warn("AI intent approve: failed to persist tool message", "intent_id", intent.ID, "err", err)
+			}
+		}
+	}
 	s.appendAIRunEvent(intent.RunID, "tool_result", result)
 	s.finishRunIfNoPendingIntents(intent.RunID)
 	s.LogOperatorAction(c, OperatorAction{Action: "ai_intent_approve", Resource: "ai", TargetID: intent.ID, RiskLevel: intent.Risk, Details: intent.ArgumentsDigest})
-	respond(c, gin.H{"id": intent.ID, "status": finalStatus, "result": summary})
+	resp := gin.H{
+		"id":         intent.ID,
+		"status":     finalStatus,
+		"result":     summary,
+		"tool_name":  intent.ToolName,
+		"session_id": intent.SessionID,
+	}
+	if taskID > 0 {
+		resp["task_id"] = taskID
+	}
+	respond(c, resp)
 }
 
 func (s *Server) handleAIIntentReject(c *gin.Context) {
@@ -334,10 +372,33 @@ func (s *Server) handleAIIntentReject(c *gin.Context) {
 		respondError(c, http.StatusConflict, "approval intent is no longer pending")
 		return
 	}
+	if intent.SessionID != 0 && s.db.Migrator().HasTable(&db.AIChatMessage{}) {
+		if msgPayload, ok := marshalJSONSafe(map[string]interface{}{
+			"intent_id": intent.ID,
+			"tool":      intent.ToolName,
+			"status":    "rejected",
+			"arguments": intent.ArgumentsDigest,
+		}); ok {
+			if err := s.db.Create(&db.AIChatMessage{
+				SessionID: intent.SessionID,
+				RunID:     intent.RunID,
+				Role:      "tool",
+				ToolName:  intent.ToolName,
+				Content:   string(msgPayload),
+			}).Error; err != nil {
+				slog.Warn("AI intent reject: failed to persist tool message", "intent_id", intent.ID, "err", err)
+			}
+		}
+	}
 	s.appendAIRunEvent(intent.RunID, "tool_result", `{"status":"rejected"}`)
 	s.finishRunIfNoPendingIntents(intent.RunID)
 	s.LogOperatorAction(c, OperatorAction{Action: "ai_intent_reject", Resource: "ai", TargetID: intent.ID, RiskLevel: intent.Risk, Details: intent.ArgumentsDigest})
-	respond(c, gin.H{"id": intent.ID, "status": "rejected"})
+	respond(c, gin.H{
+		"id":         intent.ID,
+		"status":     "rejected",
+		"tool_name":  intent.ToolName,
+		"session_id": intent.SessionID,
+	})
 }
 
 func (s *Server) appendAIRunEvent(runID, eventType, payload string) {
