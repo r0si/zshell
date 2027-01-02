@@ -237,6 +237,10 @@ private slots:
         const QStringList selectors = {
             QStringLiteral("QLabel[navSectionLabel=\"true\"]"),
             QStringLiteral("QFrame[panel=\"subtle\"]"),
+            QStringLiteral("QFrame[panel=\"drawer\"]"),
+            QStringLiteral("QFrame[role=\"continueBanner\"]"),
+            QStringLiteral("QLabel[role=\"tokenPill\"]"),
+            QStringLiteral("QPushButton[variant=\"chip\"]"),
             QStringLiteral("QDateEdit"),
             QStringLiteral("QTabWidget[compact=\"true\"] QTabBar::tab"),
             QStringLiteral("QSplitter::handle"),

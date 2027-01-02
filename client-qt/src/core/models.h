@@ -176,6 +176,9 @@ struct AiSession {
     QString id;
     QString title;
     QString updatedAt;
+    QString profileId;
+    QString contextAgentId;
+    QString writePolicy = QStringLiteral("approval");
 
     static AiSession fromJson(const QJsonObject& obj);
     QJsonObject toJson() const;
@@ -187,6 +190,8 @@ struct AiMessage {
     QString role;
     QString content;
     QString createdAt;
+    QString toolName;
+    QString reasoning;
 
     static AiMessage fromJson(const QJsonObject& obj);
     QJsonObject toJson() const;

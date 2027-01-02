@@ -1009,6 +1009,62 @@ QFrame[role="approvalCard"] QLabel[role="sectionTitle"] {
     color: #92400E;
 }
 
+QFrame[role="continueBanner"] {
+    background-color: #EFF6FF;
+    border: 1px solid #BFDBFE;
+    border-radius: 8px;
+}
+
+QFrame[role="continueBanner"][tone="completed"] {
+    background-color: #ECFDF5;
+    border: 1px solid #A7F3D0;
+}
+
+QFrame[panel="drawer"] {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}
+
+QLabel[role="tokenPill"] {
+    background-color: #F8FAFC;
+    color: #475569;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QPushButton[variant="chip"] {
+    background-color: #F8FAFC;
+    color: #334155;
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 24px;
+}
+
+QPushButton[variant="chip"]:hover {
+    background-color: #EFF6FF;
+    border-color: #93C5FD;
+    color: #1D4ED8;
+}
+
+QPushButton[variant="chip"]:checked {
+    background-color: #DBEAFE;
+    border-color: #2563EB;
+    color: #1D4ED8;
+}
+
+QPushButton[variant="chip"]:disabled {
+    background-color: #F1F5F9;
+    color: #94A3B8;
+    border-color: #E2E8F0;
+}
+
 QLabel[role="workspaceBadge"] {
     background-color: #EFF6FF;
     color: #1D4ED8;

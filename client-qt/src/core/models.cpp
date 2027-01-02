@@ -415,6 +415,10 @@ AiSession AiSession::fromJson(const QJsonObject& obj) {
     s.id = readString(obj, {"id"});
     s.title = readString(obj, {"title"});
     s.updatedAt = readString(obj, {"updatedAt", "updated_at"});
+    s.profileId = readString(obj, {"profileId", "profile_id"});
+    s.contextAgentId = readString(obj, {"contextAgentId", "context_agent_id"});
+    const QString policy = readString(obj, {"writePolicy", "write_policy"});
+    s.writePolicy = policy.isEmpty() ? QStringLiteral("approval") : policy;
     return s;
 }
 
@@ -423,6 +427,9 @@ QJsonObject AiSession::toJson() const {
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
         {QStringLiteral("updatedAt"), updatedAt},
+        {QStringLiteral("profileId"), profileId},
+        {QStringLiteral("contextAgentId"), contextAgentId},
+        {QStringLiteral("writePolicy"), writePolicy},
     };
 }
 
@@ -432,6 +439,8 @@ AiMessage AiMessage::fromJson(const QJsonObject& obj) {
     m.role = readString(obj, {"role"});
     m.content = readString(obj, {"content"});
     m.createdAt = readString(obj, {"createdAt", "created_at"});
+    m.toolName = readString(obj, {"toolName", "tool_name"});
+    m.reasoning = readString(obj, {"reasoning"});
     return m;
 }
 
@@ -441,6 +450,8 @@ QJsonObject AiMessage::toJson() const {
         {QStringLiteral("role"), role},
         {QStringLiteral("content"), content},
         {QStringLiteral("createdAt"), createdAt},
+        {QStringLiteral("toolName"), toolName},
+        {QStringLiteral("reasoning"), reasoning},
     };
 }
 

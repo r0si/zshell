@@ -728,6 +728,39 @@ private slots:
         QVERIFY(toolLabel != nullptr);
         QCOMPARE(toolLabel->text(), QStringLiteral("run_b"));
     }
+
+    void aiModelsParseExtendedSessionAndMessageFields() {
+        const auto s = zshell::core::AiSession::fromJson(QJsonObject{
+            {QStringLiteral("id"), 12},
+            {QStringLiteral("title"), QStringLiteral("Recon")},
+            {QStringLiteral("profile_id"), 5},
+            {QStringLiteral("context_agent_id"), QStringLiteral("beacon-win-1")},
+            {QStringLiteral("write_policy"), QStringLiteral("low_risk_auto")},
+            {QStringLiteral("updated_at"), QStringLiteral("2027-01-02T00:00:00Z")},
+        });
+        QCOMPARE(s.id, QStringLiteral("12"));
+        QCOMPARE(s.profileId, QStringLiteral("5"));
+        QCOMPARE(s.contextAgentId, QStringLiteral("beacon-win-1"));
+        QCOMPARE(s.writePolicy, QStringLiteral("low_risk_auto"));
+
+        const auto fallback = zshell::core::AiSession::fromJson(QJsonObject{
+            {QStringLiteral("id"), 13},
+            {QStringLiteral("title"), QStringLiteral("Default")},
+        });
+        QCOMPARE(fallback.writePolicy, QStringLiteral("approval"));
+        QVERIFY(fallback.profileId.isEmpty());
+
+        const auto m = zshell::core::AiMessage::fromJson(QJsonObject{
+            {QStringLiteral("id"), 99},
+            {QStringLiteral("role"), QStringLiteral("tool")},
+            {QStringLiteral("tool_name"), QStringLiteral("queue_collection")},
+            {QStringLiteral("content"), QStringLiteral("{\"status\":\"executed\"}")},
+            {QStringLiteral("reasoning"), QStringLiteral("checked host first")},
+        });
+        QCOMPARE(m.id, QStringLiteral("99"));
+        QCOMPARE(m.toolName, QStringLiteral("queue_collection"));
+        QCOMPARE(m.reasoning, QStringLiteral("checked host first"));
+    }
 };
 
 QTEST_MAIN(AiConsoleTest)
