@@ -8,6 +8,7 @@
 #include <QString>
 #include <QWidget>
 
+class QCheckBox;
 class QComboBox;
 class QEvent;
 class QFrame;
@@ -46,12 +47,14 @@ public:
 
 public slots:
     void loadSessions();
+    void loadProfiles();
     void createSession(const QString& title = {});
     void selectSession(const QString& sessionId);
     void deleteSession(const QString& sessionId);
     void sendPrompt();
     void stopGeneration();
     void refreshPendingIntents();
+    void continueAfterApproval();
 
 signals:
     void toolApprovalDecided(const QString& callId, bool approved);
@@ -62,6 +65,8 @@ protected:
 private slots:
     void refreshBeaconContextList();
     void onSessionItemActivated();
+    void onTrackedTaskUpdated(const zshell::core::Task& task);
+    void onLowRiskAutoToggled(bool checked);
 
 private:
     struct PendingApproval {
@@ -70,9 +75,21 @@ private:
         QString requiredPermission;
     };
 
+    struct LiveToolStep {
+        QString id;
+        QString name;
+        QString status; // running | done | failed | pending_approval
+        QString summary;
+    };
+
     void setupUi();
     void startRunWithSession(const QString& sessionId, const QString& prompt);
     void openRunEventStream(const QString& runId);
+    void reconnectActiveRunForSession(const QString& sessionId, quint64 sessionGen);
+    void syncSessionControls(const QString& sessionId);
+    void updateTokenUsageLabel();
+    void resetTokenUsage();
+    void clearContinueBanner();
     void cleanupActiveReply();
     void setStreamingState(bool streaming);
     void renderConversation();
@@ -97,7 +114,15 @@ private:
     QPushButton* m_newSessionBtn = nullptr;
     QPushButton* m_deleteSessionBtn = nullptr;
 
-    // Center conversation + inline tool approval card
+    // Top control bar
+    QComboBox* m_profileCombo = nullptr;
+    QCheckBox* m_lowRiskAutoCheck = nullptr;
+    QCheckBox* m_disableToolsCheck = nullptr;
+    QCheckBox* m_showReasoningCheck = nullptr;
+    QLabel* m_tokenUsageLabel = nullptr;
+    QPushButton* m_drawerToggleBtn = nullptr;
+
+    // Center conversation + inline tool approval & continuation banners
     QTextBrowser* m_conversationView = nullptr;
     QFrame* m_approvalCard = nullptr;
     QLabel* m_approvalRiskLabel = nullptr;
@@ -106,6 +131,11 @@ private:
     QPlainTextEdit* m_approvalArgsView = nullptr;
     QPushButton* m_approveToolBtn = nullptr;
     QPushButton* m_rejectToolBtn = nullptr;
+
+    QFrame* m_continueBar = nullptr;
+    QLabel* m_continueStatusLabel = nullptr;
+    QPushButton* m_continueAskBtn = nullptr;
+    QPushButton* m_continueDismissBtn = nullptr;
 
     // Bottom composer
     QComboBox* m_beaconCombo = nullptr;
@@ -118,12 +148,19 @@ private:
     QList<core::AiSession> m_sessions;
     QString m_activeSessionId;
     QList<core::AiMessage> m_messages;
+    QList<LiveToolStep> m_liveToolSteps;
     QString m_streamingAssistant;
     QString m_streamingReasoning;
     QString m_activeRunId;
+    qint64 m_promptTokens = 0;
+    qint64 m_completionTokens = 0;
+    QString m_trackedApprovalTaskId;
+    QString m_trackedApprovalToolName;
     quint64 m_sessionGen = 0;
     quint64 m_viewGen = 0;
     quint64 m_sessionsLoadGen = 0;
+    quint64 m_profilesLoadGen = 0;
+    bool m_syncingSessionControls = false;
     bool m_streaming = false;
     bool m_approvalInFlight = false;
 

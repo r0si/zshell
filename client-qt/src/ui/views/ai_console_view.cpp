@@ -7,6 +7,7 @@
 #include "ui/theme/svg_icon_provider.h"
 #include "ui/theme/theme_tokens.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -83,6 +84,58 @@ QString escapeMarkdownHeading(QString text) {
     return text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
 }
 
+QString formatBlockquoteLines(const QString& text) {
+    const QString normalized = escapeMarkdownHeading(text).trimmed();
+    if (normalized.isEmpty()) {
+        return {};
+    }
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    QStringList quoted;
+    quoted.reserve(lines.size());
+    for (const QString& line : lines) {
+        quoted.append(QStringLiteral("> ") + line);
+    }
+    return quoted.join(QLatin1Char('\n'));
+}
+
+QString summarizeToolResultText(const QString& raw, int maxChars = 280) {
+    QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    QJsonParseError pe{};
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8(), &pe);
+    if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+        const QJsonObject obj = doc.object();
+        QStringList parts;
+        const QString status = obj.value(QStringLiteral("status")).toString();
+        const QString taskId = jsonIdToString(obj.value(QStringLiteral("task_id")));
+        const QString err = obj.value(QStringLiteral("error")).toString();
+        const QString msg = obj.value(QStringLiteral("message")).toString();
+        if (!status.isEmpty()) parts.append(QStringLiteral("status=%1").arg(status));
+        if (!taskId.isEmpty()) parts.append(QStringLiteral("task=#%1").arg(taskId));
+        if (!err.isEmpty()) parts.append(QStringLiteral("error=%1").arg(err));
+        if (!msg.isEmpty()) parts.append(msg);
+        if (obj.contains(QStringLiteral("result")) && obj.value(QStringLiteral("result")).isString()) {
+            const QString nested = obj.value(QStringLiteral("result")).toString().trimmed();
+            if (!nested.isEmpty()) {
+                parts.append(nested.left(180));
+            }
+        }
+        if (!parts.isEmpty()) {
+            trimmed = parts.join(QStringLiteral(" · "));
+        } else {
+            trimmed = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+        }
+    }
+    trimmed.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    trimmed.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    if (trimmed.size() > maxChars) {
+        return trimmed.left(maxChars) + QStringLiteral("…");
+    }
+    return trimmed;
+}
+
 } // namespace
 
 AiConsoleView::AiConsoleView(core::AppState* state,
@@ -98,6 +151,7 @@ AiConsoleView::AiConsoleView(core::AppState* state,
         connect(m_state, &core::AppState::beaconsReset, this, &AiConsoleView::refreshBeaconContextList);
         connect(m_state, &core::AppState::beaconUpserted, this, &AiConsoleView::refreshBeaconContextList);
         connect(m_state, &core::AppState::beaconRemoved, this, &AiConsoleView::refreshBeaconContextList);
+        connect(m_state, &core::AppState::taskUpdated, this, &AiConsoleView::onTrackedTaskUpdated);
         refreshBeaconContextList();
     }
 }
@@ -192,6 +246,60 @@ void AiConsoleView::setupUi() {
     centerCol->setContentsMargins(0, 0, 0, 0);
     centerCol->setSpacing(10);
 
+    // Top AI control bar
+    auto* controlCard = new QFrame(centerHost);
+    controlCard->setObjectName(QStringLiteral("aiControlBar"));
+    controlCard->setProperty("panel", QStringLiteral("surface"));
+    auto* controlRow = new QHBoxLayout(controlCard);
+    controlRow->setContentsMargins(10, 8, 10, 8);
+    controlRow->setSpacing(8);
+
+    auto* profileLabel = new QLabel(tr("模型:"), controlCard);
+    profileLabel->setProperty("role", QStringLiteral("secondary"));
+    controlRow->addWidget(profileLabel);
+
+    m_profileCombo = new QComboBox(controlCard);
+    m_profileCombo->setObjectName(QStringLiteral("aiProfileCombo"));
+    m_profileCombo->setMinimumWidth(130);
+    m_profileCombo->setMaximumWidth(220);
+    m_profileCombo->addItem(tr("默认配置"), QString());
+    controlRow->addWidget(m_profileCombo);
+
+    m_lowRiskAutoCheck = new QCheckBox(tr("低危自动"), controlCard);
+    m_lowRiskAutoCheck->setObjectName(QStringLiteral("aiLowRiskAutoCheck"));
+    m_lowRiskAutoCheck->setToolTip(tr("允许 AI 自动执行低危只读侦察采集（高危命令仍需人工审批）"));
+    connect(m_lowRiskAutoCheck, &QCheckBox::toggled, this, &AiConsoleView::onLowRiskAutoToggled);
+    controlRow->addWidget(m_lowRiskAutoCheck);
+
+    m_disableToolsCheck = new QCheckBox(tr("纯对话"), controlCard);
+    m_disableToolsCheck->setObjectName(QStringLiteral("aiDisableToolsCheck"));
+    m_disableToolsCheck->setToolTip(tr("本次运行禁用工具调用，仅进行纯文本对话"));
+    controlRow->addWidget(m_disableToolsCheck);
+
+    m_showReasoningCheck = new QCheckBox(tr("显示推理"), controlCard);
+    m_showReasoningCheck->setObjectName(QStringLiteral("aiShowReasoningCheck"));
+    m_showReasoningCheck->setChecked(true);
+    connect(m_showReasoningCheck, &QCheckBox::toggled, this, [this]() {
+        renderConversation();
+    });
+    controlRow->addWidget(m_showReasoningCheck);
+
+    controlRow->addStretch(1);
+
+    m_tokenUsageLabel = new QLabel(QStringLiteral("Tokens: 0 / 0"), controlCard);
+    m_tokenUsageLabel->setObjectName(QStringLiteral("aiTokenUsageLabel"));
+    m_tokenUsageLabel->setProperty("role", QStringLiteral("tokenPill"));
+    m_tokenUsageLabel->setFont(theme::Tokens::monoFont(9.0));
+    controlRow->addWidget(m_tokenUsageLabel);
+
+    m_drawerToggleBtn = new QPushButton(tr("知识库 / 附件"), controlCard);
+    m_drawerToggleBtn->setObjectName(QStringLiteral("aiDrawerToggleBtn"));
+    m_drawerToggleBtn->setProperty("variant", QStringLiteral("chip"));
+    m_drawerToggleBtn->setCheckable(true);
+    controlRow->addWidget(m_drawerToggleBtn);
+
+    centerCol->addWidget(controlCard);
+
     auto* conversationCard = new QFrame(centerHost);
     conversationCard->setObjectName(QStringLiteral("aiConversationCard"));
     conversationCard->setProperty("panel", QStringLiteral("surface"));
@@ -275,6 +383,34 @@ void AiConsoleView::setupUi() {
 
     m_approvalCard->hide();
     convLayout->addWidget(m_approvalCard);
+
+    // Post-approval continuation & async task tracking banner
+    m_continueBar = new QFrame(conversationCard);
+    m_continueBar->setObjectName(QStringLiteral("aiContinueBanner"));
+    m_continueBar->setProperty("role", QStringLiteral("continueBanner"));
+    auto* continueLayout = new QHBoxLayout(m_continueBar);
+    continueLayout->setContentsMargins(12, 8, 10, 8);
+    continueLayout->setSpacing(8);
+
+    m_continueStatusLabel = new QLabel(m_continueBar);
+    m_continueStatusLabel->setObjectName(QStringLiteral("aiContinueStatusLabel"));
+    m_continueStatusLabel->setWordWrap(true);
+    continueLayout->addWidget(m_continueStatusLabel, 1);
+
+    m_continueAskBtn = new QPushButton(tr("让 AI 继续分析"), m_continueBar);
+    m_continueAskBtn->setObjectName(QStringLiteral("aiContinueAskBtn"));
+    m_continueAskBtn->setProperty("variant", QStringLiteral("primary"));
+    connect(m_continueAskBtn, &QPushButton::clicked, this, &AiConsoleView::continueAfterApproval);
+    continueLayout->addWidget(m_continueAskBtn);
+
+    m_continueDismissBtn = new QPushButton(tr("关闭"), m_continueBar);
+    m_continueDismissBtn->setObjectName(QStringLiteral("aiContinueDismissBtn"));
+    m_continueDismissBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_continueDismissBtn, &QPushButton::clicked, this, &AiConsoleView::clearContinueBanner);
+    continueLayout->addWidget(m_continueDismissBtn);
+
+    m_continueBar->hide();
+    convLayout->addWidget(m_continueBar);
 
     centerCol->addWidget(conversationCard, 1);
 
@@ -390,14 +526,29 @@ void AiConsoleView::resetForServerSwitch() {
     ++m_viewGen;
     ++m_sessionGen;
     ++m_sessionsLoadGen;
+    ++m_profilesLoadGen;
     cleanupActiveReply();
     m_sseParser.reset();
     m_activeRunId.clear();
     m_activeSessionId.clear();
     m_sessions.clear();
     m_messages.clear();
+    m_liveToolSteps.clear();
     m_streamingAssistant.clear();
     m_streamingReasoning.clear();
+    resetTokenUsage();
+    clearContinueBanner();
+    if (m_profileCombo) {
+        m_syncingSessionControls = true;
+        m_profileCombo->clear();
+        m_profileCombo->addItem(tr("默认配置"), QString());
+        m_syncingSessionControls = false;
+    }
+    if (m_lowRiskAutoCheck) {
+        m_syncingSessionControls = true;
+        m_lowRiskAutoCheck->setChecked(false);
+        m_syncingSessionControls = false;
+    }
     if (m_sessionList) {
         m_sessionList->blockSignals(true);
         m_sessionList->clear();
@@ -407,6 +558,64 @@ void AiConsoleView::resetForServerSwitch() {
     setStreamingState(false);
     clearErrorBanner();
     renderConversation();
+}
+
+void AiConsoleView::loadProfiles() {
+    if (!m_api || !m_profileCombo) {
+        return;
+    }
+    const quint64 viewGen = m_viewGen;
+    const quint64 loadGen = ++m_profilesLoadGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->get(QStringLiteral("/api/ai/profiles"),
+               [self, viewGen, loadGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen || self->m_profilesLoadGen != loadGen ||
+                       !self->m_profileCombo || !err.isEmpty() || status < 200 || status >= 300) {
+                       return;
+                   }
+                   QJsonParseError pe{};
+                   const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+                   if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                       return;
+                   }
+                   const QJsonValue data = doc.object().value(QStringLiteral("data"));
+                   QJsonArray arr;
+                   if (data.isArray()) {
+                       arr = data.toArray();
+                   } else if (data.isObject()) {
+                       arr = data.toObject().value(QStringLiteral("profiles")).toArray();
+                   }
+                   const QString prevId = self->m_profileCombo->currentData().toString();
+                   self->m_syncingSessionControls = true;
+                   self->m_profileCombo->clear();
+                   self->m_profileCombo->addItem(tr("默认配置"), QString());
+                   for (const QJsonValue& v : arr) {
+                       if (!v.isObject()) continue;
+                       const QJsonObject obj = v.toObject();
+                       if (obj.contains(QStringLiteral("enabled")) && !obj.value(QStringLiteral("enabled")).toBool(true)) {
+                           continue;
+                       }
+                       const QString id = jsonIdToString(obj.value(QStringLiteral("id")));
+                       if (id.isEmpty()) continue;
+                       const QString name = obj.value(QStringLiteral("name")).toString();
+                       const QString model = obj.value(QStringLiteral("model")).toString();
+                       QString label = name.isEmpty() ? model : (model.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, model));
+                       if (obj.value(QStringLiteral("is_default")).toBool()) {
+                           label += tr(" [默认]");
+                       }
+                       self->m_profileCombo->addItem(label, id);
+                   }
+                   if (!prevId.isEmpty()) {
+                       const int idx = self->m_profileCombo->findData(prevId);
+                       if (idx >= 0) {
+                           self->m_profileCombo->setCurrentIndex(idx);
+                       }
+                   }
+                   self->m_syncingSessionControls = false;
+                   if (!self->m_activeSessionId.isEmpty()) {
+                       self->syncSessionControls(self->m_activeSessionId);
+                   }
+               });
 }
 
 void AiConsoleView::loadSessions() {
@@ -455,6 +664,7 @@ void AiConsoleView::loadSessions() {
                    self->m_sessionList->blockSignals(false);
                });
     refreshPendingIntents();
+    loadProfiles();
 }
 
 void AiConsoleView::createSession(const QString& title) {
@@ -470,6 +680,19 @@ void AiConsoleView::createSession(const QString& title) {
         if (!agentId.isEmpty()) {
             payload.insert(QStringLiteral("context_agent_id"), agentId);
         }
+    }
+    if (m_profileCombo) {
+        const QString pid = m_profileCombo->currentData().toString();
+        if (!pid.isEmpty()) {
+            bool okNum = false;
+            const quint64 numericPid = pid.toULongLong(&okNum);
+            if (okNum && numericPid > 0) {
+                payload.insert(QStringLiteral("profile_id"), static_cast<qint64>(numericPid));
+            }
+        }
+    }
+    if (m_lowRiskAutoCheck && m_lowRiskAutoCheck->isChecked()) {
+        payload.insert(QStringLiteral("write_policy"), QStringLiteral("low_risk_auto"));
     }
 
     const quint64 viewGen = m_viewGen;
@@ -492,9 +715,12 @@ void AiConsoleView::createSession(const QString& title) {
                         self->stopGeneration();
                         ++self->m_sessionGen;
                         self->clearPendingApprovals();
+                        self->clearContinueBanner();
+                        self->resetTokenUsage();
                         self->m_activeSessionId = created.id;
                         self->m_sessions.prepend(created);
                         self->m_messages.clear();
+                        self->m_liveToolSteps.clear();
                         self->m_streamingAssistant.clear();
                         self->m_streamingReasoning.clear();
                         self->renderConversation();
@@ -507,6 +733,97 @@ void AiConsoleView::createSession(const QString& title) {
                         self->m_sessionList->setCurrentItem(item);
                         self->m_sessionList->blockSignals(false);
                     });
+}
+
+void AiConsoleView::syncSessionControls(const QString& sessionId) {
+    m_syncingSessionControls = true;
+    for (const core::AiSession& s : m_sessions) {
+        if (s.id != sessionId) continue;
+        if (m_lowRiskAutoCheck) {
+            m_lowRiskAutoCheck->setChecked(s.writePolicy == QLatin1String("low_risk_auto"));
+        }
+        if (m_profileCombo && !s.profileId.isEmpty()) {
+            const int idx = m_profileCombo->findData(s.profileId);
+            if (idx >= 0) {
+                m_profileCombo->setCurrentIndex(idx);
+            }
+        }
+        if (m_beaconCombo && !s.contextAgentId.isEmpty()) {
+            const int idx = m_beaconCombo->findData(s.contextAgentId);
+            if (idx >= 0) {
+                m_beaconCombo->setCurrentIndex(idx);
+            }
+        }
+        break;
+    }
+    m_syncingSessionControls = false;
+}
+
+void AiConsoleView::onLowRiskAutoToggled(bool checked) {
+    if (m_syncingSessionControls || m_activeSessionId.isEmpty() || !m_api) {
+        return;
+    }
+    const QString policy = checked ? QStringLiteral("low_risk_auto") : QStringLiteral("approval");
+    for (auto& s : m_sessions) {
+        if (s.id == m_activeSessionId) {
+            s.writePolicy = policy;
+            break;
+        }
+    }
+    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_activeSessionId));
+    const quint64 viewGen = m_viewGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->putJson(QStringLiteral("/ai/sessions/%1").arg(encodedId),
+                   QJsonObject{{QStringLiteral("write_policy"), policy}},
+                   [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                       if (!self || self->m_viewGen != viewGen) return;
+                       if (!err.isEmpty() || status < 200 || status >= 300) {
+                           self->showErrorBanner(tr("更新会话写入策略失败: %1")
+                                                     .arg(extractErrorMessage(body, status, err)));
+                       }
+                   });
+}
+
+void AiConsoleView::reconnectActiveRunForSession(const QString& sessionId, quint64 sessionGen) {
+    if (!m_api || sessionId.isEmpty()) {
+        return;
+    }
+    const quint64 viewGen = m_viewGen;
+    const QString encodedSid = QString::fromLatin1(QUrl::toPercentEncoding(sessionId));
+    QPointer<AiConsoleView> self(this);
+    m_api->get(QStringLiteral("/api/ai/runs?session_id=%1&status=active").arg(encodedSid),
+               [self, sessionId, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen ||
+                       self->m_activeSessionId != sessionId || self->m_streaming ||
+                       !err.isEmpty() || status < 200 || status >= 300) {
+                       return;
+                   }
+                   QJsonParseError pe{};
+                   const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+                   if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                       return;
+                   }
+                   const QJsonValue data = doc.object().value(QStringLiteral("data"));
+                   QJsonArray arr;
+                   if (data.isArray()) {
+                       arr = data.toArray();
+                   } else if (data.isObject()) {
+                       arr = data.toObject().value(QStringLiteral("runs")).toArray();
+                   }
+                   for (const QJsonValue& v : arr) {
+                       if (!v.isObject()) continue;
+                       const QJsonObject runObj = v.toObject();
+                       const QString runStatus = runObj.value(QStringLiteral("status")).toString().trimmed().toLower();
+                       const QString runId = runObj.value(QStringLiteral("id")).toString();
+                       if (!runId.isEmpty() &&
+                           (runStatus == QLatin1String("running") || runStatus == QLatin1String("queued"))) {
+                           self->m_activeRunId = runId;
+                           self->setStreamingState(true);
+                           self->openRunEventStream(runId);
+                           return;
+                       }
+                   }
+               });
 }
 
 void AiConsoleView::onSessionItemActivated() {
@@ -527,7 +844,11 @@ void AiConsoleView::selectSession(const QString& sessionId) {
     stopGeneration();
     ++m_sessionGen;
     clearPendingApprovals();
+    clearContinueBanner();
+    resetTokenUsage();
+    m_liveToolSteps.clear();
     m_activeSessionId = sessionId;
+    syncSessionControls(sessionId);
 
     const quint64 sessionGen = m_sessionGen;
     QPointer<AiConsoleView> self(this);
@@ -558,6 +879,7 @@ void AiConsoleView::selectSession(const QString& sessionId) {
                    self->renderConversation();
                });
     refreshPendingIntents();
+    reconnectActiveRunForSession(sessionId, sessionGen);
 }
 
 void AiConsoleView::deleteSession(const QString& sessionId) {
@@ -596,8 +918,11 @@ void AiConsoleView::deleteSession(const QString& sessionId) {
                          if (self->m_activeSessionId == sessionId) {
                              ++self->m_sessionGen;
                              self->clearPendingApprovals();
+                             self->clearContinueBanner();
+                             self->resetTokenUsage();
                              self->m_activeSessionId.clear();
                              self->m_messages.clear();
+                             self->m_liveToolSteps.clear();
                              self->m_streamingAssistant.clear();
                              self->m_streamingReasoning.clear();
                              self->renderConversation();
@@ -620,6 +945,7 @@ void AiConsoleView::sendPrompt() {
     userMsg.content = prompt;
     m_messages.append(userMsg);
     m_promptEdit->clear();
+    m_liveToolSteps.clear();
     m_streamingAssistant.clear();
     m_streamingReasoning.clear();
     renderConversation();
@@ -638,6 +964,19 @@ void AiConsoleView::sendPrompt() {
             if (!agentId.isEmpty()) {
                 sessionReq.insert(QStringLiteral("context_agent_id"), agentId);
             }
+        }
+        if (m_profileCombo) {
+            const QString pid = m_profileCombo->currentData().toString();
+            if (!pid.isEmpty()) {
+                bool okPid = false;
+                const quint64 numericPid = pid.toULongLong(&okPid);
+                if (okPid && numericPid > 0) {
+                    sessionReq.insert(QStringLiteral("profile_id"), static_cast<qint64>(numericPid));
+                }
+            }
+        }
+        if (m_lowRiskAutoCheck && m_lowRiskAutoCheck->isChecked()) {
+            sessionReq.insert(QStringLiteral("write_policy"), QStringLiteral("low_risk_auto"));
         }
         QPointer<AiConsoleView> self(this);
         m_api->postJson(QStringLiteral("/ai/sessions"),
@@ -706,6 +1045,12 @@ void AiConsoleView::startRunWithSession(const QString& sessionId, const QString&
             ctxObj.insert(QStringLiteral("agent_id"), agentId);
         }
     }
+    if (m_lowRiskAutoCheck && m_lowRiskAutoCheck->isChecked()) {
+        ctxObj.insert(QStringLiteral("allow_low_risk_writes"), true);
+    }
+    if (m_disableToolsCheck && m_disableToolsCheck->isChecked()) {
+        ctxObj.insert(QStringLiteral("disable_tools"), true);
+    }
 
     QJsonObject runBody{
         {QStringLiteral("session_id"), okNum ? QJsonValue(static_cast<qint64>(numericSessionId)) : QJsonValue(sessionId)},
@@ -713,6 +1058,16 @@ void AiConsoleView::startRunWithSession(const QString& sessionId, const QString&
         {QStringLiteral("messages"), msgArray},
         {QStringLiteral("context"), ctxObj},
     };
+    if (m_profileCombo) {
+        const QString pid = m_profileCombo->currentData().toString();
+        if (!pid.isEmpty()) {
+            bool okPid = false;
+            const quint64 numericPid = pid.toULongLong(&okPid);
+            if (okPid && numericPid > 0) {
+                runBody.insert(QStringLiteral("profile_id"), static_cast<qint64>(numericPid));
+            }
+        }
+    }
 
     QPointer<AiConsoleView> self(this);
     m_api->postJson(QStringLiteral("/api/ai/runs"),
@@ -809,13 +1164,18 @@ void AiConsoleView::openRunEventStream(const QString& runId) {
             if (netErr != QNetworkReply::NoError && netErr != QNetworkReply::OperationCanceledError) {
                 self->showErrorBanner(tr("AI 事件流中断: %1 (HTTP %2)").arg(errStr).arg(httpStatus));
             }
-            if (!self->m_streamingAssistant.isEmpty()) {
+            if (!self->m_streamingAssistant.isEmpty() || !self->m_streamingReasoning.isEmpty()) {
                 core::AiMessage assistantMsg;
                 assistantMsg.role = QStringLiteral("assistant");
                 assistantMsg.content = self->m_streamingAssistant;
+                assistantMsg.reasoning = self->m_streamingReasoning;
                 self->m_messages.append(assistantMsg);
                 self->m_streamingAssistant.clear();
+                self->m_streamingReasoning.clear();
+                self->m_liveToolSteps.clear();
                 self->renderConversation();
+            } else {
+                self->m_liveToolSteps.clear();
             }
             self->setStreamingState(false);
         }
@@ -852,12 +1212,18 @@ void AiConsoleView::stopGeneration() {
         m_activeRunId.clear();
     }
 
-    if (!m_streamingAssistant.isEmpty()) {
+    if (!m_streamingAssistant.isEmpty() || !m_streamingReasoning.isEmpty()) {
         core::AiMessage partial;
         partial.role = QStringLiteral("assistant");
         partial.content = m_streamingAssistant;
+        partial.reasoning = m_streamingReasoning;
         m_messages.append(partial);
         m_streamingAssistant.clear();
+        m_streamingReasoning.clear();
+        m_liveToolSteps.clear();
+        renderConversation();
+    } else if (!m_liveToolSteps.isEmpty()) {
+        m_liveToolSteps.clear();
         renderConversation();
     }
 
@@ -914,8 +1280,23 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
 
     if (eventType == QLatin1String("ping") ||
         eventType == QLatin1String("run") ||
-        eventType == QLatin1String("thinking") ||
-        eventType == QLatin1String("usage")) {
+        eventType == QLatin1String("thinking")) {
+        return;
+    }
+
+    if (eventType == QLatin1String("usage")) {
+        QJsonParseError pe{};
+        const QJsonDocument doc = QJsonDocument::fromJson(ev.data.toUtf8(), &pe);
+        if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            const qint64 inTok = obj.value(QStringLiteral("prompt_tokens")).toInteger(
+                obj.value(QStringLiteral("input_tokens")).toInteger(0));
+            const qint64 outTok = obj.value(QStringLiteral("completion_tokens")).toInteger(
+                obj.value(QStringLiteral("output_tokens")).toInteger(0));
+            if (inTok > 0) m_promptTokens += inTok;
+            if (outTok > 0) m_completionTokens += outTok;
+            updateTokenUsageLabel();
+        }
         return;
     }
 
@@ -937,7 +1318,17 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
     }
 
     if (eventType == QLatin1String("reasoning")) {
-        m_streamingReasoning = ev.data;
+        const QString chunk = ev.data.trimmed();
+        if (!chunk.isEmpty()) {
+            if (m_streamingReasoning.isEmpty() || chunk.startsWith(m_streamingReasoning)) {
+                m_streamingReasoning = chunk;
+            } else if (!m_streamingReasoning.endsWith(chunk)) {
+                m_streamingReasoning += QStringLiteral("\n\n") + chunk;
+            }
+            if (!m_showReasoningCheck || m_showReasoningCheck->isChecked()) {
+                renderConversation();
+            }
+        }
         return;
     }
 
@@ -1010,16 +1401,36 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
     }
 
     if (eventType == QLatin1String("tool_start")) {
-        QString toolName = ev.data;
+        QString toolId;
+        QString toolName = ev.data.trimmed();
         QJsonParseError pe{};
         const QJsonDocument doc = QJsonDocument::fromJson(ev.data.toUtf8(), &pe);
         if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+            toolId = doc.object().value(QStringLiteral("id")).toString();
             const QString n = doc.object().value(QStringLiteral("name")).toString();
             if (!n.isEmpty()) toolName = n;
+        }
+        if (toolName.isEmpty()) {
+            toolName = tr("工具");
+        }
+        bool updated = false;
+        if (!toolId.isEmpty()) {
+            for (auto& step : m_liveToolSteps) {
+                if (step.id == toolId) {
+                    step.name = toolName;
+                    step.status = QStringLiteral("running");
+                    updated = true;
+                    break;
+                }
+            }
+        }
+        if (!updated) {
+            m_liveToolSteps.append({toolId, toolName, QStringLiteral("running"), {}});
         }
         if (m_streamStatusLabel) {
             m_streamStatusLabel->setText(tr("调用工具: %1").arg(toolName));
         }
+        renderConversation();
         return;
     }
 
@@ -1028,6 +1439,7 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
         const QJsonDocument doc = QJsonDocument::fromJson(ev.data.toUtf8(), &pe);
         if (pe.error == QJsonParseError::NoError && doc.isObject()) {
             const QJsonObject obj = doc.object();
+            const QString toolId = obj.value(QStringLiteral("id")).toString();
             const QString toolName = obj.value(QStringLiteral("name")).toString(tr("工具"));
             QJsonObject resultObj;
             const QJsonValue resVal = obj.value(QStringLiteral("result"));
@@ -1041,10 +1453,16 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
             }
             if (resultObj.value(QStringLiteral("status")).toString() == QLatin1String("pending_approval") ||
                 !resultObj.value(QStringLiteral("intent_id")).toString().isEmpty()) {
+                for (auto& step : m_liveToolSteps) {
+                    if ((!toolId.isEmpty() && step.id == toolId) || (toolId.isEmpty() && step.name == toolName && step.status == QLatin1String("running"))) {
+                        step.status = QStringLiteral("pending_approval");
+                        break;
+                    }
+                }
                 PendingApproval pending;
                 pending.approval.callId = resultObj.value(QStringLiteral("intent_id")).toString();
                 if (pending.approval.callId.isEmpty()) {
-                    pending.approval.callId = obj.value(QStringLiteral("id")).toString();
+                    pending.approval.callId = toolId;
                 }
                 pending.approval.toolName = resultObj.value(QStringLiteral("tool")).toString(toolName);
                 const QJsonValue argVal = resultObj.value(QStringLiteral("arguments_summary"));
@@ -1056,15 +1474,34 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
                 pending.risk = resultObj.value(QStringLiteral("risk")).toString(QStringLiteral("write"));
                 pending.requiredPermission = resultObj.value(QStringLiteral("required_permission")).toString();
                 presentToolApproval(pending);
+                renderConversation();
                 return;
+            }
+
+            const QString resultText = resVal.isObject()
+                ? QString::fromUtf8(QJsonDocument(resVal.toObject()).toJson(QJsonDocument::Compact))
+                : (resVal.isString() ? resVal.toString() : ev.data);
+            const QString compact = summarizeToolResultText(resultText);
+            const bool hasError = resultObj.contains(QStringLiteral("error"));
+            for (auto& step : m_liveToolSteps) {
+                if ((!toolId.isEmpty() && step.id == toolId) || (toolId.isEmpty() && step.name == toolName && step.status == QLatin1String("running"))) {
+                    step.status = hasError ? QStringLiteral("failed") : QStringLiteral("done");
+                    step.summary = compact;
+                    break;
+                }
             }
 
             core::AiMessage toolMsg;
             toolMsg.role = QStringLiteral("tool");
-            const QString resultText = resVal.isObject()
-                ? QString::fromUtf8(QJsonDocument(resVal.toObject()).toJson(QJsonDocument::Compact))
-                : (resVal.isString() ? resVal.toString() : ev.data);
-            toolMsg.content = QStringLiteral("[%1] %2").arg(toolName, resultText);
+            toolMsg.toolName = toolName;
+            toolMsg.content = compact.isEmpty() ? resultText.left(280) : compact;
+            m_messages.append(toolMsg);
+            renderConversation();
+        } else if (!ev.data.trimmed().isEmpty()) {
+            core::AiMessage toolMsg;
+            toolMsg.role = QStringLiteral("tool");
+            toolMsg.toolName = tr("工具");
+            toolMsg.content = ev.data.trimmed().left(280);
             m_messages.append(toolMsg);
             renderConversation();
         }
@@ -1075,26 +1512,34 @@ void AiConsoleView::handleSseEvent(const net::SseEvent& ev) {
         if (!ev.data.trimmed().isEmpty()) {
             showErrorBanner(tr("AI 错误: %1").arg(ev.data));
         }
-        if (!m_streamingAssistant.isEmpty()) {
+        if (!m_streamingAssistant.isEmpty() || !m_streamingReasoning.isEmpty()) {
             core::AiMessage partial;
             partial.role = QStringLiteral("assistant");
             partial.content = m_streamingAssistant;
+            partial.reasoning = m_streamingReasoning;
             m_messages.append(partial);
             m_streamingAssistant.clear();
+            m_streamingReasoning.clear();
+            m_liveToolSteps.clear();
             renderConversation();
+        } else {
+            m_liveToolSteps.clear();
         }
         setStreamingState(false);
         return;
     }
 
     if (eventType == QLatin1String("done")) {
-        if (!m_streamingAssistant.isEmpty()) {
+        if (!m_streamingAssistant.isEmpty() || !m_streamingReasoning.isEmpty()) {
             core::AiMessage assistantMsg;
             assistantMsg.role = QStringLiteral("assistant");
             assistantMsg.content = m_streamingAssistant;
+            assistantMsg.reasoning = m_streamingReasoning;
             m_messages.append(assistantMsg);
             m_streamingAssistant.clear();
+            m_streamingReasoning.clear();
         }
+        m_liveToolSteps.clear();
         if (!m_hasCurrentApproval && m_approvalQueue.isEmpty()) {
             m_activeRunId.clear();
         }
@@ -1185,6 +1630,7 @@ void AiConsoleView::approvePendingTool(bool approved) {
         return;
     }
     const QString callId = m_currentApproval.approval.callId;
+    const QString approvedToolName = m_currentApproval.approval.toolName;
     if (callId.isEmpty()) {
         return;
     }
@@ -1209,7 +1655,7 @@ void AiConsoleView::approvePendingTool(bool approved) {
     QPointer<AiConsoleView> self(this);
     m_api->postJson(path,
                     QJsonObject{},
-                    [self, callId, approved, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                    [self, callId, approvedToolName, approved, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
                         if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
                         self->m_approvalInFlight = false;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
@@ -1220,11 +1666,121 @@ void AiConsoleView::approvePendingTool(bool approved) {
                             return;
                         }
                         self->clearErrorBanner();
+                        const QJsonObject dataObj = unwrapDataObject(body);
+                        const QString toolName = dataObj.value(QStringLiteral("tool_name")).toString(
+                            approvedToolName.isEmpty() ? tr("工具") : approvedToolName);
+                        const QString resultStr = dataObj.value(QStringLiteral("result")).toString();
+                        const QString finalStatus = dataObj.value(QStringLiteral("status")).toString();
+                        QString taskId = jsonIdToString(dataObj.value(QStringLiteral("task_id")));
+                        QString taskStatus;
+                        if (!resultStr.isEmpty()) {
+                            QJsonParseError rpe{};
+                            const QJsonDocument rdoc = QJsonDocument::fromJson(resultStr.toUtf8(), &rpe);
+                            if (rpe.error == QJsonParseError::NoError && rdoc.isObject()) {
+                                const QJsonObject robj = rdoc.object();
+                                if (taskId.isEmpty()) {
+                                    taskId = jsonIdToString(robj.value(QStringLiteral("task_id")));
+                                }
+                                taskStatus = robj.value(QStringLiteral("status")).toString();
+                            }
+                        }
+
+                        core::AiMessage outcomeMsg;
+                        outcomeMsg.role = QStringLiteral("tool");
+                        outcomeMsg.toolName = toolName;
+                        if (approved) {
+                            const QString summary = summarizeToolResultText(resultStr);
+                            outcomeMsg.content = summary.isEmpty()
+                                ? tr("[已批准执行 · %1] %2").arg(toolName, finalStatus.isEmpty() ? tr("已提交") : finalStatus)
+                                : tr("[已批准执行 · %1] %2").arg(toolName, summary);
+                        } else {
+                            outcomeMsg.content = tr("[已拒绝执行 · %1]").arg(toolName);
+                        }
+                        self->m_messages.append(outcomeMsg);
+                        self->renderConversation();
+
+                        if (approved && self->m_continueBar && self->m_continueStatusLabel && self->m_continueAskBtn) {
+                            self->m_trackedApprovalToolName = toolName;
+                            const bool waitingAsync = !taskId.isEmpty() &&
+                                (taskStatus.isEmpty() ||
+                                 taskStatus == QLatin1String("pending") ||
+                                 taskStatus == QLatin1String("running") ||
+                                 taskStatus == QLatin1String("sent") ||
+                                 taskStatus == QLatin1String("queued"));
+                            if (waitingAsync) {
+                                self->m_trackedApprovalTaskId = taskId;
+                                theme::setStyleProperty(self->m_continueBar, "tone", QStringLiteral("waiting"));
+                                self->m_continueStatusLabel->setText(
+                                    tr("任务 #%1 (%2) 已下发，等待 Beacon 回传…").arg(taskId, toolName));
+                                self->m_continueAskBtn->setText(tr("立即让 AI 跟进"));
+                            } else {
+                                self->m_trackedApprovalTaskId.clear();
+                                theme::setStyleProperty(self->m_continueBar, "tone", QStringLiteral("completed"));
+                                self->m_continueStatusLabel->setText(
+                                    tr("工具 %1 已执行（%2），可让 AI 基于结果继续分析。")
+                                        .arg(toolName, finalStatus.isEmpty() ? tr("完成") : finalStatus));
+                                self->m_continueAskBtn->setText(tr("让 AI 继续分析"));
+                            }
+                            self->m_continueBar->show();
+                        }
+
                         if (self->m_hasCurrentApproval && self->m_currentApproval.approval.callId == callId) {
                             self->showNextPendingApprovalOrHide();
                         }
                         emit self->toolApprovalDecided(callId, approved);
                     });
+}
+
+void AiConsoleView::onTrackedTaskUpdated(const core::Task& task) {
+    if (m_trackedApprovalTaskId.isEmpty() || task.id != m_trackedApprovalTaskId ||
+        !m_continueBar || !m_continueStatusLabel || !m_continueAskBtn) {
+        return;
+    }
+    const QString st = task.status.trimmed().toLower();
+    if (st == QLatin1String("completed") || st == QLatin1String("failed")) {
+        theme::setStyleProperty(m_continueBar, "tone", QStringLiteral("completed"));
+        const QString outcomeLabel = (st == QLatin1String("completed")) ? tr("完成") : tr("失败");
+        m_continueStatusLabel->setText(
+            tr("任务 #%1 (%2) 已%3，可让 AI 分析执行结果。")
+                .arg(task.id, m_trackedApprovalToolName.isEmpty() ? task.type : m_trackedApprovalToolName, outcomeLabel));
+        m_continueAskBtn->setText(tr("让 AI 分析执行结果"));
+        m_continueBar->show();
+    }
+}
+
+void AiConsoleView::continueAfterApproval() {
+    if (m_streaming || !m_promptEdit) {
+        return;
+    }
+    const QString toolName = m_trackedApprovalToolName.isEmpty() ? tr("工具") : m_trackedApprovalToolName;
+    const QString taskId = m_trackedApprovalTaskId;
+    clearContinueBanner();
+    const QString prompt = taskId.isEmpty()
+        ? tr("请分析刚批准执行的 %1 结果，并给出下一步建议。").arg(toolName)
+        : tr("请查看并分析刚批准执行的 %1（任务 #%2）结果，并给出下一步建议。").arg(toolName, taskId);
+    m_promptEdit->setPlainText(prompt);
+    sendPrompt();
+}
+
+void AiConsoleView::clearContinueBanner() {
+    m_trackedApprovalTaskId.clear();
+    m_trackedApprovalToolName.clear();
+    if (m_continueBar) {
+        m_continueBar->hide();
+    }
+}
+
+void AiConsoleView::updateTokenUsageLabel() {
+    if (!m_tokenUsageLabel) {
+        return;
+    }
+    m_tokenUsageLabel->setText(QStringLiteral("Tokens: %1 / %2").arg(m_promptTokens).arg(m_completionTokens));
+}
+
+void AiConsoleView::resetTokenUsage() {
+    m_promptTokens = 0;
+    m_completionTokens = 0;
+    updateTokenUsageLabel();
 }
 
 QString AiConsoleView::renderedConversationText() const {
@@ -1236,23 +1792,55 @@ void AiConsoleView::renderConversation() {
         return;
     }
 
+    const bool showReasoning = !m_showReasoningCheck || m_showReasoningCheck->isChecked();
     QStringList blocks;
     for (const core::AiMessage& m : m_messages) {
         if (m.role == QLatin1String("user")) {
             blocks.append(QStringLiteral("**%1**\n\n%2")
                               .arg(tr("操作员"), escapeMarkdownHeading(m.content)));
         } else if (m.role == QLatin1String("tool")) {
-            blocks.append(QStringLiteral("> %1: `%2`")
-                              .arg(tr("工具结果"), escapeMarkdownHeading(m.content)));
+            const QString summary = summarizeToolResultText(m.content);
+            const QString display = summary.isEmpty() ? escapeMarkdownHeading(m.content) : summary;
+            if (!m.toolName.isEmpty() && !display.contains(m.toolName)) {
+                blocks.append(QStringLiteral("> **%1 · `%2`**: %3")
+                                  .arg(tr("工具"), m.toolName, display));
+            } else {
+                blocks.append(QStringLiteral("> **%1**: %2")
+                                  .arg(tr("工具结果"), display));
+            }
         } else {
-            blocks.append(QStringLiteral("**Zshell AI**\n\n%1")
-                              .arg(escapeMarkdownHeading(m.content)));
+            QString turnBlock = QStringLiteral("**Zshell AI**");
+            if (showReasoning && !m.reasoning.trimmed().isEmpty()) {
+                turnBlock += QStringLiteral("\n\n*%1*\n\n%2")
+                                 .arg(tr("推理过程"), formatBlockquoteLines(m.reasoning));
+            }
+            if (!m.content.isEmpty()) {
+                turnBlock += QStringLiteral("\n\n%1").arg(escapeMarkdownHeading(m.content));
+            }
+            blocks.append(turnBlock);
         }
     }
 
-    if (!m_streamingReasoning.isEmpty() && m_streaming) {
-        blocks.append(QStringLiteral("*%1*\n\n> %2")
-                          .arg(tr("推理中…"), escapeMarkdownHeading(m_streamingReasoning)));
+    if (!m_liveToolSteps.isEmpty()) {
+        QStringList stepLines;
+        stepLines.append(QStringLiteral("**%1**").arg(tr("工具执行进度")));
+        for (const LiveToolStep& step : m_liveToolSteps) {
+            QString tag = tr("执行中…");
+            if (step.status == QLatin1String("done")) tag = tr("已完成");
+            else if (step.status == QLatin1String("failed")) tag = tr("失败");
+            else if (step.status == QLatin1String("pending_approval")) tag = tr("待审批");
+            QString line = QStringLiteral("- `%1` · %2").arg(step.name, tag);
+            if (!step.summary.isEmpty()) {
+                line += QStringLiteral(" — ") + step.summary;
+            }
+            stepLines.append(line);
+        }
+        blocks.append(stepLines.join(QLatin1Char('\n')));
+    }
+
+    if (showReasoning && !m_streamingReasoning.trimmed().isEmpty() && m_streaming) {
+        blocks.append(QStringLiteral("*%1*\n\n%2")
+                          .arg(tr("推理中…"), formatBlockquoteLines(m_streamingReasoning)));
     }
     if (!m_streamingAssistant.isEmpty()) {
         blocks.append(QStringLiteral("**Zshell AI**\n\n%1")

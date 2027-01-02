@@ -2919,22 +2919,32 @@ private slots:
             QByteArrayLiteral("{\"success\":true,\"data\":[]}"),
             200, {}
         };
+        transport.routes[QStringLiteral("/api/ai/profiles")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":1,\"name\":\"Old Profile\",\"model\":\"m1\",\"enabled\":true}]}"),
+            200, {}
+        };
         zshell::ui::AiConsoleView aiView(&state, &transport);
         aiView.loadSessions();
         auto* aiList = aiView.findChild<QListWidget*>(QStringLiteral("aiSessionList"));
+        auto* aiProfileCombo = aiView.findChild<QComboBox*>(QStringLiteral("aiProfileCombo"));
         QVERIFY(aiList != nullptr);
+        QVERIFY(aiProfileCombo != nullptr);
         QCOMPARE(aiList->count(), 1);
+        QCOMPARE(aiProfileCombo->count(), 2);
 
         transport.deferGets = true;
         aiView.loadSessions();
-        QCOMPARE(transport.deferredGets.size(), 2);
+        QCOMPARE(transport.deferredGets.size(), 3);
         aiView.resetForServerSwitch();
         QCOMPARE(aiList->count(), 0);
+        QCOMPARE(aiProfileCombo->count(), 1);
         transport.deferGets = false;
         transport.flushDeferredGet(0);
         transport.flushDeferredGet(1);
+        transport.flushDeferredGet(2);
         transport.deferredGets.clear();
         QCOMPARE(aiList->count(), 0);
+        QCOMPARE(aiProfileCombo->count(), 1);
 
         // 5. ScreenWallView: clears cached thumbnail map on resetForServerSwitch.
         zshell::core::Beacon b;

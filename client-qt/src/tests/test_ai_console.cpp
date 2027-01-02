@@ -93,7 +93,12 @@ public:
     void putJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
         requests.append({QStringLiteral("PUT_JSON"), path, body});
         if (cb) {
-            cb(QByteArrayLiteral("{\"success\":true}"), 200, {});
+            if (routes.contains(path)) {
+                const auto& r = routes[path];
+                cb(r.body, r.status, r.error);
+            } else {
+                cb(QByteArrayLiteral("{\"success\":true,\"data\":{}}"), 200, {});
+            }
         }
     }
 
@@ -106,15 +111,33 @@ public:
                 });
                 return;
             }
-            cb(QByteArrayLiteral("{\"success\":true}"), 200, {});
+            if (routes.contains(path)) {
+                const auto& r = routes[path];
+                cb(r.body, r.status, r.error);
+            } else {
+                cb(QByteArrayLiteral("{\"success\":true}"), 200, {});
+            }
         }
     }
 
-    void postRaw(const QString& path, const QByteArray&, const QString&, zshell::net::ApiCallback cb) override {
-        requests.append({QStringLiteral("POST_RAW"), path, {}});
+    void postRaw(const QString& path, const QByteArray& data, const QString& contentType, zshell::net::ApiCallback cb) override {
+        requests.append({QStringLiteral("POST_RAW"), path, QJsonObject{
+            {QStringLiteral("content_type"), contentType},
+            {QStringLiteral("body"), QString::fromUtf8(data)},
+        }});
         if (cb) {
-            cb(QByteArrayLiteral("{\"success\":true}"), 200, {});
+            if (routes.contains(path)) {
+                const auto& r = routes[path];
+                cb(r.body, r.status, r.error);
+            } else {
+                cb(QByteArrayLiteral("{\"success\":true,\"data\":[]}"), 201, {});
+            }
         }
+    }
+
+    QNetworkReply* getStream(const QString& path) override {
+        requests.append({QStringLiteral("GET_STREAM"), path, {}});
+        return nullptr;
     }
 
     struct RouteResponse {
@@ -760,6 +783,203 @@ private slots:
         QCOMPARE(m.id, QStringLiteral("99"));
         QCOMPARE(m.toolName, QStringLiteral("queue_collection"));
         QCOMPARE(m.reasoning, QStringLiteral("checked host first"));
+    }
+
+    void profileAndModeTogglesFlowIntoRunPayload() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"sessions\":[{\"id\":10,\"title\":\"Ops\",\"write_policy\":\"approval\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/profiles")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":7,\"name\":\"DeepSeek R1\",\"provider\":\"deepseek\",\"model\":\"deepseek-reasoner\",\"enabled\":true,\"is_default\":true}]}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/10/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/runs")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":\"run-mode-1\",\"status\":\"queued\"}}"),
+            202, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        view.loadSessions();
+        view.selectSession(QStringLiteral("10"));
+
+        auto* profileCombo = view.findChild<QComboBox*>(QStringLiteral("aiProfileCombo"));
+        auto* lowRiskCheck = view.findChild<QCheckBox*>(QStringLiteral("aiLowRiskAutoCheck"));
+        auto* disableToolsCheck = view.findChild<QCheckBox*>(QStringLiteral("aiDisableToolsCheck"));
+        auto* promptEdit = view.findChild<QPlainTextEdit*>(QStringLiteral("aiPromptEdit"));
+        auto* sendBtn = view.findChild<QPushButton*>(QStringLiteral("aiSendBtn"));
+        QVERIFY(profileCombo && lowRiskCheck && disableToolsCheck && promptEdit && sendBtn);
+
+        const int idx = profileCombo->findData(QStringLiteral("7"));
+        QVERIFY2(idx >= 0, "Expected profile 7 to be loaded into aiProfileCombo");
+        profileCombo->setCurrentIndex(idx);
+
+        transport.requests.clear();
+        lowRiskCheck->setChecked(true);
+        bool sawWritePolicyPut = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("PUT_JSON") && req.path == QLatin1String("/ai/sessions/10")) {
+                if (req.jsonBody.toObject().value(QStringLiteral("write_policy")).toString() == QLatin1String("low_risk_auto")) {
+                    sawWritePolicyPut = true;
+                }
+            }
+        }
+        QVERIFY2(sawWritePolicyPut, "Expected PUT /ai/sessions/10 with write_policy=low_risk_auto");
+
+        disableToolsCheck->setChecked(true);
+        transport.requests.clear();
+        promptEdit->setPlainText(QStringLiteral("summarize findings"));
+        sendBtn->click();
+
+        bool sawRun = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") && req.path == QLatin1String("/api/ai/runs")) {
+                const QJsonObject body = req.jsonBody.toObject();
+                QCOMPARE(body.value(QStringLiteral("profile_id")).toInt(), 7);
+                const QJsonObject ctx = body.value(QStringLiteral("context")).toObject();
+                QCOMPARE(ctx.value(QStringLiteral("allow_low_risk_writes")).toBool(), true);
+                QCOMPARE(ctx.value(QStringLiteral("disable_tools")).toBool(), true);
+                sawRun = true;
+            }
+        }
+        QVERIFY(sawRun);
+    }
+
+    void reasoningTokensAndLiveToolTimelinePersistAcrossDone() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        zshell::ui::AiConsoleView view(&state, &transport);
+
+        auto* showReasoning = view.findChild<QCheckBox*>(QStringLiteral("aiShowReasoningCheck"));
+        auto* tokenLabel = view.findChild<QLabel*>(QStringLiteral("aiTokenUsageLabel"));
+        QVERIFY(showReasoning && tokenLabel);
+        showReasoning->setChecked(true);
+
+        view.handleSseEvent({QStringLiteral("progress"), QStringLiteral("{\"stage\":\"analyzing\"}"), QStringLiteral("1")});
+        view.handleSseEvent({QStringLiteral("tool_start"), QStringLiteral("{\"id\":\"tc-1\",\"name\":\"get_situation\"}"), QStringLiteral("2")});
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("get_situation")));
+
+        view.handleSseEvent({QStringLiteral("tool"), QStringLiteral("not-valid-json-payload"), QStringLiteral("3")});
+        view.handleSseEvent({QStringLiteral("tool"), QStringLiteral("{\"id\":\"tc-1\",\"name\":\"get_situation\",\"result\":\"{\\\"agents_online\\\":2}\"}"), QStringLiteral("4")});
+        view.handleSseEvent({QStringLiteral("reasoning"), QStringLiteral("First inspect active beacons before proposing recon."), QStringLiteral("5")});
+        view.handleSseEvent({QStringLiteral("usage"), QStringLiteral("{\"prompt_tokens\":120,\"completion_tokens\":45}"), QStringLiteral("6")});
+        view.handleSseEvent({QStringLiteral("text"), QStringLiteral("当前有 2 台在线主机。"), QStringLiteral("7")});
+        view.handleSseEvent({QStringLiteral("done"), QStringLiteral("ok"), QStringLiteral("8")});
+
+        QVERIFY(tokenLabel->text().contains(QStringLiteral("120")));
+        QVERIFY(tokenLabel->text().contains(QStringLiteral("45")));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("First inspect active beacons")));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("当前有 2 台在线主机。")));
+
+        showReasoning->setChecked(false);
+        QVERIFY(!view.renderedConversationText().contains(QStringLiteral("First inspect active beacons")));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("当前有 2 台在线主机。")));
+    }
+
+    void approvalDisplaysResultTracksAsyncTaskAndOffersContinue() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/api/ai/intents/intent-track-1/approve")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":\"intent-track-1\",\"status\":\"executed\",\"tool_name\":\"queue_collection\",\"session_id\":10,\"task_id\":42,\"result\":\"{\\\"task_id\\\":42,\\\"status\\\":\\\"pending\\\"}\"}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/10/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/runs")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":\"run-followup-1\",\"status\":\"queued\"}}"),
+            202, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        view.selectSession(QStringLiteral("10"));
+        view.handleSseEvent({QStringLiteral("tool_approval_required"),
+                             QStringLiteral("{\"call_id\":\"intent-track-1\",\"tool_name\":\"queue_collection\",\"arguments\":{\"action\":\"hostinfo\"}}"),
+                             QStringLiteral("1")});
+        QVERIFY(view.isToolApprovalVisible());
+
+        view.approvePendingTool(true);
+        QVERIFY(!view.isToolApprovalVisible());
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("queue_collection")));
+
+        auto* continueBanner = view.findChild<QFrame*>(QStringLiteral("aiContinueBanner"));
+        auto* continueAskBtn = view.findChild<QPushButton*>(QStringLiteral("aiContinueAskBtn"));
+        QVERIFY(continueBanner && continueAskBtn);
+        QVERIFY(!continueBanner->isHidden());
+        QCOMPARE(continueBanner->property("tone").toString(), QStringLiteral("waiting"));
+
+        state.handleWsFrame(QStringLiteral("task_update"), QJsonObject{
+            {QStringLiteral("task_id"), 42},
+            {QStringLiteral("agent_id"), QStringLiteral("b-1")},
+            {QStringLiteral("task_type"), QStringLiteral("hostinfo")},
+            {QStringLiteral("status"), QStringLiteral("completed")},
+            {QStringLiteral("output"), QStringLiteral("OS=Windows 11")},
+        });
+
+        QCOMPARE(continueBanner->property("tone").toString(), QStringLiteral("completed"));
+
+        transport.requests.clear();
+        continueAskBtn->click();
+        QVERIFY(continueBanner->isHidden());
+        bool sawFollowUpRun = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") && req.path == QLatin1String("/api/ai/runs")) {
+                sawFollowUpRun = true;
+            }
+        }
+        QVERIFY(sawFollowUpRun);
+    }
+
+    void selectSessionReconnectsActiveRunAndDropsStaleCallbacks() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions/10/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/11/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/runs?session_id=10&status=active")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":\"run-active-10\",\"status\":\"running\"}]}"),
+            200, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+
+        // 1. Active run triggers SSE stream reconnect.
+        transport.requests.clear();
+        view.selectSession(QStringLiteral("10"));
+        bool sawStream = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("GET_STREAM") &&
+                req.path == QLatin1String("/api/ai/runs/run-active-10/events")) {
+                sawStream = true;
+            }
+        }
+        QVERIFY(sawStream);
+
+        // 2. Switching to session 11 while session 10's active-run probe is in flight drops stale reconnect.
+        transport.deferGetPaths.insert(QStringLiteral("/api/ai/runs?session_id=10&status=active"));
+        view.selectSession(QStringLiteral("10"));
+        QCOMPARE(transport.deferredGets.size(), 1);
+
+        view.selectSession(QStringLiteral("11"));
+        transport.requests.clear();
+        transport.deferredGets.takeFirst().cb(
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":\"run-stale-10\",\"status\":\"running\"}]}"),
+            200, {});
+        for (const auto& req : transport.requests) {
+            QVERIFY(req.method != QLatin1String("GET_STREAM"));
+        }
     }
 };
 
