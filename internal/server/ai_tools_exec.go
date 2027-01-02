@@ -1455,7 +1455,7 @@ func (s *Server) executeToolSwitchCtx(reqCtx *aiReqCtx, name string, argsJSON st
 		}
 		taskType, ok := aiCollectionTypes[strings.ToLower(strings.TrimSpace(p.Action))]
 		if !ok {
-			return `{"error":"action must be screenshot, ps, netstat, av, users, drives, services, or beacon_now"}`
+			return `{"error":"action must be screenshot, ps, netstat, av, users, drives, services, hostinfo, window_list, privesc_check, or beacon_now"}`
 		}
 		allowExec := s.aiCanExecuteTask(reqCtx)
 		status := TaskStatusPendingApproval

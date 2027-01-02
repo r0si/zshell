@@ -30,7 +30,7 @@ Useful starting tools:
 - get_agent_detail / get_attack_surface / get_timeline: one host
 - list_credentials (no plaintext), query_ioc, get_alerts
 - get_coverage_gaps / query_bloodhound: what to do next
-- queue_collection: screenshot/ps/netstat/av/users/drives/services/beacon_now (typed, quieter than freeform shell)
+- queue_collection: screenshot/ps/netstat/av/users/drives/services/hostinfo/window_list/privesc_check/beacon_now (typed, quieter than freeform shell)
 - execute_command / set_sleep: only after the operator asks
 - task_chain: when the next step depends on an earlier result (e.g. hostinfo, then ps only if it looks interesting). Max 5 quiet typed steps, stops on failure. Sensitive types (shell/creds/persistence) are refused in a chain and still need direct operator approval.`
 

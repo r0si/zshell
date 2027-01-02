@@ -686,7 +686,7 @@ func (s *Server) buildTools() []toolDef {
 			Type: "function",
 			Function: toolFuncDef{
 				Name:        "queue_collection",
-				Description: "Queue a typed collection/recon task on an agent. action: screenshot, ps, netstat, av, users, drives, services, beacon_now. Prefer this over execute_command. Same approval rules as execute_command.",
+				Description: "Queue a typed quiet recon/collection task on an agent. action: screenshot, ps, netstat, av, users, drives, services, hostinfo, window_list, privesc_check, beacon_now. Prefer this over execute_command. Same approval rules as execute_command.",
 				Parameters: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{
@@ -696,7 +696,7 @@ func (s *Server) buildTools() []toolDef {
 						},
 						"action": map[string]string{
 							"type":        "string",
-							"description": "screenshot | ps | netstat | av | users | drives | services | beacon_now",
+							"description": "screenshot | ps | netstat | av | users | drives | services | hostinfo | window_list | privesc_check | beacon_now",
 						},
 					},
 					"required": []string{"agent_id", "action"},

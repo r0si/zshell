@@ -212,6 +212,132 @@ func (s *Server) buildRecentIntentsSnapshotFor(principal aiPrincipal, sessionID 
 	return strings.TrimRight(sb.String(), "\n")
 }
 
+// buildAgentFocusSnapshotFor renders a bounded, tenant-scoped live snapshot of
+// the Beacon bound to the active AI session so the model has immediate host,
+// alert, and recent-task context without spending extra read-only tool turns.
+func (s *Server) buildAgentFocusSnapshotFor(reqCtx *aiReqCtx, agentID string) string {
+	agentID = strings.TrimSpace(agentID)
+	if s == nil || s.db == nil || agentID == "" {
+		return ""
+	}
+	scoped := reqCtx != nil && reqCtx.Principal.UserID != 0
+	hasPermission := func(permission string) bool {
+		return !scoped || reqCtx.Principal.hasPermission(s.db, permission)
+	}
+	if !hasPermission(db.PermAgentsRead) {
+		return ""
+	}
+
+	var agent db.Implant
+	q := s.db.Where("id = ?", agentID)
+	if scoped {
+		q = q.Where("tenant_id = ?", reqCtx.Principal.TenantID)
+	}
+	if err := q.First(&agent).Error; err != nil {
+		return ""
+	}
+
+	cleanLine := func(v string, limit int) string {
+		v = strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(v), "\r", " "), "\n", " ")
+		return truncateStr(v, limit)
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("## Focused Beacon Snapshot (%s)\n", agent.ID))
+	host := cleanLine(agent.Hostname, 80)
+	if host == "" {
+		host = "unknown"
+	}
+	ip := strings.TrimSpace(agent.IP)
+	if pub := strings.TrimSpace(agent.PublicIP); pub != "" && pub != ip {
+		if ip != "" {
+			ip += " / pub " + pub
+		} else {
+			ip = pub
+		}
+	}
+	if ip == "" {
+		ip = "unknown"
+	}
+	osArch := strings.TrimSpace(agent.OS)
+	if arch := strings.TrimSpace(agent.Arch); arch != "" {
+		if osArch != "" {
+			osArch += "/" + arch
+		} else {
+			osArch = arch
+		}
+	}
+	if osArch == "" {
+		osArch = "unknown"
+	}
+	user := cleanLine(agent.Username, 80)
+	if dom := cleanLine(agent.Domain, 60); dom != "" && user != "" {
+		user = dom + `\` + user
+	} else if user == "" {
+		user = "unknown"
+	}
+	priv := fmt.Sprintf("elevated=%t", agent.Elevated)
+	if integ := cleanLine(agent.Integrity, 32); integ != "" {
+		priv += " (" + integ + ")"
+	}
+	sb.WriteString(fmt.Sprintf("- Host: %s (%s) · OS: %s · User: %s · %s\n", host, ip, osArch, user, priv))
+
+	statusLine := fmt.Sprintf("- Status: %s", agent.Status)
+	if implantIsStale(agent) {
+		statusLine += " (STALE)"
+	}
+	if !agent.LastSeen.IsZero() {
+		statusLine += " · last_seen=" + agent.LastSeen.Format(time.RFC3339)
+	}
+	if agent.CurrentInterval > 0 || agent.CurrentJitter > 0 {
+		statusLine += fmt.Sprintf(" · sleep=%ds/%d%%", agent.CurrentInterval, agent.CurrentJitter)
+	}
+	if hasPermission(db.PermOpsecRead) && s.db.Migrator().HasTable(&db.Alert{}) {
+		var activeAlerts int64
+		aq := s.db.Model(&db.Alert{}).Where("status = ?", "active")
+		if scoped {
+			aq = aq.Where("tenant_id = ?", reqCtx.Principal.TenantID)
+		}
+		if strings.TrimSpace(agent.Hostname) != "" {
+			aq = aq.Where("source = ? OR source_name = ?", agent.ID, agent.Hostname)
+		} else {
+			aq = aq.Where("source = ?", agent.ID)
+		}
+		aq.Count(&activeAlerts)
+		statusLine += fmt.Sprintf(" · active_alerts=%d", activeAlerts)
+	}
+	sb.WriteString(statusLine + "\n")
+
+	if hasPermission(db.PermTasksRead) && s.db.Migrator().HasTable(&db.Task{}) {
+		var tasks []db.Task
+		if err := s.db.Where("agent_id = ?", agent.ID).Order("id DESC").Limit(5).Find(&tasks).Error; err == nil && len(tasks) > 0 {
+			sb.WriteString("- Recent tasks (newest first):\n")
+			for _, task := range tasks {
+				line := fmt.Sprintf("  - #%d [%s/%s]", task.ID, task.Type, task.Status)
+				if cmd := cleanLine(task.Command, 80); cmd != "" {
+					line += " cmd=" + cmd
+				}
+				if errText := cleanLine(task.Error, 120); errText != "" {
+					line += " err=" + errText
+				} else if resText := cleanLine(redactSensitiveResultForAuxiliary(task.Type, task.Result), 140); resText != "" {
+					line += " out=" + resText
+				}
+				line += "\n"
+				if sb.Len()+len(line) > 2048 {
+					break
+				}
+				sb.WriteString(line)
+			}
+		}
+	}
+
+	out := strings.TrimRight(sb.String(), "\n")
+	if len(out) > 2048 {
+		out = truncateStr(out, 2045)
+	}
+	return out
+}
+
 // ── Sensitive command guard ───────────────────────────────────────────────
 
 var sensitiveCommandKeywords = map[string]bool{

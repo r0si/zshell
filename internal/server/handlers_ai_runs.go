@@ -568,6 +568,12 @@ func (s *Server) executeAIBackgroundRun(ctx context.Context, run db.AIChatRun, r
 	if snap := s.buildSituationSnapshotFor(&aiReqCtx{Principal: principal}); snap != "" {
 		sysPrompt += "\n\n" + snap
 	}
+	// Inject focused Beacon snapshot when the operator bound a context agent.
+	if focusAgent := strings.TrimSpace(req.Context.AgentID); focusAgent != "" {
+		if focus := s.buildAgentFocusSnapshotFor(&aiReqCtx{Principal: principal}, focusAgent); focus != "" {
+			sysPrompt += "\n\n" + focus
+		}
+	}
 	reqCtx := &aiReqCtx{
 		DefaultAgentID:         req.Context.AgentID,
 		Principal:              principal,

@@ -326,3 +326,38 @@ func TestAIToolListenerCRUD(t *testing.T) {
 		t.Fatalf("missing listener id = %s", out)
 	}
 }
+
+func TestQueueCollectionSupportsNewQuietReconActions(t *testing.T) {
+	s := setupToolExecServer(t)
+	s.cfg.AI.AllowExecute = true
+	seedToolExecAgent(t, s, "recon-agent", 1)
+	ctx := tenantOperatorCtx()
+
+	for _, action := range []string{"hostinfo", "window_list", "privesc_check"} {
+		out := s.executeToolSwitchCtx(ctx, "queue_collection", `{"agent_id":"recon-agent","action":"`+action+`"}`)
+		var resp struct {
+			TaskID uint   `json:"task_id"`
+			Status string `json:"status"`
+			Action string `json:"action"`
+			Error  string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &resp); err != nil {
+			t.Fatalf("decode %s: %v (%s)", action, err, out)
+		}
+		if resp.Error != "" || resp.TaskID == 0 || resp.Status != "pending" || resp.Action != action {
+			t.Fatalf("queue_collection(%s) = %+v (%s)", action, resp, out)
+		}
+		var task db.Task
+		if err := s.db.First(&task, resp.TaskID).Error; err != nil || task.Type != action {
+			t.Fatalf("persisted task for %s: task=%+v err=%v", action, task, err)
+		}
+	}
+
+	// User-data / credential-bearing collectors must remain outside low_risk_auto.
+	for _, blocked := range []string{"clipboard_get", "browser_history", "browser_steal"} {
+		out := s.executeToolSwitchCtx(ctx, "queue_collection", `{"agent_id":"recon-agent","action":"`+blocked+`"}`)
+		if !strings.Contains(out, "action must be") {
+			t.Fatalf("expected %s to be rejected from queue_collection, got %s", blocked, out)
+		}
+	}
+}

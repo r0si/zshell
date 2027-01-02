@@ -795,3 +795,66 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
+func TestBuildAgentFocusSnapshotScopedAndUTF8Safe(t *testing.T) {
+	s := setupToolExecServer(t)
+	op := seedAIUser(t, s, "focus-op", 1)
+	now := time.Now()
+	cjkHost := "财务域控主机-" + strings.Repeat("北京核心", 8)
+	if err := s.db.Create(&db.Implant{
+		ID: "a-focus-1", TenantID: 1, Hostname: cjkHost, IP: "10.10.0.15",
+		OS: "windows", Arch: "amd64", Username: "Administrator", Domain: "CORP",
+		Elevated: true, Integrity: "High", Status: "online",
+		CurrentInterval: 30, CurrentJitter: 15, LastSeen: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&db.Implant{
+		ID: "a-foreign-2", TenantID: 2, Hostname: "FOREIGN-HOST", Status: "online", LastSeen: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&db.Alert{
+		TenantID: 1, Type: "edr", Severity: "high", Title: "EDR alert",
+		Source: "a-focus-1", SourceName: cjkHost, Status: "active",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 6; i++ {
+		res := fmt.Sprintf("任务输出-%d-%s", i, strings.Repeat("中文详情记录", 60))
+		if err := s.db.Create(&db.Task{
+			TenantID: 1, AgentID: "a-focus-1", Type: "shell",
+			Command: fmt.Sprintf("cmd-%d", i), Status: "completed", Result: res,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reqCtx := &aiReqCtx{Principal: aiPrincipal{UserID: op.ID, Username: op.Username, TenantID: 1, Role: db.RoleAdmin}}
+	snap := s.buildAgentFocusSnapshotFor(reqCtx, "a-focus-1")
+	if snap == "" {
+		t.Fatal("expected non-empty focused beacon snapshot")
+	}
+	if len(snap) > 2048 {
+		t.Fatalf("snapshot exceeded 2048 bytes: len=%d", len(snap))
+	}
+	if !utf8.ValidString(snap) {
+		t.Fatalf("snapshot is not valid UTF-8: %q", snap)
+	}
+	for _, want := range []string{"Focused Beacon Snapshot (a-focus-1)", "财务域控主机", "elevated=true (High)", "active_alerts=1", "cmd-6"} {
+		if !strings.Contains(snap, want) {
+			t.Fatalf("snapshot missing %q:\n%s", want, snap)
+		}
+	}
+	if strings.Contains(snap, "cmd-1") {
+		t.Fatalf("snapshot should only include the latest 5 tasks, got:\n%s", snap)
+	}
+
+	// Cross-tenant isolation: tenant 1 must not see tenant 2's Beacon.
+	if leaked := s.buildAgentFocusSnapshotFor(reqCtx, "a-foreign-2"); leaked != "" {
+		t.Fatalf("cross-tenant beacon snapshot leaked: %q", leaked)
+	}
+	if missing := s.buildAgentFocusSnapshotFor(reqCtx, "does-not-exist"); missing != "" {
+		t.Fatalf("missing beacon snapshot = %q, want empty", missing)
+	}
+}
