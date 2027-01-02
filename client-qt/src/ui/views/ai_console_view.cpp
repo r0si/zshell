@@ -1290,15 +1290,18 @@ void AiConsoleView::branchActiveSession(const QString& title) {
         payload.insert(QStringLiteral("title"), title.trimmed());
     }
     const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
     const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_activeSessionId));
     QPointer<AiConsoleView> self(this);
     m_api->postJson(QStringLiteral("/ai/sessions/%1/branch").arg(encodedId),
                     payload,
-                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                    [self, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
                         if (!self || self->m_viewGen != viewGen) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
-                            self->showErrorBanner(tr("创建会话分支失败: %1")
-                                                      .arg(extractErrorMessage(body, status, err)));
+                            if (self->m_sessionGen == sessionGen) {
+                                self->showErrorBanner(tr("创建会话分支失败: %1")
+                                                          .arg(extractErrorMessage(body, status, err)));
+                            }
                             return;
                         }
                         self->clearErrorBanner();
@@ -1306,6 +1309,7 @@ void AiConsoleView::branchActiveSession(const QString& title) {
                         if (branched.id.isEmpty()) {
                             return;
                         }
+                        const bool stillOnOriginSession = (self->m_sessionGen == sessionGen);
                         self->m_sessions.prepend(branched);
                         if (self->m_sessionList) {
                             self->m_sessionList->blockSignals(true);
@@ -1313,11 +1317,15 @@ void AiConsoleView::branchActiveSession(const QString& title) {
                                 branched.title.isEmpty() ? tr("未命名分支") : branched.title);
                             item->setData(Qt::UserRole, branched.id);
                             self->m_sessionList->insertItem(0, item);
-                            self->m_sessionList->setCurrentItem(item);
+                            if (stillOnOriginSession) {
+                                self->m_sessionList->setCurrentItem(item);
+                            }
                             self->m_sessionList->blockSignals(false);
                             self->applySessionFilter();
                         }
-                        self->selectSession(branched.id);
+                        if (stillOnOriginSession) {
+                            self->selectSession(branched.id);
+                        }
                     });
 }
 
@@ -1477,18 +1485,20 @@ void AiConsoleView::uploadAttachmentFile(const QString& filePath) {
                        QJsonArray arr;
                        if (data.isArray()) arr = data.toArray();
                        else if (data.isObject()) arr.append(data.toObject());
+                       QSet<QString> newlyUploadedIds;
                        for (const QJsonValue& v : arr) {
                            if (!v.isObject()) continue;
                            const QJsonObject o = v.toObject();
                            const QString id = jsonIdToString(o.value(QStringLiteral("id")));
                            if (id.isEmpty()) continue;
+                           newlyUploadedIds.insert(id);
                            self->m_attachments.append({
                                id,
                                o.value(QStringLiteral("filename")).toString(id),
                                o.value(QStringLiteral("size")).toInteger(0),
                            });
                        }
-                       self->rebuildAttachmentsList();
+                       self->rebuildAttachmentsList(newlyUploadedIds);
                    });
 }
 
@@ -1589,7 +1599,7 @@ void AiConsoleView::deleteKnowledgeCollection(const QString& collectionId) {
                      });
 }
 
-void AiConsoleView::rebuildAttachmentsList() {
+void AiConsoleView::rebuildAttachmentsList(const QSet<QString>& autoCheckIds) {
     if (!m_attachmentsList) return;
     const QStringList prevChecked = selectedAttachmentIds();
     const QSet<QString> checkedSet(prevChecked.begin(), prevChecked.end());
@@ -1603,7 +1613,9 @@ void AiConsoleView::rebuildAttachmentsList() {
         auto* item = new QListWidgetItem(QStringLiteral("%1 (%2)").arg(a.filename, sizeStr), m_attachmentsList);
         item->setData(Qt::UserRole, a.id);
         item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState((!hadItems || checkedSet.contains(a.id)) ? Qt::Checked : Qt::Unchecked);
+        item->setCheckState((!hadItems || checkedSet.contains(a.id) || autoCheckIds.contains(a.id))
+                                ? Qt::Checked
+                                : Qt::Unchecked);
     }
     m_attachmentsList->blockSignals(false);
     updateDrawerBadgeCount();
@@ -1929,14 +1941,17 @@ void AiConsoleView::generatePlaybook(const QString& goal) {
 void AiConsoleView::saveLastPlaybook() {
     if (!m_api || m_lastDraftedPlaybook.isEmpty()) return;
     const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
     QPointer<AiConsoleView> self(this);
     m_api->postJson(QStringLiteral("/api/ai/save-playbook"),
                     m_lastDraftedPlaybook,
-                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                    [self, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
                         if (!self || self->m_viewGen != viewGen) return;
                         if (!err.isEmpty() || status < 200 || status >= 300) {
-                            self->showErrorBanner(tr("保存剧本失败: %1")
-                                                      .arg(extractErrorMessage(body, status, err)));
+                            if (self->m_sessionGen == sessionGen) {
+                                self->showErrorBanner(tr("保存剧本失败: %1")
+                                                          .arg(extractErrorMessage(body, status, err)));
+                            }
                             return;
                         }
                         self->clearErrorBanner();
@@ -1944,11 +1959,13 @@ void AiConsoleView::saveLastPlaybook() {
                         const QString name = saved.value(QStringLiteral("name")).toString();
                         self->m_lastDraftedPlaybook = {};
                         if (self->m_savePlaybookBtn) self->m_savePlaybookBtn->hide();
-                        core::AiMessage msg;
-                        msg.role = QStringLiteral("assistant");
-                        msg.content = tr("已将剧本 `%1` 保存为命令宏，可在任务/宏管理中按审批策略执行。").arg(name);
-                        self->m_messages.append(msg);
-                        self->renderConversation();
+                        if (self->m_sessionGen == sessionGen) {
+                            core::AiMessage msg;
+                            msg.role = QStringLiteral("assistant");
+                            msg.content = tr("已将剧本 `%1` 保存为命令宏，可在任务/宏管理中按审批策略执行。").arg(name);
+                            self->m_messages.append(msg);
+                            self->renderConversation();
+                        }
                     });
 }
 

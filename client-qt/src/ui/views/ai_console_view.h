@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
@@ -130,7 +131,7 @@ private:
     void applySessionFilter();
     void updateSessionActionButtons();
     quint64 lastPersistedMessageId() const;
-    void rebuildAttachmentsList();
+    void rebuildAttachmentsList(const QSet<QString>& autoCheckIds = {});
     void rebuildCollectionsList();
     void updateDrawerBadgeCount();
     void selectBeaconInCombo(const QString& beaconId);

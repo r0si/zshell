@@ -1103,7 +1103,7 @@ private slots:
         QCOMPARE(attList->count(), 1);
         QCOMPARE(colList->count(), 1);
 
-        // Upload a local file via multipart postRaw.
+        // Upload a local file via multipart postRaw; newly uploaded attachment must be auto-checked!
         QTemporaryDir tmpDir(
             QCoreApplication::applicationDirPath() + QStringLiteral("/ai-att-test-XXXXXX"));
         QVERIFY2(tmpDir.isValid(), qPrintable(tmpDir.errorString()));
@@ -1130,6 +1130,7 @@ private slots:
         }
         QVERIFY(sawRawUpload);
         QCOMPARE(attList->count(), 2);
+        QCOMPARE(attList->item(1)->checkState(), Qt::Checked);
 
         // Failed upload surfaces error banner without mutating existing list state.
         transport.routes[QStringLiteral("/api/ai/sessions/10/attachments")] = {
@@ -1253,6 +1254,56 @@ private slots:
             }
         }
         QVERIFY(sawSavePlaybook);
+    }
+
+    void staleBranchAndSavePlaybookCallbacksDoNotHijackActiveSession() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions/10/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[{\"id\":55,\"role\":\"assistant\",\"content\":\"Session 10 msg\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/11/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[{\"id\":66,\"role\":\"assistant\",\"content\":\"Session 11 stay here\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/10/branch")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":20,\"title\":\"Late Branch\"}}"),
+            201, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/20/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[{\"id\":70,\"role\":\"assistant\",\"content\":\"Hijacked by branch\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/generate-playbook")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"name\":\"late_pb\",\"description\":\"d\",\"steps\":[{\"command\":\"whoami\",\"shell\":\"cmd.exe\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/save-playbook")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":9,\"name\":\"late_pb\",\"steps\":1}}"),
+            200, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        view.selectSession(QStringLiteral("10"));
+        view.generatePlaybook(QStringLiteral("demo"));
+
+        transport.deferPostPaths.insert(QStringLiteral("/ai/sessions/10/branch"));
+        transport.deferPostPaths.insert(QStringLiteral("/api/ai/save-playbook"));
+        view.branchActiveSession();
+        view.saveLastPlaybook();
+        QCOMPARE(transport.deferredPosts.size(), 2);
+
+        // User switches to session 11 while branch & save-playbook are in flight.
+        view.selectSession(QStringLiteral("11"));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("Session 11 stay here")));
+
+        // Deliver late callbacks: neither may hijack session 11's conversation view.
+        transport.deferredPosts.takeFirst()();
+        transport.deferredPosts.takeFirst()();
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("Session 11 stay here")));
+        QVERIFY(!view.renderedConversationText().contains(QStringLiteral("Hijacked by branch")));
+        QVERIFY(!view.renderedConversationText().contains(QStringLiteral("late_pb")));
     }
 };
 
