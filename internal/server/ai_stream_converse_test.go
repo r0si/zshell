@@ -151,6 +151,100 @@ func TestConverseExecutesToolRound(t *testing.T) {
 	}
 }
 
+func TestConverseEmitsToolStartBeforeToolFinishes(t *testing.T) {
+	s := assistTestServer(t)
+	s.cfg.AI.AllowExecute = true
+	if err := s.db.Create(&db.Implant{
+		ID: "a-barrier", TenantID: 1, Hostname: "WIN-BARRIER", Status: "online", OS: "windows",
+	}).Error; err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	origPoll, origWait := taskPollMinInterval, taskWaitMaxDuration
+	taskPollMinInterval = 10 * time.Millisecond
+	taskWaitMaxDuration = 4 * time.Second
+	t.Cleanup(func() {
+		taskPollMinInterval = origPoll
+		taskWaitMaxDuration = origWait
+	})
+
+	srv, _ := fakeSSEProvider(t,
+		sseData(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_barrier","function":{"name":"execute_command","arguments":"{\"agent_id\":\"a-barrier\",\"command\":\"whoami\",\"wait_for_result\":true}"}}]}}]}`)+
+			sseData(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)+
+			sseData("[DONE]"),
+		sseData(`{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}`)+
+			sseData("[DONE]"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reqCtx := converseCtx()
+	reqCtx.ApprovedIntent = true
+	ch := s.converse("test-model", "sys",
+		[]chatMessage{{Role: "user", Content: "run whoami"}}, ctx, reqCtx,
+		converseOpts(srv.URL+"/v1/chat/completions"))
+
+	// tool_start must arrive BEFORE the blocked waitForTaskResult call finishes.
+	deadline := time.After(2 * time.Second)
+	sawStart := false
+	for !sawStart {
+		select {
+		case evt, ok := <-ch:
+			if !ok {
+				t.Fatal("stream closed before tool_start")
+			}
+			if evt.Type == "tool" {
+				t.Fatalf("tool result arrived before tool_start: %s", evt.Data)
+			}
+			if evt.Type == "error" {
+				t.Fatalf("unexpected error before tool_start: %s", evt.Data)
+			}
+			if evt.Type == "tool_start" {
+				if !strings.Contains(evt.Data, `"name":"execute_command"`) {
+					t.Fatalf("unexpected tool_start payload: %s", evt.Data)
+				}
+				sawStart = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for tool_start while tool execution was still blocked")
+		}
+	}
+
+	// Unblock waitForTaskResult by completing the pending task now that tool_start was observed.
+	unblocked := false
+	for i := 0; i < 100; i++ {
+		var task db.Task
+		if err := s.db.Where("agent_id = ? AND status = ?", "a-barrier", "pending").First(&task).Error; err == nil {
+			if err := s.db.Model(&db.Task{}).Where("id = ?", task.ID).Updates(map[string]interface{}{
+				"status": "completed", "result": `CORP\alice`,
+			}).Error; err != nil {
+				t.Fatalf("complete task: %v", err)
+			}
+			unblocked = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !unblocked {
+		t.Fatal("expected pending execute_command task to appear after tool_start")
+	}
+
+	rest := collectSSE(t, ch)
+	sawTool, sawDone := false, false
+	for _, evt := range rest {
+		if evt.Type == "error" {
+			t.Fatalf("unexpected error: %s", evt.Data)
+		}
+		if evt.Type == "tool" && strings.Contains(evt.Data, "alice") {
+			sawTool = true
+		}
+		if evt.Type == "done" {
+			sawDone = true
+		}
+	}
+	if !sawTool || !sawDone {
+		t.Fatalf("expected tool result and done after unblocking: tool=%v done=%v", sawTool, sawDone)
+	}
+}
+
 func TestConverseReportsProviderErrors(t *testing.T) {
 	s := assistTestServer(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

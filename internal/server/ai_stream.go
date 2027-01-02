@@ -227,6 +227,18 @@ func (s *Server) converse(model, systemPrompt string, userMessages []chatMessage
 
 				assistMsg := chatMessage{Role: "assistant", Content: content, ToolCalls: newCalls}
 				messages = append(messages, assistMsg)
+				// Emit tool_start before launching execution goroutines so the UI sees
+				// live progress immediately while slow tools (task_chain, web_search,
+				// wait_for_result commands) are still in flight.
+				for _, tc := range newCalls {
+					if payload, ok := marshalJSONSafe(map[string]string{"id": tc.ID, "name": tc.Function.Name}); ok {
+						if !send(sseEvent{"tool_start", string(payload)}) {
+							return
+						}
+					} else if !send(sseEvent{"tool_start", tc.Function.Name}) {
+						return
+					}
+				}
 				type toolOutcome struct {
 					tc     toolCall
 					result string
@@ -251,13 +263,6 @@ func (s *Server) converse(model, systemPrompt string, userMessages []chatMessage
 				for _, oc := range outcomes {
 					tc := oc.tc
 					result := oc.result
-					if payload, ok := marshalJSONSafe(map[string]string{"id": tc.ID, "name": tc.Function.Name}); ok {
-						if !send(sseEvent{"tool_start", string(payload)}) {
-							return
-						}
-					} else if !send(sseEvent{"tool_start", tc.Function.Name}) {
-						return
-					}
 					var toolResult interface{} = result
 					if json.Valid([]byte(result)) {
 						toolResult = json.RawMessage(result)
