@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QJsonObject>
+#include <QList>
+#include <QString>
 #include <QWidget>
 #include <cstdint>
 
@@ -8,8 +11,10 @@ class QComboBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
+class QTableWidget;
 
 namespace zshell::core {
 class AppState;
@@ -32,17 +37,43 @@ public:
 
 public slots:
     void refreshSettings();
+    void refreshAiProfiles();
     void resetForServerSwitch();
     void saveServerConfig();
     void saveAgentConfig();
     void saveAiConfig();
     void reloadServerConfig();
+    void createAiProfile(const QJsonObject& payload);
+    void updateAiProfile(const QString& profileId, const QJsonObject& payload);
+    void setDefaultAiProfile(const QString& profileId);
+    void testAiProfile(const QString& profileId);
+    void deleteAiProfile(const QString& profileId);
 
 private slots:
     void refreshConnectionSummary();
+    void openNewProfileDialog();
+    void openEditProfileDialog();
 
 private:
+    struct AiProfileRow {
+        QString id;
+        QString name;
+        QString provider;
+        QString model;
+        QString endpoint;
+        bool supportsReasoning = false;
+        bool supportsTools = true;
+        bool enabled = true;
+        bool isDefault = false;
+        QString lastHealthStatus;
+        QString lastHealthError;
+        qint64 lastHealthLatencyMs = 0;
+    };
+
     void setupUi();
+    void rebuildAiProfilesTable();
+    QString selectedProfileId() const;
+    const AiProfileRow* findProfileById(const QString& profileId) const;
     void showErrorBanner(const QString& message);
     void clearErrorBanner();
     void showStatusFeedback(const QString& message);
@@ -87,9 +118,23 @@ private:
     QLineEdit* m_aiEndpointEdit = nullptr;
     QLineEdit* m_aiApiKeyEdit = nullptr;
     QCheckBox* m_aiAllowExecuteCheck = nullptr;
+    QPlainTextEdit* m_aiSystemPromptEdit = nullptr;
+    QPlainTextEdit* m_aiNotesEdit = nullptr;
+    QCheckBox* m_aiAutoSummarizeCheck = nullptr;
+    QCheckBox* m_aiAutoTriageCheck = nullptr;
+    QSpinBox* m_aiAutoCooldownSpin = nullptr;
+    QSpinBox* m_aiAutoDailyLimitSpin = nullptr;
     QPushButton* m_saveAiBtn = nullptr;
-    QString m_aiSystemPrompt;
-    QString m_aiEngagementNotes;
+
+    // AI multi-profile management (/api/ai/profiles)
+    QTableWidget* m_aiProfilesTable = nullptr;
+    QPushButton* m_newProfileBtn = nullptr;
+    QPushButton* m_editProfileBtn = nullptr;
+    QPushButton* m_defaultProfileBtn = nullptr;
+    QPushButton* m_testProfileBtn = nullptr;
+    QPushButton* m_deleteProfileBtn = nullptr;
+    QList<AiProfileRow> m_aiProfiles;
+
     uint64_t m_refreshGeneration = 0;
 };
 

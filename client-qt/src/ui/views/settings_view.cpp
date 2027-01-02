@@ -7,23 +7,30 @@
 #include "ui/theme/svg_icon_provider.h"
 #include "ui/theme/theme_tokens.h"
 
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace zshell::ui {
@@ -95,6 +102,125 @@ void styleFormLabels(QFormLayout* form) {
         }
     }
 }
+
+QString jsonValueId(const QJsonValue& v) {
+    if (v.isString()) return v.toString();
+    if (v.isDouble()) return QString::number(v.toInteger());
+    return {};
+}
+
+class AiProfileEditorDialog : public QDialog {
+public:
+    explicit AiProfileEditorDialog(QWidget* parent = nullptr) : QDialog(parent) {
+        setWindowTitle(tr("AI 模型 Profile"));
+        setMinimumWidth(460);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(16, 16, 16, 16);
+        root->setSpacing(12);
+
+        auto* form = new QFormLayout();
+        m_nameEdit = new QLineEdit(this);
+        m_nameEdit->setPlaceholderText(tr("例如：DeepSeek Reasoner"));
+        form->addRow(tr("Profile 名称:"), m_nameEdit);
+
+        m_providerCombo = new QComboBox(this);
+        m_providerCombo->addItems({
+            QStringLiteral("deepseek"),
+            QStringLiteral("openai"),
+            QStringLiteral("anthropic"),
+            QStringLiteral("qianwen"),
+            QStringLiteral("zhipu"),
+            QStringLiteral("longcat"),
+            QStringLiteral("commandcode"),
+            QStringLiteral("ollama"),
+            QStringLiteral("custom"),
+        });
+        form->addRow(tr("提供方:"), m_providerCombo);
+
+        m_modelEdit = new QLineEdit(this);
+        m_modelEdit->setFont(theme::Tokens::monoFont());
+        m_modelEdit->setPlaceholderText(tr("例如：deepseek-reasoner / gpt-4o"));
+        form->addRow(tr("模型名称:"), m_modelEdit);
+
+        m_endpointEdit = new QLineEdit(this);
+        m_endpointEdit->setFont(theme::Tokens::monoFont());
+        m_endpointEdit->setPlaceholderText(tr("留空使用提供方默认地址"));
+        form->addRow(tr("Endpoint:"), m_endpointEdit);
+
+        m_apiKeyEdit = new QLineEdit(this);
+        m_apiKeyEdit->setEchoMode(QLineEdit::Password);
+        m_apiKeyEdit->setPlaceholderText(tr("新建必填；编辑留空保持原密钥"));
+        form->addRow(tr("API Key:"), m_apiKeyEdit);
+
+        m_reasoningCheck = new QCheckBox(tr("支持推理链 (Reasoning)"), this);
+        form->addRow(tr("推理能力:"), m_reasoningCheck);
+
+        m_toolsCheck = new QCheckBox(tr("支持工具调用 (Tools)"), this);
+        m_toolsCheck->setChecked(true);
+        form->addRow(tr("工具调用:"), m_toolsCheck);
+
+        m_enabledCheck = new QCheckBox(tr("启用此 Profile"), this);
+        m_enabledCheck->setChecked(true);
+        form->addRow(tr("状态:"), m_enabledCheck);
+
+        m_defaultCheck = new QCheckBox(tr("设为默认 Profile"), this);
+        form->addRow(tr("默认:"), m_defaultCheck);
+
+        root->addLayout(form);
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        root->addWidget(buttons);
+    }
+
+    void setInitialValues(const QString& name,
+                          const QString& provider,
+                          const QString& model,
+                          const QString& endpoint,
+                          bool reasoning,
+                          bool tools,
+                          bool enabled,
+                          bool isDefault) {
+        m_nameEdit->setText(name);
+        if (!provider.isEmpty()) m_providerCombo->setCurrentText(provider);
+        m_modelEdit->setText(model);
+        m_endpointEdit->setText(endpoint);
+        m_reasoningCheck->setChecked(reasoning);
+        m_toolsCheck->setChecked(tools);
+        m_enabledCheck->setChecked(enabled);
+        m_defaultCheck->setChecked(isDefault);
+    }
+
+    QJsonObject toPayload() const {
+        QJsonObject obj{
+            {QStringLiteral("name"), m_nameEdit->text().trimmed()},
+            {QStringLiteral("provider"), m_providerCombo->currentText().trimmed()},
+            {QStringLiteral("model"), m_modelEdit->text().trimmed()},
+            {QStringLiteral("endpoint"), m_endpointEdit->text().trimmed()},
+            {QStringLiteral("supports_reasoning"), m_reasoningCheck->isChecked()},
+            {QStringLiteral("supports_tools"), m_toolsCheck->isChecked()},
+            {QStringLiteral("enabled"), m_enabledCheck->isChecked()},
+            {QStringLiteral("is_default"), m_defaultCheck->isChecked()},
+        };
+        const QString key = m_apiKeyEdit->text().trimmed();
+        if (!key.isEmpty()) {
+            obj.insert(QStringLiteral("api_key"), key);
+        }
+        return obj;
+    }
+
+private:
+    QLineEdit* m_nameEdit = nullptr;
+    QComboBox* m_providerCombo = nullptr;
+    QLineEdit* m_modelEdit = nullptr;
+    QLineEdit* m_endpointEdit = nullptr;
+    QLineEdit* m_apiKeyEdit = nullptr;
+    QCheckBox* m_reasoningCheck = nullptr;
+    QCheckBox* m_toolsCheck = nullptr;
+    QCheckBox* m_enabledCheck = nullptr;
+    QCheckBox* m_defaultCheck = nullptr;
+};
 
 } // namespace
 
@@ -369,6 +495,44 @@ void SettingsView::setupUi() {
     m_aiAllowExecuteCheck = new QCheckBox(tr("允许 AI 执行非高危命令 (需后端策略允许)"), aiCard);
     aiForm->addRow(tr("执行权限:"), m_aiAllowExecuteCheck);
 
+    m_aiSystemPromptEdit = new QPlainTextEdit(aiCard);
+    m_aiSystemPromptEdit->setObjectName(QStringLiteral("settingsAiSystemPromptEdit"));
+    m_aiSystemPromptEdit->setPlaceholderText(tr("自定义 System Prompt（留空则使用内置红队运营提示词）"));
+    m_aiSystemPromptEdit->setMaximumHeight(76);
+    m_aiSystemPromptEdit->setMinimumHeight(60);
+    aiForm->addRow(tr("System Prompt:"), m_aiSystemPromptEdit);
+
+    m_aiNotesEdit = new QPlainTextEdit(aiCard);
+    m_aiNotesEdit->setObjectName(QStringLiteral("settingsAiNotesEdit"));
+    m_aiNotesEdit->setPlaceholderText(tr("行动备忘：授权范围、目标环境注意事项等"));
+    m_aiNotesEdit->setMaximumHeight(70);
+    m_aiNotesEdit->setMinimumHeight(54);
+    aiForm->addRow(tr("行动备忘:"), m_aiNotesEdit);
+
+    m_aiAutoSummarizeCheck = new QCheckBox(tr("新 Beacon 上线自动生成只读简报"), aiCard);
+    m_aiAutoSummarizeCheck->setObjectName(QStringLiteral("settingsAiAutoSummarizeCheck"));
+    aiForm->addRow(tr("Autopilot 上线:"), m_aiAutoSummarizeCheck);
+
+    m_aiAutoTriageCheck = new QCheckBox(tr("告警触发自动 AI 分诊"), aiCard);
+    m_aiAutoTriageCheck->setObjectName(QStringLiteral("settingsAiAutoTriageCheck"));
+    aiForm->addRow(tr("Autopilot 告警:"), m_aiAutoTriageCheck);
+
+    m_aiAutoCooldownSpin = new QSpinBox(aiCard);
+    m_aiAutoCooldownSpin->setObjectName(QStringLiteral("settingsAiAutoCooldownSpin"));
+    m_aiAutoCooldownSpin->setRange(0, 86400);
+    m_aiAutoCooldownSpin->setValue(300);
+    m_aiAutoCooldownSpin->setSuffix(tr(" 秒"));
+    m_aiAutoCooldownSpin->setMaximumWidth(220);
+    aiForm->addRow(tr("自动运行冷却:"), m_aiAutoCooldownSpin);
+
+    m_aiAutoDailyLimitSpin = new QSpinBox(aiCard);
+    m_aiAutoDailyLimitSpin->setObjectName(QStringLiteral("settingsAiAutoDailyLimitSpin"));
+    m_aiAutoDailyLimitSpin->setRange(0, 10000);
+    m_aiAutoDailyLimitSpin->setValue(100);
+    m_aiAutoDailyLimitSpin->setSuffix(tr(" 次/天"));
+    m_aiAutoDailyLimitSpin->setMaximumWidth(220);
+    aiForm->addRow(tr("每日自动上限:"), m_aiAutoDailyLimitSpin);
+
     aiLayout->addLayout(aiForm);
     styleFormLabels(aiForm);
 
@@ -382,6 +546,72 @@ void SettingsView::setupUi() {
     aiLayout->addLayout(aiBtnRow);
 
     cardsLayout->addWidget(aiCard);
+
+    // Card 5: AI Multi-Profile Management (/api/ai/profiles)
+    auto* profilesCard = makeCardFrame(QStringLiteral("settingsAiProfilesCard"), columnHost);
+    auto* profilesLayout = new QVBoxLayout(profilesCard);
+    profilesLayout->setContentsMargins(18, 16, 18, 16);
+    profilesLayout->setSpacing(10);
+    profilesLayout->addWidget(makeSectionTitle(tr("多模型 Profile 管理 (/api/ai/profiles)"), profilesCard));
+
+    m_aiProfilesTable = new QTableWidget(0, 6, profilesCard);
+    m_aiProfilesTable->setObjectName(QStringLiteral("settingsAiProfilesTable"));
+    m_aiProfilesTable->setHorizontalHeaderLabels({
+        tr("名称"), tr("提供方"), tr("模型"), tr("能力"), tr("健康状态 / 延迟"), tr("默认")
+    });
+    m_aiProfilesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_aiProfilesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_aiProfilesTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_aiProfilesTable->verticalHeader()->setVisible(false);
+    m_aiProfilesTable->horizontalHeader()->setStretchLastSection(true);
+    m_aiProfilesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_aiProfilesTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_aiProfilesTable->setMinimumHeight(140);
+    profilesLayout->addWidget(m_aiProfilesTable);
+
+    auto* profileBtnRow = new QHBoxLayout();
+    profileBtnRow->setSpacing(8);
+
+    m_newProfileBtn = new QPushButton(tr("新建 Profile"), profilesCard);
+    m_newProfileBtn->setObjectName(QStringLiteral("settingsAiProfileNewBtn"));
+    m_newProfileBtn->setProperty("variant", QStringLiteral("primary"));
+    connect(m_newProfileBtn, &QPushButton::clicked, this, &SettingsView::openNewProfileDialog);
+    profileBtnRow->addWidget(m_newProfileBtn);
+
+    m_editProfileBtn = new QPushButton(tr("编辑"), profilesCard);
+    m_editProfileBtn->setObjectName(QStringLiteral("settingsAiProfileEditBtn"));
+    connect(m_editProfileBtn, &QPushButton::clicked, this, &SettingsView::openEditProfileDialog);
+    profileBtnRow->addWidget(m_editProfileBtn);
+
+    m_defaultProfileBtn = new QPushButton(tr("设为默认"), profilesCard);
+    m_defaultProfileBtn->setObjectName(QStringLiteral("settingsAiProfileDefaultBtn"));
+    connect(m_defaultProfileBtn, &QPushButton::clicked, this, [this]() {
+        const QString id = selectedProfileId();
+        if (!id.isEmpty()) setDefaultAiProfile(id);
+    });
+    profileBtnRow->addWidget(m_defaultProfileBtn);
+
+    m_testProfileBtn = new QPushButton(tr("测试连通性"), profilesCard);
+    m_testProfileBtn->setObjectName(QStringLiteral("settingsAiProfileTestBtn"));
+    connect(m_testProfileBtn, &QPushButton::clicked, this, [this]() {
+        const QString id = selectedProfileId();
+        if (!id.isEmpty()) testAiProfile(id);
+    });
+    profileBtnRow->addWidget(m_testProfileBtn);
+
+    profileBtnRow->addStretch(1);
+
+    m_deleteProfileBtn = new QPushButton(tr("删除"), profilesCard);
+    m_deleteProfileBtn->setObjectName(QStringLiteral("settingsAiProfileDeleteBtn"));
+    m_deleteProfileBtn->setProperty("variant", QStringLiteral("danger"));
+    connect(m_deleteProfileBtn, &QPushButton::clicked, this, [this]() {
+        const QString id = selectedProfileId();
+        if (!id.isEmpty()) deleteAiProfile(id);
+    });
+    profileBtnRow->addWidget(m_deleteProfileBtn);
+
+    profilesLayout->addLayout(profileBtnRow);
+    cardsLayout->addWidget(profilesCard);
     cardsLayout->addStretch(1);
 
     contentOuter->addWidget(columnHost, 1);
@@ -461,8 +691,14 @@ void SettingsView::resetForServerSwitch() {
         m_aiApiKeyEdit->setPlaceholderText(tr("输入新 API Key (留空保持不变)"));
     }
     if (m_aiAllowExecuteCheck) m_aiAllowExecuteCheck->setChecked(false);
-    m_aiSystemPrompt.clear();
-    m_aiEngagementNotes.clear();
+    if (m_aiSystemPromptEdit) m_aiSystemPromptEdit->clear();
+    if (m_aiNotesEdit) m_aiNotesEdit->clear();
+    if (m_aiAutoSummarizeCheck) m_aiAutoSummarizeCheck->setChecked(false);
+    if (m_aiAutoTriageCheck) m_aiAutoTriageCheck->setChecked(false);
+    if (m_aiAutoCooldownSpin) m_aiAutoCooldownSpin->setValue(300);
+    if (m_aiAutoDailyLimitSpin) m_aiAutoDailyLimitSpin->setValue(100);
+    m_aiProfiles.clear();
+    rebuildAiProfilesTable();
     if (m_saveServerBtn) m_saveServerBtn->setEnabled(true);
     if (m_saveAgentBtn) m_saveAgentBtn->setEnabled(true);
     if (m_saveAiBtn) m_saveAiBtn->setEnabled(true);
@@ -541,12 +777,247 @@ void SettingsView::refreshSettings() {
                    self->m_aiModelEdit->setText(cfg.value(QStringLiteral("model")).toString());
                    self->m_aiEndpointEdit->setText(cfg.value(QStringLiteral("endpoint")).toString());
                    self->m_aiAllowExecuteCheck->setChecked(cfg.value(QStringLiteral("allow_execute")).toBool());
-                   self->m_aiSystemPrompt = cfg.value(QStringLiteral("system_prompt")).toString();
-                   self->m_aiEngagementNotes = cfg.value(QStringLiteral("engagement_notes")).toString();
+                   if (self->m_aiSystemPromptEdit) {
+                       self->m_aiSystemPromptEdit->setPlainText(cfg.value(QStringLiteral("system_prompt")).toString());
+                   }
+                   if (self->m_aiNotesEdit) {
+                       self->m_aiNotesEdit->setPlainText(cfg.value(QStringLiteral("engagement_notes")).toString());
+                   }
+                   if (self->m_aiAutoSummarizeCheck) {
+                       self->m_aiAutoSummarizeCheck->setChecked(cfg.value(QStringLiteral("auto_summarize_on_connect")).toBool());
+                   }
+                   if (self->m_aiAutoTriageCheck) {
+                       self->m_aiAutoTriageCheck->setChecked(cfg.value(QStringLiteral("auto_triage_alerts")).toBool());
+                   }
+                   if (self->m_aiAutoCooldownSpin && cfg.contains(QStringLiteral("auto_run_cooldown_seconds"))) {
+                       self->m_aiAutoCooldownSpin->setValue(cfg.value(QStringLiteral("auto_run_cooldown_seconds")).toInt(300));
+                   }
+                   if (self->m_aiAutoDailyLimitSpin && cfg.contains(QStringLiteral("auto_run_daily_limit"))) {
+                       self->m_aiAutoDailyLimitSpin->setValue(cfg.value(QStringLiteral("auto_run_daily_limit")).toInt(100));
+                   }
                    const bool hasKey = cfg.value(QStringLiteral("has_api_key")).toBool();
                    self->m_aiApiKeyEdit->setPlaceholderText(
                        hasKey ? tr("已配置 API Key (留空保持不变)") : tr("输入 API Key"));
                });
+
+    refreshAiProfiles();
+}
+
+void SettingsView::refreshAiProfiles() {
+    if (!m_api) return;
+    const uint64_t gen = m_refreshGeneration;
+    QPointer<SettingsView> self(this);
+    m_api->get(QStringLiteral("/api/ai/profiles"),
+               [self, gen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || gen != self->m_refreshGeneration) return;
+                   if (!err.isEmpty() || status < 200 || status >= 300) {
+                       return; // Graceful degradation on 403/404 or older servers.
+                   }
+                   QJsonParseError pe{};
+                   const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+                   if (pe.error != QJsonParseError::NoError || !doc.isObject()) return;
+                   const QJsonValue data = doc.object().value(QStringLiteral("data"));
+                   QJsonArray arr;
+                   if (data.isArray()) arr = data.toArray();
+                   else if (data.isObject()) arr = data.toObject().value(QStringLiteral("profiles")).toArray();
+
+                   self->m_aiProfiles.clear();
+                   for (const QJsonValue& v : arr) {
+                       if (!v.isObject()) continue;
+                       const QJsonObject o = v.toObject();
+                       AiProfileRow row;
+                       row.id = jsonValueId(o.value(QStringLiteral("id")));
+                       if (row.id.isEmpty()) continue;
+                       row.name = o.value(QStringLiteral("name")).toString();
+                       row.provider = o.value(QStringLiteral("provider")).toString();
+                       row.model = o.value(QStringLiteral("model")).toString();
+                       row.endpoint = o.value(QStringLiteral("endpoint")).toString();
+                       row.supportsReasoning = o.value(QStringLiteral("supports_reasoning")).toBool();
+                       row.supportsTools = o.value(QStringLiteral("supports_tools")).toBool(true);
+                       row.enabled = o.value(QStringLiteral("enabled")).toBool(true);
+                       row.isDefault = o.value(QStringLiteral("is_default")).toBool();
+                       row.lastHealthStatus = o.value(QStringLiteral("last_health_status")).toString();
+                       row.lastHealthError = o.value(QStringLiteral("last_health_error")).toString();
+                       row.lastHealthLatencyMs = o.value(QStringLiteral("last_health_latency")).toInteger(0);
+                       self->m_aiProfiles.append(row);
+                   }
+                   self->rebuildAiProfilesTable();
+               });
+}
+
+void SettingsView::rebuildAiProfilesTable() {
+    if (!m_aiProfilesTable) return;
+    m_aiProfilesTable->setRowCount(m_aiProfiles.size());
+    for (int i = 0; i < m_aiProfiles.size(); ++i) {
+        const AiProfileRow& p = m_aiProfiles.at(i);
+        QStringList caps;
+        if (p.supportsTools) caps.append(QStringLiteral("Tools"));
+        if (p.supportsReasoning) caps.append(QStringLiteral("Reasoning"));
+        if (!p.enabled) caps.append(tr("已禁用"));
+
+        QString health = p.lastHealthStatus.isEmpty() ? tr("未检测") : p.lastHealthStatus;
+        if (p.lastHealthLatencyMs > 0) {
+            health += QStringLiteral(" · %1 ms").arg(p.lastHealthLatencyMs);
+        }
+        if (!p.lastHealthError.isEmpty() && p.lastHealthStatus == QLatin1String("unhealthy")) {
+            health += QStringLiteral(" (%1)").arg(p.lastHealthError.left(48));
+        }
+
+        auto* nameItem = new QTableWidgetItem(p.name);
+        nameItem->setData(Qt::UserRole, p.id);
+        m_aiProfilesTable->setItem(i, 0, nameItem);
+        m_aiProfilesTable->setItem(i, 1, new QTableWidgetItem(p.provider));
+        m_aiProfilesTable->setItem(i, 2, new QTableWidgetItem(p.model));
+        m_aiProfilesTable->setItem(i, 3, new QTableWidgetItem(caps.join(QStringLiteral(" / "))));
+        m_aiProfilesTable->setItem(i, 4, new QTableWidgetItem(health));
+        m_aiProfilesTable->setItem(i, 5, new QTableWidgetItem(p.isDefault ? tr("默认") : QStringLiteral("-")));
+    }
+}
+
+QString SettingsView::selectedProfileId() const {
+    if (!m_aiProfilesTable) return {};
+    const int row = m_aiProfilesTable->currentRow();
+    if (row < 0 || row >= m_aiProfilesTable->rowCount()) return {};
+    auto* item = m_aiProfilesTable->item(row, 0);
+    return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+const SettingsView::AiProfileRow* SettingsView::findProfileById(const QString& profileId) const {
+    for (const auto& p : m_aiProfiles) {
+        if (p.id == profileId) return &p;
+    }
+    return nullptr;
+}
+
+void SettingsView::openNewProfileDialog() {
+    AiProfileEditorDialog dlg(this);
+    if (dlg.exec() == QDialog::Accepted) {
+        createAiProfile(dlg.toPayload());
+    }
+}
+
+void SettingsView::openEditProfileDialog() {
+    const QString id = selectedProfileId();
+    const AiProfileRow* row = findProfileById(id);
+    if (!row) return;
+    AiProfileEditorDialog dlg(this);
+    dlg.setInitialValues(row->name, row->provider, row->model, row->endpoint,
+                         row->supportsReasoning, row->supportsTools, row->enabled, row->isDefault);
+    if (dlg.exec() == QDialog::Accepted) {
+        updateAiProfile(id, dlg.toPayload());
+    }
+}
+
+void SettingsView::createAiProfile(const QJsonObject& payload) {
+    if (!m_api) return;
+    const uint64_t gen = m_refreshGeneration;
+    QPointer<SettingsView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/profiles"), payload,
+                    [self, gen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || gen != self->m_refreshGeneration) return;
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("创建 AI Profile 失败: %1")
+                                                      .arg(extractSettingsError(body, status, err)));
+                            return;
+                        }
+                        self->clearErrorBanner();
+                        self->showStatusFeedback(tr("AI Profile 已创建"));
+                        self->refreshAiProfiles();
+                    });
+}
+
+void SettingsView::updateAiProfile(const QString& profileId, const QJsonObject& payload) {
+    if (!m_api || profileId.isEmpty()) return;
+    const uint64_t gen = m_refreshGeneration;
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(profileId));
+    QPointer<SettingsView> self(this);
+    m_api->putJson(QStringLiteral("/api/ai/profiles/%1").arg(encoded), payload,
+                   [self, gen](const QByteArray& body, int status, const QString& err) {
+                       if (!self || gen != self->m_refreshGeneration) return;
+                       if (!err.isEmpty() || status < 200 || status >= 300) {
+                           self->showErrorBanner(tr("更新 AI Profile 失败: %1")
+                                                     .arg(extractSettingsError(body, status, err)));
+                           return;
+                       }
+                       self->clearErrorBanner();
+                       self->showStatusFeedback(tr("AI Profile 已更新"));
+                       self->refreshAiProfiles();
+                   });
+}
+
+void SettingsView::setDefaultAiProfile(const QString& profileId) {
+    const AiProfileRow* row = findProfileById(profileId);
+    if (!row) return;
+    QJsonObject payload{
+        {QStringLiteral("name"), row->name},
+        {QStringLiteral("provider"), row->provider},
+        {QStringLiteral("model"), row->model},
+        {QStringLiteral("endpoint"), row->endpoint},
+        {QStringLiteral("supports_reasoning"), row->supportsReasoning},
+        {QStringLiteral("supports_tools"), row->supportsTools},
+        {QStringLiteral("enabled"), row->enabled},
+        {QStringLiteral("is_default"), true},
+    };
+    updateAiProfile(profileId, payload);
+}
+
+void SettingsView::testAiProfile(const QString& profileId) {
+    if (!m_api || profileId.isEmpty()) return;
+    const uint64_t gen = m_refreshGeneration;
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(profileId));
+    QPointer<SettingsView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/profiles/%1/test").arg(encoded), QJsonObject{},
+                    [self, profileId, gen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || gen != self->m_refreshGeneration) return;
+                        const QJsonObject data = unwrapSettingsObject(body);
+                        const QString healthStatus = data.value(QStringLiteral("status")).toString(
+                            (err.isEmpty() && status >= 200 && status < 300)
+                                ? QStringLiteral("healthy")
+                                : QStringLiteral("unhealthy"));
+                        const qint64 latency = data.value(QStringLiteral("latency_ms")).toInteger(0);
+                        const QString healthErr = data.value(QStringLiteral("error")).toString(
+                            extractSettingsError(body, status, err));
+
+                        for (auto& p : self->m_aiProfiles) {
+                            if (p.id == profileId) {
+                                p.lastHealthStatus = healthStatus;
+                                p.lastHealthLatencyMs = latency;
+                                p.lastHealthError = (healthStatus == QLatin1String("healthy")) ? QString() : healthErr;
+                                break;
+                            }
+                        }
+                        self->rebuildAiProfilesTable();
+                        if (healthStatus == QLatin1String("healthy")) {
+                            self->clearErrorBanner();
+                            self->showStatusFeedback(tr("Profile 连通性测试通过 (%1 ms)").arg(latency));
+                        } else {
+                            self->showErrorBanner(tr("Profile 连通性测试失败: %1").arg(healthErr));
+                        }
+                    });
+}
+
+void SettingsView::deleteAiProfile(const QString& profileId) {
+    if (!m_api || profileId.isEmpty()) return;
+    const uint64_t gen = m_refreshGeneration;
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(profileId));
+    QPointer<SettingsView> self(this);
+    m_api->deleteReq(QStringLiteral("/api/ai/profiles/%1").arg(encoded),
+                     [self, profileId, gen](const QByteArray& body, int status, const QString& err) {
+                         if (!self || gen != self->m_refreshGeneration) return;
+                         if (!err.isEmpty() || status < 200 || status >= 300) {
+                             self->showErrorBanner(tr("删除 AI Profile 失败: %1")
+                                                       .arg(extractSettingsError(body, status, err)));
+                             return;
+                         }
+                         self->clearErrorBanner();
+                         for (int i = self->m_aiProfiles.size() - 1; i >= 0; --i) {
+                             if (self->m_aiProfiles.at(i).id == profileId) {
+                                 self->m_aiProfiles.removeAt(i);
+                             }
+                         }
+                         self->rebuildAiProfilesTable();
+                         self->showStatusFeedback(tr("AI Profile 已删除"));
+                     });
 }
 
 void SettingsView::saveServerConfig() {
@@ -613,9 +1084,13 @@ void SettingsView::saveAiConfig() {
         {QStringLiteral("model"), m_aiModelEdit->text().trimmed()},
         {QStringLiteral("endpoint"), m_aiEndpointEdit->text().trimmed()},
         {QStringLiteral("api_key"), m_aiApiKeyEdit->text().trimmed()},
-        {QStringLiteral("system_prompt"), m_aiSystemPrompt},
-        {QStringLiteral("engagement_notes"), m_aiEngagementNotes},
+        {QStringLiteral("system_prompt"), m_aiSystemPromptEdit ? m_aiSystemPromptEdit->toPlainText() : QString()},
+        {QStringLiteral("engagement_notes"), m_aiNotesEdit ? m_aiNotesEdit->toPlainText() : QString()},
         {QStringLiteral("allow_execute"), m_aiAllowExecuteCheck->isChecked()},
+        {QStringLiteral("auto_summarize_on_connect"), m_aiAutoSummarizeCheck && m_aiAutoSummarizeCheck->isChecked()},
+        {QStringLiteral("auto_triage_alerts"), m_aiAutoTriageCheck && m_aiAutoTriageCheck->isChecked()},
+        {QStringLiteral("auto_run_cooldown_seconds"), m_aiAutoCooldownSpin ? m_aiAutoCooldownSpin->value() : 300},
+        {QStringLiteral("auto_run_daily_limit"), m_aiAutoDailyLimitSpin ? m_aiAutoDailyLimitSpin->value() : 100},
     };
 
     const bool submittedApiKey = !m_aiApiKeyEdit->text().trimmed().isEmpty();
@@ -677,5 +1152,124 @@ void SettingsView::showStatusFeedback(const QString& message) {
     m_statusLabel->setText(message);
     m_statusLabel->show();
 }
+
+QString jsonValueId(const QJsonValue& v) {
+    if (v.isString()) return v.toString();
+    if (v.isDouble()) return QString::number(v.toInteger());
+    return {};
+}
+
+class AiProfileEditorDialog : public QDialog {
+public:
+    explicit AiProfileEditorDialog(QWidget* parent = nullptr) : QDialog(parent) {
+        setWindowTitle(tr("AI 模型 Profile"));
+        setMinimumWidth(460);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(16, 16, 16, 16);
+        root->setSpacing(12);
+
+        auto* form = new QFormLayout();
+        m_nameEdit = new QLineEdit(this);
+        m_nameEdit->setPlaceholderText(tr("例如：DeepSeek Reasoner"));
+        form->addRow(tr("Profile 名称:"), m_nameEdit);
+
+        m_providerCombo = new QComboBox(this);
+        m_providerCombo->addItems({
+            QStringLiteral("deepseek"),
+            QStringLiteral("openai"),
+            QStringLiteral("anthropic"),
+            QStringLiteral("qianwen"),
+            QStringLiteral("zhipu"),
+            QStringLiteral("longcat"),
+            QStringLiteral("commandcode"),
+            QStringLiteral("ollama"),
+            QStringLiteral("custom"),
+        });
+        form->addRow(tr("提供方:"), m_providerCombo);
+
+        m_modelEdit = new QLineEdit(this);
+        m_modelEdit->setFont(theme::Tokens::monoFont());
+        m_modelEdit->setPlaceholderText(tr("例如：deepseek-reasoner / gpt-4o"));
+        form->addRow(tr("模型名称:"), m_modelEdit);
+
+        m_endpointEdit = new QLineEdit(this);
+        m_endpointEdit->setFont(theme::Tokens::monoFont());
+        m_endpointEdit->setPlaceholderText(tr("留空使用提供方默认地址"));
+        form->addRow(tr("Endpoint:"), m_endpointEdit);
+
+        m_apiKeyEdit = new QLineEdit(this);
+        m_apiKeyEdit->setEchoMode(QLineEdit::Password);
+        m_apiKeyEdit->setPlaceholderText(tr("新建必填；编辑留空保持原密钥"));
+        form->addRow(tr("API Key:"), m_apiKeyEdit);
+
+        m_reasoningCheck = new QCheckBox(tr("支持推理链 (Reasoning)"), this);
+        form->addRow(tr("推理能力:"), m_reasoningCheck);
+
+        m_toolsCheck = new QCheckBox(tr("支持工具调用 (Tools)"), this);
+        m_toolsCheck->setChecked(true);
+        form->addRow(tr("工具调用:"), m_toolsCheck);
+
+        m_enabledCheck = new QCheckBox(tr("启用此 Profile"), this);
+        m_enabledCheck->setChecked(true);
+        form->addRow(tr("状态:"), m_enabledCheck);
+
+        m_defaultCheck = new QCheckBox(tr("设为默认 Profile"), this);
+        form->addRow(tr("默认:"), m_defaultCheck);
+
+        root->addLayout(form);
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        root->addWidget(buttons);
+    }
+
+    void setInitialValues(const QString& name,
+                          const QString& provider,
+                          const QString& model,
+                          const QString& endpoint,
+                          bool reasoning,
+                          bool tools,
+                          bool enabled,
+                          bool isDefault) {
+        m_nameEdit->setText(name);
+        if (!provider.isEmpty()) m_providerCombo->setCurrentText(provider);
+        m_modelEdit->setText(model);
+        m_endpointEdit->setText(endpoint);
+        m_reasoningCheck->setChecked(reasoning);
+        m_toolsCheck->setChecked(tools);
+        m_enabledCheck->setChecked(enabled);
+        m_defaultCheck->setChecked(isDefault);
+    }
+
+    QJsonObject toPayload() const {
+        QJsonObject obj{
+            {QStringLiteral("name"), m_nameEdit->text().trimmed()},
+            {QStringLiteral("provider"), m_providerCombo->currentText().trimmed()},
+            {QStringLiteral("model"), m_modelEdit->text().trimmed()},
+            {QStringLiteral("endpoint"), m_endpointEdit->text().trimmed()},
+            {QStringLiteral("supports_reasoning"), m_reasoningCheck->isChecked()},
+            {QStringLiteral("supports_tools"), m_toolsCheck->isChecked()},
+            {QStringLiteral("enabled"), m_enabledCheck->isChecked()},
+            {QStringLiteral("is_default"), m_defaultCheck->isChecked()},
+        };
+        const QString key = m_apiKeyEdit->text().trimmed();
+        if (!key.isEmpty()) {
+            obj.insert(QStringLiteral("api_key"), key);
+        }
+        return obj;
+    }
+
+private:
+    QLineEdit* m_nameEdit = nullptr;
+    QComboBox* m_providerCombo = nullptr;
+    QLineEdit* m_modelEdit = nullptr;
+    QLineEdit* m_endpointEdit = nullptr;
+    QLineEdit* m_apiKeyEdit = nullptr;
+    QCheckBox* m_reasoningCheck = nullptr;
+    QCheckBox* m_toolsCheck = nullptr;
+    QCheckBox* m_enabledCheck = nullptr;
+    QCheckBox* m_defaultCheck = nullptr;
+};
 
 } // namespace zshell::ui

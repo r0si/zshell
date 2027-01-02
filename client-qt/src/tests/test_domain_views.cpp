@@ -2793,27 +2793,35 @@ private slots:
             200, {}
         };
 
+        transport.routes[QStringLiteral("/api/ai/profiles")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":1,\"name\":\"Old Prof\",\"provider\":\"openai\",\"model\":\"gpt-4o\",\"enabled\":true}]}"),
+            200, {}
+        };
+
         zshell::ui::SettingsView view(&state, &transport);
         auto* logLevel = view.findChild<QComboBox*>(QStringLiteral("settingsLogLevelCombo"));
         auto* aiProvider = view.findChild<QComboBox*>(QStringLiteral("settingsAiProviderCombo"));
-        QVERIFY(logLevel && aiProvider);
+        auto* profilesTable = view.findChild<QTableWidget*>(QStringLiteral("settingsAiProfilesTable"));
+        QVERIFY(logLevel && aiProvider && profilesTable);
 
         // Start a refresh with deferred responses (simulating slow Server A).
         transport.deferGets = true;
         view.refreshSettings();
-        QCOMPARE(transport.deferredGets.size(), 2);
+        QCOMPARE(transport.deferredGets.size(), 3);
 
         // Switch server before Server A responds.
         view.resetForServerSwitch();
 
-        // Now deliver Server A's stale /settings and /ai responses.
+        // Now deliver Server A's stale /settings, /ai, and /api/ai/profiles responses.
         transport.deferGets = false;
         transport.flushDeferredGet(0);
         transport.flushDeferredGet(1);
+        transport.flushDeferredGet(2);
 
-        // Stale Server A values must NOT overwrite the reset form or hidden AI prompt.
+        // Stale Server A values must NOT overwrite the reset form or profiles table.
         QCOMPARE(logLevel->currentText(), QStringLiteral("info"));
         QCOMPARE(aiProvider->currentText(), QStringLiteral("deepseek"));
+        QCOMPARE(profilesTable->rowCount(), 0);
 
         // Saving AI config after reset must NOT leak Server A's system_prompt.
         transport.routes[QStringLiteral("/ai/config")] = {
@@ -3069,12 +3077,14 @@ private slots:
         QCOMPARE(aiProviderCombo->currentIndex(), 0);
         // Verify spinboxes and checkboxes reset to defaults (no Server A leakage).
         const auto spins = view.findChildren<QSpinBox*>();
-        QCOMPARE(spins.size(), 5);
+        QCOMPARE(spins.size(), 7);
         QCOMPARE(spins.at(0)->value(), 60);
         QCOMPARE(spins.at(1)->value(), 24);
         QCOMPARE(spins.at(2)->value(), 30);
         QCOMPARE(spins.at(3)->value(), 5);
         QCOMPARE(spins.at(4)->value(), 10);
+        QCOMPARE(spins.at(5)->value(), 300);
+        QCOMPARE(spins.at(6)->value(), 100);
         const auto checks = view.findChildren<QCheckBox*>();
         for (QCheckBox* cb : checks) {
             QVERIFY(!cb->isChecked());
@@ -3415,6 +3425,131 @@ private slots:
                  qPrintable(QStringLiteral("PayloadDialog min height too large: %1").arg(dlg.minimumSizeHint().height())));
         QVERIFY2(dlg.minimumSizeHint().width() <= 760,
                  qPrintable(QStringLiteral("PayloadDialog min width too large: %1").arg(dlg.minimumSizeHint().width())));
+    }
+
+    void settingsViewManagesAutopilotAndMultiProfiles() {
+        zshell::core::AppState state;
+        MockTransport transport;
+        transport.routes[QStringLiteral("/settings")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"server_address\":\"127.0.0.1:8000\",\"log_level\":\"info\"}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"ai_config\":{"
+                              "\"enabled\":true,\"has_api_key\":true,\"provider\":\"deepseek\","
+                              "\"model\":\"deepseek-chat\",\"endpoint\":\"https://api.deepseek.com\","
+                              "\"allow_execute\":false,\"system_prompt\":\"Initial prompt\","
+                              "\"engagement_notes\":\"Initial notes\","
+                              "\"auto_summarize_on_connect\":true,\"auto_triage_alerts\":true,"
+                              "\"auto_run_cooldown_seconds\":180,\"auto_run_daily_limit\":40}}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/profiles")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":["
+                              "{\"id\":3,\"name\":\"DeepSeek R1\",\"provider\":\"deepseek\",\"model\":\"deepseek-reasoner\","
+                              "\"endpoint\":\"https://api.deepseek.com/v1\",\"supports_reasoning\":true,\"supports_tools\":true,"
+                              "\"enabled\":true,\"is_default\":false,\"last_health_status\":\"healthy\",\"last_health_latency\":95}]}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/config")] = {
+            QByteArrayLiteral("{\"success\":true}"), 200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/profiles/3/test")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"status\":\"healthy\",\"latency_ms\":88,\"error\":\"\"}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/profiles/3")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":3,\"name\":\"DeepSeek R1\",\"provider\":\"deepseek\",\"model\":\"deepseek-reasoner\",\"is_default\":true,\"enabled\":true}}"),
+            200, {}
+        };
+
+        zshell::ui::SettingsView view(&state, &transport);
+        view.refreshSettings();
+
+        auto* promptEdit = view.findChild<QPlainTextEdit*>(QStringLiteral("settingsAiSystemPromptEdit"));
+        auto* notesEdit = view.findChild<QPlainTextEdit*>(QStringLiteral("settingsAiNotesEdit"));
+        auto* autoSummarize = view.findChild<QCheckBox*>(QStringLiteral("settingsAiAutoSummarizeCheck"));
+        auto* autoTriage = view.findChild<QCheckBox*>(QStringLiteral("settingsAiAutoTriageCheck"));
+        auto* cooldownSpin = view.findChild<QSpinBox*>(QStringLiteral("settingsAiAutoCooldownSpin"));
+        auto* dailyLimitSpin = view.findChild<QSpinBox*>(QStringLiteral("settingsAiAutoDailyLimitSpin"));
+        auto* profilesTable = view.findChild<QTableWidget*>(QStringLiteral("settingsAiProfilesTable"));
+        auto* testBtn = view.findChild<QPushButton*>(QStringLiteral("settingsAiProfileTestBtn"));
+        auto* defaultBtn = view.findChild<QPushButton*>(QStringLiteral("settingsAiProfileDefaultBtn"));
+        auto* deleteBtn = view.findChild<QPushButton*>(QStringLiteral("settingsAiProfileDeleteBtn"));
+        QVERIFY(promptEdit && notesEdit && autoSummarize && autoTriage && cooldownSpin && dailyLimitSpin);
+        QVERIFY(profilesTable && testBtn && defaultBtn && deleteBtn);
+
+        // Zero inline stylesheets across all SettingsView widgets.
+        for (QWidget* w : view.findChildren<QWidget*>()) {
+            QVERIFY2(w->styleSheet().isEmpty(), qPrintable(QStringLiteral("Inline stylesheet on: ") + w->objectName()));
+        }
+
+        // Verify hydration from GET /ai and GET /api/ai/profiles.
+        QCOMPARE(promptEdit->toPlainText(), QStringLiteral("Initial prompt"));
+        QCOMPARE(notesEdit->toPlainText(), QStringLiteral("Initial notes"));
+        QVERIFY(autoSummarize->isChecked());
+        QVERIFY(autoTriage->isChecked());
+        QCOMPARE(cooldownSpin->value(), 180);
+        QCOMPARE(dailyLimitSpin->value(), 40);
+        QCOMPARE(profilesTable->rowCount(), 1);
+        QCOMPARE(profilesTable->item(0, 0)->text(), QStringLiteral("DeepSeek R1"));
+
+        // Edit prompt/notes/autopilot and save via POST /ai/config.
+        promptEdit->setPlainText(QStringLiteral("Updated prompt"));
+        notesEdit->setPlainText(QStringLiteral("Updated notes"));
+        autoTriage->setChecked(false);
+        cooldownSpin->setValue(600);
+        dailyLimitSpin->setValue(50);
+        transport.requests.clear();
+        view.saveAiConfig();
+        bool sawAiSave = false;
+        for (const auto& r : transport.requests) {
+            if (r.method == QLatin1String("POST_JSON") && r.path == QLatin1String("/ai/config")) {
+                const QJsonObject body = r.jsonBody.toObject();
+                QCOMPARE(body.value(QStringLiteral("system_prompt")).toString(), QStringLiteral("Updated prompt"));
+                QCOMPARE(body.value(QStringLiteral("engagement_notes")).toString(), QStringLiteral("Updated notes"));
+                QCOMPARE(body.value(QStringLiteral("auto_summarize_on_connect")).toBool(), true);
+                QCOMPARE(body.value(QStringLiteral("auto_triage_alerts")).toBool(), false);
+                QCOMPARE(body.value(QStringLiteral("auto_run_cooldown_seconds")).toInt(), 600);
+                QCOMPARE(body.value(QStringLiteral("auto_run_daily_limit")).toInt(), 50);
+                sawAiSave = true;
+            }
+        }
+        QVERIFY(sawAiSave);
+
+        // Select profile row 0 and trigger test, set-default, delete.
+        profilesTable->selectRow(0);
+        transport.requests.clear();
+        testBtn->click();
+        bool sawTest = false;
+        for (const auto& r : transport.requests) {
+            if (r.method == QLatin1String("POST_JSON") && r.path == QLatin1String("/api/ai/profiles/3/test")) {
+                sawTest = true;
+            }
+        }
+        QVERIFY(sawTest);
+        QVERIFY(profilesTable->item(0, 4)->text().contains(QStringLiteral("88")));
+
+        transport.requests.clear();
+        defaultBtn->click();
+        bool sawDefaultPut = false;
+        for (const auto& r : transport.requests) {
+            if (r.method == QLatin1String("PUT_JSON") && r.path == QLatin1String("/api/ai/profiles/3")) {
+                QCOMPARE(r.jsonBody.toObject().value(QStringLiteral("is_default")).toBool(), true);
+                sawDefaultPut = true;
+            }
+        }
+        QVERIFY(sawDefaultPut);
+
+        transport.requests.clear();
+        deleteBtn->click();
+        bool sawDelete = false;
+        for (const auto& r : transport.requests) {
+            if (r.method == QLatin1String("DELETE") && r.path == QLatin1String("/api/ai/profiles/3")) {
+                sawDelete = true;
+            }
+        }
+        QVERIFY(sawDelete);
     }
 
 };
