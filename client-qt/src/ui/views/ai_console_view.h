@@ -3,9 +3,11 @@
 #include "core/models.h"
 #include "net/sse_parser.h"
 
+#include <QJsonObject>
 #include <QList>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 class QCheckBox;
@@ -13,6 +15,7 @@ class QComboBox;
 class QEvent;
 class QFrame;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QNetworkReply;
 class QPlainTextEdit;
@@ -44,6 +47,31 @@ public:
     void approvePendingTool(bool approved);
     QString renderedConversationText() const;
     void resetForServerSwitch();
+
+    // Cross-workspace public entry points (Phase 3 MainWindow integration)
+    void focusBeaconContext(const QString& beaconId,
+                            const QString& prefillPrompt = {},
+                            bool autoSend = false);
+    void analyzeTaskById(const QString& taskId, const QString& beaconId = {});
+    void suggestNextStepsForBeacon(const QString& beaconId = {});
+
+    // Session, RAG/Attachments, and tactical helpers (also directly testable)
+    void renameSession(const QString& sessionId, const QString& newTitle);
+    void branchActiveSession(const QString& title = {});
+    void setContextDrawerVisible(bool visible);
+    void refreshAttachments();
+    void refreshKnowledgeCollections();
+    void uploadAttachmentFile(const QString& filePath);
+    void deleteAttachment(const QString& attachmentId);
+    void promoteAttachmentToCollection(const QString& attachmentId, const QString& collectionId);
+    void createKnowledgeCollection(const QString& name, bool shared = false);
+    void deleteKnowledgeCollection(const QString& collectionId);
+    void runNlQuery(const QString& question);
+    void generatePlaybook(const QString& goal);
+    void saveLastPlaybook();
+
+    QStringList selectedAttachmentIds() const;
+    QList<qint64> selectedKnowledgeCollectionIds() const;
 
 public slots:
     void loadSessions();
@@ -82,11 +110,30 @@ private:
         QString summary;
     };
 
+    struct AttachmentItem {
+        QString id;
+        QString filename;
+        qint64 size = 0;
+    };
+
+    struct KnowledgeCollectionItem {
+        QString id;
+        QString name;
+        bool shared = false;
+    };
+
     void setupUi();
     void startRunWithSession(const QString& sessionId, const QString& prompt);
     void openRunEventStream(const QString& runId);
     void reconnectActiveRunForSession(const QString& sessionId, quint64 sessionGen);
     void syncSessionControls(const QString& sessionId);
+    void applySessionFilter();
+    void updateSessionActionButtons();
+    quint64 lastPersistedMessageId() const;
+    void rebuildAttachmentsList();
+    void rebuildCollectionsList();
+    void updateDrawerBadgeCount();
+    void selectBeaconInCombo(const QString& beaconId);
     void updateTokenUsageLabel();
     void resetTokenUsage();
     void clearContinueBanner();
@@ -110,8 +157,11 @@ private:
     QLabel* m_errorLabel = nullptr;
 
     // Left session sidebar (220px)
+    QLineEdit* m_sessionFilterEdit = nullptr;
     QListWidget* m_sessionList = nullptr;
     QPushButton* m_newSessionBtn = nullptr;
+    QPushButton* m_renameSessionBtn = nullptr;
+    QPushButton* m_branchSessionBtn = nullptr;
     QPushButton* m_deleteSessionBtn = nullptr;
 
     // Top control bar
@@ -121,6 +171,16 @@ private:
     QCheckBox* m_showReasoningCheck = nullptr;
     QLabel* m_tokenUsageLabel = nullptr;
     QPushButton* m_drawerToggleBtn = nullptr;
+
+    // Collapsible right Attachments & Knowledge Base (RAG) drawer
+    QFrame* m_contextDrawer = nullptr;
+    QListWidget* m_attachmentsList = nullptr;
+    QPushButton* m_uploadAttachmentBtn = nullptr;
+    QPushButton* m_promoteAttachmentBtn = nullptr;
+    QPushButton* m_deleteAttachmentBtn = nullptr;
+    QListWidget* m_collectionsList = nullptr;
+    QPushButton* m_newCollectionBtn = nullptr;
+    QPushButton* m_deleteCollectionBtn = nullptr;
 
     // Center conversation + inline tool approval & continuation banners
     QTextBrowser* m_conversationView = nullptr;
@@ -137,7 +197,12 @@ private:
     QPushButton* m_continueAskBtn = nullptr;
     QPushButton* m_continueDismissBtn = nullptr;
 
-    // Bottom composer
+    // Bottom composer & tactical quick-action bar
+    QPushButton* m_quickSituationBtn = nullptr;
+    QPushButton* m_quickSuggestBtn = nullptr;
+    QPushButton* m_quickPlaybookBtn = nullptr;
+    QPushButton* m_savePlaybookBtn = nullptr;
+    QPushButton* m_quickNlQueryBtn = nullptr;
     QComboBox* m_beaconCombo = nullptr;
     QLabel* m_streamStatusLabel = nullptr;
     QPlainTextEdit* m_promptEdit = nullptr;
@@ -149,6 +214,9 @@ private:
     QString m_activeSessionId;
     QList<core::AiMessage> m_messages;
     QList<LiveToolStep> m_liveToolSteps;
+    QList<AttachmentItem> m_attachments;
+    QList<KnowledgeCollectionItem> m_collections;
+    QJsonObject m_lastDraftedPlaybook;
     QString m_streamingAssistant;
     QString m_streamingReasoning;
     QString m_activeRunId;
@@ -160,6 +228,7 @@ private:
     quint64 m_viewGen = 0;
     quint64 m_sessionsLoadGen = 0;
     quint64 m_profilesLoadGen = 0;
+    bool m_knowledgeLoaded = false;
     bool m_syncingSessionControls = false;
     bool m_streaming = false;
     bool m_approvalInFlight = false;

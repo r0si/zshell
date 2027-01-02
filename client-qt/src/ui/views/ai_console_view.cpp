@@ -9,19 +9,25 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QNetworkReply>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSet>
 #include <QSplitter>
 #include <QTextBrowser>
 #include <QToolButton>
@@ -220,12 +226,57 @@ void AiConsoleView::setupUi() {
     });
     sidebarLayout->addWidget(m_newSessionBtn);
 
+    m_sessionFilterEdit = new QLineEdit(sidebarCard);
+    m_sessionFilterEdit->setObjectName(QStringLiteral("aiSessionFilterEdit"));
+    m_sessionFilterEdit->setPlaceholderText(tr("搜索会话…"));
+    m_sessionFilterEdit->setClearButtonEnabled(true);
+    connect(m_sessionFilterEdit, &QLineEdit::textChanged, this, [this]() {
+        applySessionFilter();
+    });
+    sidebarLayout->addWidget(m_sessionFilterEdit);
+
     m_sessionList = new QListWidget(sidebarCard);
     m_sessionList->setObjectName(QStringLiteral("aiSessionList"));
     m_sessionList->setAlternatingRowColors(false);
     connect(m_sessionList, &QListWidget::itemSelectionChanged,
             this, &AiConsoleView::onSessionItemActivated);
     sidebarLayout->addWidget(m_sessionList, 1);
+
+    auto* sessionOpsRow = new QHBoxLayout();
+    sessionOpsRow->setSpacing(6);
+
+    m_renameSessionBtn = new QPushButton(tr("重命名"), sidebarCard);
+    m_renameSessionBtn->setObjectName(QStringLiteral("aiRenameSessionBtn"));
+    m_renameSessionBtn->setProperty("variant", QStringLiteral("chip"));
+    m_renameSessionBtn->setEnabled(false);
+    connect(m_renameSessionBtn, &QPushButton::clicked, this, [this]() {
+        if (m_activeSessionId.isEmpty()) return;
+        QString currentTitle;
+        for (const auto& s : m_sessions) {
+            if (s.id == m_activeSessionId) {
+                currentTitle = s.title;
+                break;
+            }
+        }
+        bool ok = false;
+        const QString next = QInputDialog::getText(
+            this, tr("重命名会话"), tr("会话标题:"), QLineEdit::Normal, currentTitle, &ok);
+        if (ok && !next.trimmed().isEmpty()) {
+            renameSession(m_activeSessionId, next.trimmed());
+        }
+    });
+    sessionOpsRow->addWidget(m_renameSessionBtn, 1);
+
+    m_branchSessionBtn = new QPushButton(tr("分支"), sidebarCard);
+    m_branchSessionBtn->setObjectName(QStringLiteral("aiBranchSessionBtn"));
+    m_branchSessionBtn->setProperty("variant", QStringLiteral("chip"));
+    m_branchSessionBtn->setEnabled(false);
+    m_branchSessionBtn->setToolTip(tr("从当前会话最新消息分叉出独立会话"));
+    connect(m_branchSessionBtn, &QPushButton::clicked, this, [this]() {
+        branchActiveSession();
+    });
+    sessionOpsRow->addWidget(m_branchSessionBtn, 1);
+    sidebarLayout->addLayout(sessionOpsRow);
 
     m_deleteSessionBtn = new QPushButton(tr("删除会话"), sidebarCard);
     m_deleteSessionBtn->setObjectName(QStringLiteral("aiDeleteSessionBtn"));
@@ -246,35 +297,57 @@ void AiConsoleView::setupUi() {
     centerCol->setContentsMargins(0, 0, 0, 0);
     centerCol->setSpacing(10);
 
-    // Top AI control bar
+    // Top AI control bar (2 compact rows so narrow viewports <= 900px stay clean)
     auto* controlCard = new QFrame(centerHost);
     controlCard->setObjectName(QStringLiteral("aiControlBar"));
     controlCard->setProperty("panel", QStringLiteral("surface"));
-    auto* controlRow = new QHBoxLayout(controlCard);
-    controlRow->setContentsMargins(10, 8, 10, 8);
-    controlRow->setSpacing(8);
+    auto* controlCol = new QVBoxLayout(controlCard);
+    controlCol->setContentsMargins(10, 8, 10, 8);
+    controlCol->setSpacing(6);
+
+    auto* controlTopRow = new QHBoxLayout();
+    controlTopRow->setSpacing(8);
 
     auto* profileLabel = new QLabel(tr("模型:"), controlCard);
     profileLabel->setProperty("role", QStringLiteral("secondary"));
-    controlRow->addWidget(profileLabel);
+    controlTopRow->addWidget(profileLabel);
 
     m_profileCombo = new QComboBox(controlCard);
     m_profileCombo->setObjectName(QStringLiteral("aiProfileCombo"));
     m_profileCombo->setMinimumWidth(130);
     m_profileCombo->setMaximumWidth(220);
     m_profileCombo->addItem(tr("默认配置"), QString());
-    controlRow->addWidget(m_profileCombo);
+    controlTopRow->addWidget(m_profileCombo);
+
+    controlTopRow->addStretch(1);
+
+    m_tokenUsageLabel = new QLabel(QStringLiteral("Tokens: 0 / 0"), controlCard);
+    m_tokenUsageLabel->setObjectName(QStringLiteral("aiTokenUsageLabel"));
+    m_tokenUsageLabel->setProperty("role", QStringLiteral("tokenPill"));
+    m_tokenUsageLabel->setFont(theme::Tokens::monoFont(9.0));
+    controlTopRow->addWidget(m_tokenUsageLabel);
+
+    m_drawerToggleBtn = new QPushButton(tr("知识库 / 附件"), controlCard);
+    m_drawerToggleBtn->setObjectName(QStringLiteral("aiDrawerToggleBtn"));
+    m_drawerToggleBtn->setProperty("variant", QStringLiteral("chip"));
+    m_drawerToggleBtn->setCheckable(true);
+    connect(m_drawerToggleBtn, &QPushButton::toggled, this, &AiConsoleView::setContextDrawerVisible);
+    controlTopRow->addWidget(m_drawerToggleBtn);
+    controlCol->addLayout(controlTopRow);
+
+    auto* controlModeRow = new QHBoxLayout();
+    controlModeRow->setSpacing(12);
 
     m_lowRiskAutoCheck = new QCheckBox(tr("低危自动"), controlCard);
     m_lowRiskAutoCheck->setObjectName(QStringLiteral("aiLowRiskAutoCheck"));
     m_lowRiskAutoCheck->setToolTip(tr("允许 AI 自动执行低危只读侦察采集（高危命令仍需人工审批）"));
     connect(m_lowRiskAutoCheck, &QCheckBox::toggled, this, &AiConsoleView::onLowRiskAutoToggled);
-    controlRow->addWidget(m_lowRiskAutoCheck);
+    controlModeRow->addWidget(m_lowRiskAutoCheck);
 
     m_disableToolsCheck = new QCheckBox(tr("纯对话"), controlCard);
     m_disableToolsCheck->setObjectName(QStringLiteral("aiDisableToolsCheck"));
     m_disableToolsCheck->setToolTip(tr("本次运行禁用工具调用，仅进行纯文本对话"));
-    controlRow->addWidget(m_disableToolsCheck);
+    controlModeRow->addWidget(m_disableToolsCheck);
 
     m_showReasoningCheck = new QCheckBox(tr("显示推理"), controlCard);
     m_showReasoningCheck->setObjectName(QStringLiteral("aiShowReasoningCheck"));
@@ -282,21 +355,9 @@ void AiConsoleView::setupUi() {
     connect(m_showReasoningCheck, &QCheckBox::toggled, this, [this]() {
         renderConversation();
     });
-    controlRow->addWidget(m_showReasoningCheck);
-
-    controlRow->addStretch(1);
-
-    m_tokenUsageLabel = new QLabel(QStringLiteral("Tokens: 0 / 0"), controlCard);
-    m_tokenUsageLabel->setObjectName(QStringLiteral("aiTokenUsageLabel"));
-    m_tokenUsageLabel->setProperty("role", QStringLiteral("tokenPill"));
-    m_tokenUsageLabel->setFont(theme::Tokens::monoFont(9.0));
-    controlRow->addWidget(m_tokenUsageLabel);
-
-    m_drawerToggleBtn = new QPushButton(tr("知识库 / 附件"), controlCard);
-    m_drawerToggleBtn->setObjectName(QStringLiteral("aiDrawerToggleBtn"));
-    m_drawerToggleBtn->setProperty("variant", QStringLiteral("chip"));
-    m_drawerToggleBtn->setCheckable(true);
-    controlRow->addWidget(m_drawerToggleBtn);
+    controlModeRow->addWidget(m_showReasoningCheck);
+    controlModeRow->addStretch(1);
+    controlCol->addLayout(controlModeRow);
 
     centerCol->addWidget(controlCard);
 
@@ -422,6 +483,72 @@ void AiConsoleView::setupUi() {
     composerLayout->setContentsMargins(12, 10, 12, 10);
     composerLayout->setSpacing(8);
 
+    // Tactical quick-action chips
+    auto* quickRow = new QHBoxLayout();
+    quickRow->setSpacing(6);
+
+    m_quickSituationBtn = new QPushButton(tr("战况总览"), composerCard);
+    m_quickSituationBtn->setObjectName(QStringLiteral("aiQuickSituationBtn"));
+    m_quickSituationBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_quickSituationBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_promptEdit || m_streaming) return;
+        m_promptEdit->setPlainText(tr("请汇总当前所有在线 Beacon、监听器状态、待审批任务及活跃告警，给出最紧急的 3 条下一步建议。"));
+        sendPrompt();
+    });
+    quickRow->addWidget(m_quickSituationBtn);
+
+    m_quickSuggestBtn = new QPushButton(tr("推荐下一步"), composerCard);
+    m_quickSuggestBtn->setObjectName(QStringLiteral("aiQuickSuggestBtn"));
+    m_quickSuggestBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_quickSuggestBtn, &QPushButton::clicked, this, [this]() {
+        suggestNextStepsForBeacon();
+    });
+    quickRow->addWidget(m_quickSuggestBtn);
+
+    m_quickPlaybookBtn = new QPushButton(tr("生成剧本"), composerCard);
+    m_quickPlaybookBtn->setObjectName(QStringLiteral("aiQuickPlaybookBtn"));
+    m_quickPlaybookBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_quickPlaybookBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString goal = QInputDialog::getText(
+            this, tr("生成战术剧本"), tr("描述目标（如：内网域信息低噪声侦察）:"),
+            QLineEdit::Normal, {}, &ok);
+        if (ok && !goal.trimmed().isEmpty()) {
+            generatePlaybook(goal.trimmed());
+        }
+    });
+    quickRow->addWidget(m_quickPlaybookBtn);
+
+    m_savePlaybookBtn = new QPushButton(tr("保存剧本"), composerCard);
+    m_savePlaybookBtn->setObjectName(QStringLiteral("aiSavePlaybookBtn"));
+    m_savePlaybookBtn->setProperty("variant", QStringLiteral("primary"));
+    m_savePlaybookBtn->hide();
+    connect(m_savePlaybookBtn, &QPushButton::clicked, this, &AiConsoleView::saveLastPlaybook);
+    quickRow->addWidget(m_savePlaybookBtn);
+
+    m_quickNlQueryBtn = new QPushButton(tr("查历史"), composerCard);
+    m_quickNlQueryBtn->setObjectName(QStringLiteral("aiQuickNlQueryBtn"));
+    m_quickNlQueryBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_quickNlQueryBtn, &QPushButton::clicked, this, [this]() {
+        const QString draft = m_promptEdit ? m_promptEdit->toPlainText().trimmed() : QString();
+        if (!draft.isEmpty()) {
+            m_promptEdit->clear();
+            runNlQuery(draft);
+            return;
+        }
+        bool ok = false;
+        const QString q = QInputDialog::getText(
+            this, tr("自然语言查历史任务"), tr("输入查询条件（如：最近 7 天失败的 shell 任务）:"),
+            QLineEdit::Normal, {}, &ok);
+        if (ok && !q.trimmed().isEmpty()) {
+            runNlQuery(q.trimmed());
+        }
+    });
+    quickRow->addWidget(m_quickNlQueryBtn);
+
+    quickRow->addStretch(1);
+    composerLayout->addLayout(quickRow);
+
     auto* contextRow = new QHBoxLayout();
     contextRow->setSpacing(8);
     auto* ctxLabel = new QLabel(tr("上下文 Beacon:"), composerCard);
@@ -479,11 +606,125 @@ void AiConsoleView::setupUi() {
 
     centerCol->addWidget(composerCard);
     bodySplitter->addWidget(centerHost);
+
+    // Collapsible right drawer: Session Attachments & Knowledge Base (RAG)
+    m_contextDrawer = new QFrame(bodySplitter);
+    m_contextDrawer->setObjectName(QStringLiteral("aiContextDrawer"));
+    m_contextDrawer->setProperty("panel", QStringLiteral("drawer"));
+    m_contextDrawer->setMinimumWidth(220);
+    m_contextDrawer->setMaximumWidth(340);
+    auto* drawerLayout = new QVBoxLayout(m_contextDrawer);
+    drawerLayout->setContentsMargins(12, 12, 12, 12);
+    drawerLayout->setSpacing(8);
+
+    auto* attHeaderRow = new QHBoxLayout();
+    auto* attTitle = new QLabel(tr("会话附件"), m_contextDrawer);
+    attTitle->setFont(headerFont);
+    attHeaderRow->addWidget(attTitle);
+    attHeaderRow->addStretch(1);
+    m_uploadAttachmentBtn = new QPushButton(tr("上传"), m_contextDrawer);
+    m_uploadAttachmentBtn->setObjectName(QStringLiteral("aiUploadAttachmentBtn"));
+    m_uploadAttachmentBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_uploadAttachmentBtn, &QPushButton::clicked, this, [this]() {
+        const QString file = QFileDialog::getOpenFileName(this, tr("选择要上传的附件"));
+        if (!file.isEmpty()) {
+            uploadAttachmentFile(file);
+        }
+    });
+    attHeaderRow->addWidget(m_uploadAttachmentBtn);
+    drawerLayout->addLayout(attHeaderRow);
+
+    m_attachmentsList = new QListWidget(m_contextDrawer);
+    m_attachmentsList->setObjectName(QStringLiteral("aiAttachmentsList"));
+    connect(m_attachmentsList, &QListWidget::itemChanged, this, [this]() {
+        updateDrawerBadgeCount();
+    });
+    drawerLayout->addWidget(m_attachmentsList, 1);
+
+    auto* attOpsRow = new QHBoxLayout();
+    attOpsRow->setSpacing(6);
+    m_promoteAttachmentBtn = new QPushButton(tr("晋升至知识库"), m_contextDrawer);
+    m_promoteAttachmentBtn->setObjectName(QStringLiteral("aiPromoteAttachmentBtn"));
+    m_promoteAttachmentBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_promoteAttachmentBtn, &QPushButton::clicked, this, [this]() {
+        auto* attItem = m_attachmentsList ? m_attachmentsList->currentItem() : nullptr;
+        if (!attItem) {
+            showErrorBanner(tr("请先选中一个会话附件。"));
+            return;
+        }
+        QString targetCol;
+        if (m_collectionsList && m_collectionsList->currentItem()) {
+            targetCol = m_collectionsList->currentItem()->data(Qt::UserRole).toString();
+        }
+        if (targetCol.isEmpty() && !m_collections.isEmpty()) {
+            targetCol = m_collections.first().id;
+        }
+        if (targetCol.isEmpty()) {
+            showErrorBanner(tr("请先创建一个知识库集合。"));
+            return;
+        }
+        promoteAttachmentToCollection(attItem->data(Qt::UserRole).toString(), targetCol);
+    });
+    attOpsRow->addWidget(m_promoteAttachmentBtn, 1);
+
+    m_deleteAttachmentBtn = new QPushButton(tr("删除"), m_contextDrawer);
+    m_deleteAttachmentBtn->setObjectName(QStringLiteral("aiDeleteAttachmentBtn"));
+    m_deleteAttachmentBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_deleteAttachmentBtn, &QPushButton::clicked, this, [this]() {
+        auto* attItem = m_attachmentsList ? m_attachmentsList->currentItem() : nullptr;
+        if (attItem) {
+            deleteAttachment(attItem->data(Qt::UserRole).toString());
+        }
+    });
+    attOpsRow->addWidget(m_deleteAttachmentBtn);
+    drawerLayout->addLayout(attOpsRow);
+
+    auto* colHeaderRow = new QHBoxLayout();
+    auto* colTitle = new QLabel(tr("知识库 RAG"), m_contextDrawer);
+    colTitle->setFont(headerFont);
+    colHeaderRow->addWidget(colTitle);
+    colHeaderRow->addStretch(1);
+    m_newCollectionBtn = new QPushButton(tr("+ 新建"), m_contextDrawer);
+    m_newCollectionBtn->setObjectName(QStringLiteral("aiNewCollectionBtn"));
+    m_newCollectionBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_newCollectionBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, tr("新建知识库集合"), tr("集合名称:"), QLineEdit::Normal, {}, &ok);
+        if (ok && !name.trimmed().isEmpty()) {
+            createKnowledgeCollection(name.trimmed(), false);
+        }
+    });
+    colHeaderRow->addWidget(m_newCollectionBtn);
+    drawerLayout->addLayout(colHeaderRow);
+
+    m_collectionsList = new QListWidget(m_contextDrawer);
+    m_collectionsList->setObjectName(QStringLiteral("aiCollectionsList"));
+    connect(m_collectionsList, &QListWidget::itemChanged, this, [this]() {
+        updateDrawerBadgeCount();
+    });
+    drawerLayout->addWidget(m_collectionsList, 1);
+
+    m_deleteCollectionBtn = new QPushButton(tr("删除选中集合"), m_contextDrawer);
+    m_deleteCollectionBtn->setObjectName(QStringLiteral("aiDeleteCollectionBtn"));
+    m_deleteCollectionBtn->setProperty("variant", QStringLiteral("chip"));
+    connect(m_deleteCollectionBtn, &QPushButton::clicked, this, [this]() {
+        auto* colItem = m_collectionsList ? m_collectionsList->currentItem() : nullptr;
+        if (colItem) {
+            deleteKnowledgeCollection(colItem->data(Qt::UserRole).toString());
+        }
+    });
+    drawerLayout->addWidget(m_deleteCollectionBtn);
+
+    m_contextDrawer->hide();
+    bodySplitter->addWidget(m_contextDrawer);
     bodySplitter->setStretchFactor(0, 0);
     bodySplitter->setStretchFactor(1, 1);
-    bodySplitter->setSizes({230, 760});
+    bodySplitter->setStretchFactor(2, 0);
+    bodySplitter->setSizes({220, 700, 240});
 
     root->addWidget(bodySplitter, 1);
+    updateSessionActionButtons();
     renderConversation();
 }
 
@@ -534,10 +775,34 @@ void AiConsoleView::resetForServerSwitch() {
     m_sessions.clear();
     m_messages.clear();
     m_liveToolSteps.clear();
+    m_attachments.clear();
+    m_collections.clear();
+    m_lastDraftedPlaybook = {};
+    m_knowledgeLoaded = false;
     m_streamingAssistant.clear();
     m_streamingReasoning.clear();
     resetTokenUsage();
     clearContinueBanner();
+    if (m_savePlaybookBtn) {
+        m_savePlaybookBtn->hide();
+    }
+    if (m_sessionFilterEdit) {
+        m_sessionFilterEdit->clear();
+    }
+    if (m_attachmentsList) {
+        m_attachmentsList->clear();
+    }
+    if (m_collectionsList) {
+        m_collectionsList->clear();
+    }
+    if (m_drawerToggleBtn) {
+        m_drawerToggleBtn->setChecked(false);
+    }
+    if (m_contextDrawer) {
+        m_contextDrawer->hide();
+    }
+    updateDrawerBadgeCount();
+    updateSessionActionButtons();
     if (m_profileCombo) {
         m_syncingSessionControls = true;
         m_profileCombo->clear();
@@ -662,6 +927,8 @@ void AiConsoleView::loadSessions() {
                        }
                    }
                    self->m_sessionList->blockSignals(false);
+                   self->applySessionFilter();
+                   self->updateSessionActionButtons();
                });
     refreshPendingIntents();
     loadProfiles();
@@ -732,6 +999,8 @@ void AiConsoleView::createSession(const QString& title) {
                         self->m_sessionList->insertItem(0, item);
                         self->m_sessionList->setCurrentItem(item);
                         self->m_sessionList->blockSignals(false);
+                        self->applySessionFilter();
+                        self->updateSessionActionButtons();
                     });
 }
 
@@ -877,9 +1146,17 @@ void AiConsoleView::selectSession(const QString& sessionId) {
                        self->m_messages.append(core::AiMessage::fromJson(msgObj));
                    }
                    self->renderConversation();
+                   self->updateSessionActionButtons();
                });
     refreshPendingIntents();
     reconnectActiveRunForSession(sessionId, sessionGen);
+    updateSessionActionButtons();
+    if (m_contextDrawer && !m_contextDrawer->isHidden()) {
+        refreshAttachments();
+        if (!m_knowledgeLoaded) {
+            refreshKnowledgeCollections();
+        }
+    }
 }
 
 void AiConsoleView::deleteSession(const QString& sessionId) {
@@ -923,11 +1200,756 @@ void AiConsoleView::deleteSession(const QString& sessionId) {
                              self->m_activeSessionId.clear();
                              self->m_messages.clear();
                              self->m_liveToolSteps.clear();
+                             self->m_attachments.clear();
+                             self->rebuildAttachmentsList();
                              self->m_streamingAssistant.clear();
                              self->m_streamingReasoning.clear();
+                             self->updateSessionActionButtons();
                              self->renderConversation();
                          }
                      });
+}
+
+void AiConsoleView::applySessionFilter() {
+    if (!m_sessionList) return;
+    const QString needle = m_sessionFilterEdit ? m_sessionFilterEdit->text().trimmed() : QString();
+    for (int i = 0; i < m_sessionList->count(); ++i) {
+        auto* item = m_sessionList->item(i);
+        if (!item) continue;
+        const bool match = needle.isEmpty() || item->text().contains(needle, Qt::CaseInsensitive);
+        item->setHidden(!match);
+    }
+}
+
+quint64 AiConsoleView::lastPersistedMessageId() const {
+    for (int i = m_messages.size() - 1; i >= 0; --i) {
+        bool ok = false;
+        const quint64 id = m_messages.at(i).id.toULongLong(&ok);
+        if (ok && id > 0) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+void AiConsoleView::updateSessionActionButtons() {
+    const bool hasSession = !m_activeSessionId.isEmpty();
+    if (m_renameSessionBtn) m_renameSessionBtn->setEnabled(hasSession);
+    if (m_deleteSessionBtn) m_deleteSessionBtn->setEnabled(hasSession);
+    if (m_branchSessionBtn) m_branchSessionBtn->setEnabled(hasSession && lastPersistedMessageId() > 0);
+}
+
+void AiConsoleView::renameSession(const QString& sessionId, const QString& newTitle) {
+    const QString trimmed = newTitle.trimmed();
+    if (sessionId.isEmpty() || trimmed.isEmpty() || !m_api) {
+        return;
+    }
+    const quint64 viewGen = m_viewGen;
+    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(sessionId));
+    QPointer<AiConsoleView> self(this);
+    m_api->putJson(QStringLiteral("/ai/sessions/%1").arg(encodedId),
+                   QJsonObject{{QStringLiteral("title"), trimmed}},
+                   [self, sessionId, trimmed, viewGen](const QByteArray& body, int status, const QString& err) {
+                       if (!self || self->m_viewGen != viewGen) return;
+                       if (!err.isEmpty() || status < 200 || status >= 300) {
+                           self->showErrorBanner(tr("重命名会话失败: %1")
+                                                     .arg(extractErrorMessage(body, status, err)));
+                           return;
+                       }
+                       self->clearErrorBanner();
+                       for (auto& s : self->m_sessions) {
+                           if (s.id == sessionId) {
+                               s.title = trimmed;
+                               break;
+                           }
+                       }
+                       if (self->m_sessionList) {
+                           for (int i = 0; i < self->m_sessionList->count(); ++i) {
+                               auto* item = self->m_sessionList->item(i);
+                               if (item && item->data(Qt::UserRole).toString() == sessionId) {
+                                   item->setText(trimmed);
+                                   break;
+                               }
+                           }
+                           self->applySessionFilter();
+                       }
+                   });
+}
+
+void AiConsoleView::branchActiveSession(const QString& title) {
+    if (m_activeSessionId.isEmpty() || !m_api) {
+        return;
+    }
+    const quint64 msgId = lastPersistedMessageId();
+    if (msgId == 0) {
+        showErrorBanner(tr("当前会话暂无已持久化的消息，无法创建分支。"));
+        return;
+    }
+    QJsonObject payload{{QStringLiteral("message_id"), static_cast<qint64>(msgId)}};
+    if (!title.trimmed().isEmpty()) {
+        payload.insert(QStringLiteral("title"), title.trimmed());
+    }
+    const quint64 viewGen = m_viewGen;
+    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(m_activeSessionId));
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/ai/sessions/%1/branch").arg(encodedId),
+                    payload,
+                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen) return;
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("创建会话分支失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        self->clearErrorBanner();
+                        const core::AiSession branched = core::AiSession::fromJson(unwrapDataObject(body));
+                        if (branched.id.isEmpty()) {
+                            return;
+                        }
+                        self->m_sessions.prepend(branched);
+                        if (self->m_sessionList) {
+                            self->m_sessionList->blockSignals(true);
+                            auto* item = new QListWidgetItem(
+                                branched.title.isEmpty() ? tr("未命名分支") : branched.title);
+                            item->setData(Qt::UserRole, branched.id);
+                            self->m_sessionList->insertItem(0, item);
+                            self->m_sessionList->setCurrentItem(item);
+                            self->m_sessionList->blockSignals(false);
+                            self->applySessionFilter();
+                        }
+                        self->selectSession(branched.id);
+                    });
+}
+
+void AiConsoleView::setContextDrawerVisible(bool visible) {
+    if (m_drawerToggleBtn && m_drawerToggleBtn->isChecked() != visible) {
+        m_drawerToggleBtn->blockSignals(true);
+        m_drawerToggleBtn->setChecked(visible);
+        m_drawerToggleBtn->blockSignals(false);
+    }
+    if (m_contextDrawer) {
+        m_contextDrawer->setVisible(visible);
+    }
+    if (visible) {
+        if (!m_activeSessionId.isEmpty()) {
+            refreshAttachments();
+        }
+        refreshKnowledgeCollections();
+    }
+}
+
+void AiConsoleView::refreshAttachments() {
+    if (!m_api || m_activeSessionId.isEmpty()) {
+        m_attachments.clear();
+        rebuildAttachmentsList();
+        return;
+    }
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    const QString sid = m_activeSessionId;
+    const QString encodedSid = QString::fromLatin1(QUrl::toPercentEncoding(sid));
+    QPointer<AiConsoleView> self(this);
+    m_api->get(QStringLiteral("/api/ai/sessions/%1/attachments").arg(encodedSid),
+               [self, sid, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen ||
+                       self->m_activeSessionId != sid) {
+                       return;
+                   }
+                   if (!err.isEmpty() || status < 200 || status >= 300) {
+                       self->showErrorBanner(tr("加载会话附件失败: %1")
+                                                 .arg(extractErrorMessage(body, status, err)));
+                       return;
+                   }
+                   QJsonParseError pe{};
+                   const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+                   if (pe.error != QJsonParseError::NoError || !doc.isObject()) return;
+                   const QJsonValue data = doc.object().value(QStringLiteral("data"));
+                   QJsonArray arr;
+                   if (data.isArray()) arr = data.toArray();
+                   else if (data.isObject()) arr = data.toObject().value(QStringLiteral("attachments")).toArray();
+
+                   self->m_attachments.clear();
+                   for (const QJsonValue& v : arr) {
+                       if (!v.isObject()) continue;
+                       const QJsonObject o = v.toObject();
+                       const QString id = jsonIdToString(o.value(QStringLiteral("id")));
+                       if (id.isEmpty()) continue;
+                       self->m_attachments.append({
+                           id,
+                           o.value(QStringLiteral("filename")).toString(id),
+                           o.value(QStringLiteral("size")).toInteger(0),
+                       });
+                   }
+                   self->rebuildAttachmentsList();
+               });
+}
+
+void AiConsoleView::refreshKnowledgeCollections() {
+    if (!m_api) return;
+    const quint64 viewGen = m_viewGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->get(QStringLiteral("/api/ai/knowledge/collections"),
+               [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                   if (!self || self->m_viewGen != viewGen) return;
+                   if (!err.isEmpty() || status < 200 || status >= 300) {
+                       self->showErrorBanner(tr("加载知识库集合失败: %1")
+                                                 .arg(extractErrorMessage(body, status, err)));
+                       return;
+                   }
+                   QJsonParseError pe{};
+                   const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+                   if (pe.error != QJsonParseError::NoError || !doc.isObject()) return;
+                   const QJsonValue data = doc.object().value(QStringLiteral("data"));
+                   QJsonArray arr;
+                   if (data.isArray()) arr = data.toArray();
+                   else if (data.isObject()) arr = data.toObject().value(QStringLiteral("collections")).toArray();
+
+                   self->m_knowledgeLoaded = true;
+                   self->m_collections.clear();
+                   for (const QJsonValue& v : arr) {
+                       if (!v.isObject()) continue;
+                       const QJsonObject o = v.toObject();
+                       const QString id = jsonIdToString(o.value(QStringLiteral("id")));
+                       if (id.isEmpty()) continue;
+                       self->m_collections.append({
+                           id,
+                           o.value(QStringLiteral("name")).toString(id),
+                           o.value(QStringLiteral("shared")).toBool(),
+                       });
+                   }
+                   self->rebuildCollectionsList();
+               });
+}
+
+void AiConsoleView::uploadAttachmentFile(const QString& filePath) {
+    if (!m_api || filePath.trimmed().isEmpty()) return;
+    if (m_activeSessionId.isEmpty()) {
+        showErrorBanner(tr("请先选择或创建会话，再上传附件。"));
+        return;
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        showErrorBanner(tr("无法读取文件: %1").arg(file.errorString()));
+        return;
+    }
+    constexpr qint64 kMaxAttachmentBytes = 25LL * 1024 * 1024;
+    if (file.size() <= 0 || file.size() > kMaxAttachmentBytes) {
+        showErrorBanner(tr("附件大小必须在 1 字节至 25 MB 之间。"));
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    const QString baseName = QFileInfo(filePath).fileName().replace(QLatin1Char('"'), QLatin1Char('_'));
+    const QByteArray boundary = QByteArrayLiteral("----ZshellAiBoundary") +
+                                QUuid::createUuid().toString(QUuid::Id128).toLatin1();
+    QByteArray multipart;
+    multipart.append("--").append(boundary).append("\r\n");
+    multipart.append("Content-Disposition: form-data; name=\"file\"; filename=\"")
+        .append(baseName.toUtf8())
+        .append("\"\r\n");
+    multipart.append("Content-Type: application/octet-stream\r\n\r\n");
+    multipart.append(bytes);
+    multipart.append("\r\n--").append(boundary).append("--\r\n");
+
+    const QString contentType = QStringLiteral("multipart/form-data; boundary=%1").arg(QString::fromLatin1(boundary));
+    const QString sid = m_activeSessionId;
+    const QString encodedSid = QString::fromLatin1(QUrl::toPercentEncoding(sid));
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postRaw(QStringLiteral("/api/ai/sessions/%1/attachments").arg(encodedSid),
+                   multipart,
+                   contentType,
+                   [self, sid, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                       if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen ||
+                           self->m_activeSessionId != sid) {
+                           return;
+                       }
+                       if (!err.isEmpty() || status < 200 || status >= 300) {
+                           self->showErrorBanner(tr("上传附件失败: %1")
+                                                     .arg(extractErrorMessage(body, status, err)));
+                           return;
+                       }
+                       self->clearErrorBanner();
+                       QJsonParseError pe{};
+                       const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+                       if (pe.error != QJsonParseError::NoError || !doc.isObject()) return;
+                       const QJsonValue data = doc.object().value(QStringLiteral("data"));
+                       QJsonArray arr;
+                       if (data.isArray()) arr = data.toArray();
+                       else if (data.isObject()) arr.append(data.toObject());
+                       for (const QJsonValue& v : arr) {
+                           if (!v.isObject()) continue;
+                           const QJsonObject o = v.toObject();
+                           const QString id = jsonIdToString(o.value(QStringLiteral("id")));
+                           if (id.isEmpty()) continue;
+                           self->m_attachments.append({
+                               id,
+                               o.value(QStringLiteral("filename")).toString(id),
+                               o.value(QStringLiteral("size")).toInteger(0),
+                           });
+                       }
+                       self->rebuildAttachmentsList();
+                   });
+}
+
+void AiConsoleView::deleteAttachment(const QString& attachmentId) {
+    if (!m_api || attachmentId.isEmpty()) return;
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(attachmentId));
+    QPointer<AiConsoleView> self(this);
+    m_api->deleteReq(QStringLiteral("/api/ai/attachments/%1").arg(encodedId),
+                     [self, attachmentId, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                         if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
+                         if (!err.isEmpty() || status < 200 || status >= 300) {
+                             self->showErrorBanner(tr("删除附件失败: %1")
+                                                       .arg(extractErrorMessage(body, status, err)));
+                             return;
+                         }
+                         self->clearErrorBanner();
+                         for (int i = self->m_attachments.size() - 1; i >= 0; --i) {
+                             if (self->m_attachments.at(i).id == attachmentId) {
+                                 self->m_attachments.removeAt(i);
+                             }
+                         }
+                         self->rebuildAttachmentsList();
+                     });
+}
+
+void AiConsoleView::promoteAttachmentToCollection(const QString& attachmentId, const QString& collectionId) {
+    if (!m_api || attachmentId.isEmpty() || collectionId.isEmpty()) return;
+    const quint64 viewGen = m_viewGen;
+    const QString path = QStringLiteral("/api/ai/knowledge/collections/%1/attachments/%2")
+                             .arg(QString::fromLatin1(QUrl::toPercentEncoding(collectionId)),
+                                  QString::fromLatin1(QUrl::toPercentEncoding(attachmentId)));
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(path, QJsonObject{},
+                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen) return;
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("晋升至知识库失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        self->clearErrorBanner();
+                        if (self->m_streamStatusLabel) {
+                            self->m_streamStatusLabel->setText(tr("附件已索引至知识库"));
+                        }
+                    });
+}
+
+void AiConsoleView::createKnowledgeCollection(const QString& name, bool shared) {
+    const QString trimmed = name.trimmed();
+    if (!m_api || trimmed.isEmpty()) return;
+    const quint64 viewGen = m_viewGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/knowledge/collections"),
+                    QJsonObject{{QStringLiteral("name"), trimmed}, {QStringLiteral("shared"), shared}},
+                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen) return;
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("创建知识库集合失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        self->clearErrorBanner();
+                        const QJsonObject o = unwrapDataObject(body);
+                        const QString id = jsonIdToString(o.value(QStringLiteral("id")));
+                        if (!id.isEmpty()) {
+                            self->m_collections.append({
+                                id,
+                                o.value(QStringLiteral("name")).toString(id),
+                                o.value(QStringLiteral("shared")).toBool(),
+                            });
+                            self->rebuildCollectionsList();
+                        }
+                    });
+}
+
+void AiConsoleView::deleteKnowledgeCollection(const QString& collectionId) {
+    if (!m_api || collectionId.isEmpty()) return;
+    const quint64 viewGen = m_viewGen;
+    const QString encodedId = QString::fromLatin1(QUrl::toPercentEncoding(collectionId));
+    QPointer<AiConsoleView> self(this);
+    m_api->deleteReq(QStringLiteral("/api/ai/knowledge/collections/%1").arg(encodedId),
+                     [self, collectionId, viewGen](const QByteArray& body, int status, const QString& err) {
+                         if (!self || self->m_viewGen != viewGen) return;
+                         if (!err.isEmpty() || status < 200 || status >= 300) {
+                             self->showErrorBanner(tr("删除知识库集合失败: %1")
+                                                       .arg(extractErrorMessage(body, status, err)));
+                             return;
+                         }
+                         self->clearErrorBanner();
+                         for (int i = self->m_collections.size() - 1; i >= 0; --i) {
+                             if (self->m_collections.at(i).id == collectionId) {
+                                 self->m_collections.removeAt(i);
+                             }
+                         }
+                         self->rebuildCollectionsList();
+                     });
+}
+
+void AiConsoleView::rebuildAttachmentsList() {
+    if (!m_attachmentsList) return;
+    const QStringList prevChecked = selectedAttachmentIds();
+    const QSet<QString> checkedSet(prevChecked.begin(), prevChecked.end());
+    const bool hadItems = m_attachmentsList->count() > 0;
+    m_attachmentsList->blockSignals(true);
+    m_attachmentsList->clear();
+    for (const auto& a : m_attachments) {
+        const QString sizeStr = a.size >= 1024
+            ? QStringLiteral("%1 KB").arg(qMax<qint64>(1, a.size / 1024))
+            : QStringLiteral("%1 B").arg(a.size);
+        auto* item = new QListWidgetItem(QStringLiteral("%1 (%2)").arg(a.filename, sizeStr), m_attachmentsList);
+        item->setData(Qt::UserRole, a.id);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState((!hadItems || checkedSet.contains(a.id)) ? Qt::Checked : Qt::Unchecked);
+    }
+    m_attachmentsList->blockSignals(false);
+    updateDrawerBadgeCount();
+}
+
+void AiConsoleView::rebuildCollectionsList() {
+    if (!m_collectionsList) return;
+    QSet<QString> checkedSet;
+    for (int i = 0; i < m_collectionsList->count(); ++i) {
+        auto* item = m_collectionsList->item(i);
+        if (item && item->checkState() == Qt::Checked) {
+            checkedSet.insert(item->data(Qt::UserRole).toString());
+        }
+    }
+    m_collectionsList->blockSignals(true);
+    m_collectionsList->clear();
+    for (const auto& c : m_collections) {
+        const QString label = c.shared ? tr("%1 [共享]").arg(c.name) : c.name;
+        auto* item = new QListWidgetItem(label, m_collectionsList);
+        item->setData(Qt::UserRole, c.id);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(checkedSet.contains(c.id) ? Qt::Checked : Qt::Unchecked);
+    }
+    m_collectionsList->blockSignals(false);
+    updateDrawerBadgeCount();
+}
+
+QStringList AiConsoleView::selectedAttachmentIds() const {
+    QStringList ids;
+    if (!m_attachmentsList) return ids;
+    for (int i = 0; i < m_attachmentsList->count(); ++i) {
+        auto* item = m_attachmentsList->item(i);
+        if (item && item->checkState() == Qt::Checked) {
+            const QString id = item->data(Qt::UserRole).toString();
+            if (!id.isEmpty()) ids.append(id);
+        }
+    }
+    return ids;
+}
+
+QList<qint64> AiConsoleView::selectedKnowledgeCollectionIds() const {
+    QList<qint64> ids;
+    if (!m_collectionsList) return ids;
+    for (int i = 0; i < m_collectionsList->count(); ++i) {
+        auto* item = m_collectionsList->item(i);
+        if (item && item->checkState() == Qt::Checked) {
+            bool ok = false;
+            const qint64 id = item->data(Qt::UserRole).toString().toLongLong(&ok);
+            if (ok && id > 0) ids.append(id);
+        }
+    }
+    return ids;
+}
+
+void AiConsoleView::updateDrawerBadgeCount() {
+    if (!m_drawerToggleBtn) return;
+    const int selected = selectedAttachmentIds().size() + selectedKnowledgeCollectionIds().size();
+    m_drawerToggleBtn->setText(selected > 0
+                                   ? tr("知识库 / 附件 (%1)").arg(selected)
+                                   : tr("知识库 / 附件"));
+}
+
+void AiConsoleView::selectBeaconInCombo(const QString& beaconId) {
+    if (!m_beaconCombo || beaconId.trimmed().isEmpty()) return;
+    int idx = m_beaconCombo->findData(beaconId);
+    if (idx < 0) {
+        refreshBeaconContextList();
+        idx = m_beaconCombo->findData(beaconId);
+    }
+    if (idx < 0) {
+        m_beaconCombo->addItem(beaconId, beaconId);
+        idx = m_beaconCombo->count() - 1;
+    }
+    m_beaconCombo->setCurrentIndex(idx);
+}
+
+void AiConsoleView::focusBeaconContext(const QString& beaconId,
+                                       const QString& prefillPrompt,
+                                       bool autoSend) {
+    if (!beaconId.trimmed().isEmpty()) {
+        selectBeaconInCombo(beaconId.trimmed());
+    }
+    if (m_promptEdit && !prefillPrompt.isEmpty()) {
+        m_promptEdit->setPlainText(prefillPrompt);
+        m_promptEdit->setFocus();
+    }
+    if (autoSend && !prefillPrompt.trimmed().isEmpty()) {
+        sendPrompt();
+    }
+}
+
+void AiConsoleView::suggestNextStepsForBeacon(const QString& beaconId) {
+    if (!m_api) return;
+    if (!beaconId.trimmed().isEmpty()) {
+        selectBeaconInCombo(beaconId.trimmed());
+    }
+    const QString targetId = !beaconId.trimmed().isEmpty()
+        ? beaconId.trimmed()
+        : (m_beaconCombo ? m_beaconCombo->currentData().toString() : QString());
+    if (targetId.isEmpty()) {
+        showErrorBanner(tr("请先在下方选择一个上下文 Beacon，再获取下一步建议。"));
+        return;
+    }
+    clearErrorBanner();
+    if (m_streamStatusLabel) m_streamStatusLabel->setText(tr("生成下一步建议中…"));
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/suggest-next-steps"),
+                    QJsonObject{{QStringLiteral("agent_id"), targetId}},
+                    [self, targetId, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
+                        if (self->m_streamStatusLabel && !self->m_streaming) {
+                            self->m_streamStatusLabel->setText(tr("就绪"));
+                        }
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("获取下一步建议失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        const QJsonObject data = unwrapDataObject(body);
+                        const QString host = data.value(QStringLiteral("hostname")).toString(targetId);
+                        const QJsonArray suggestions = data.value(QStringLiteral("suggestions")).toArray();
+                        QStringList lines;
+                        lines.append(tr("### 下一步战术建议 · %1 (`%2`)").arg(host, targetId));
+                        if (suggestions.isEmpty()) {
+                            lines.append(tr("暂无推荐操作。"));
+                        } else {
+                            int idx = 1;
+                            for (const QJsonValue& v : suggestions) {
+                                if (!v.isObject()) continue;
+                                const QJsonObject sg = v.toObject();
+                                const QString risk = sg.value(QStringLiteral("risk")).toString(QStringLiteral("medium"));
+                                const QString action = sg.value(QStringLiteral("action")).toString();
+                                const QString reason = sg.value(QStringLiteral("reason")).toString();
+                                const QString hint = sg.value(QStringLiteral("command_hint")).toString();
+                                QString line = QStringLiteral("%1. **[%2] %3**").arg(idx++).arg(risk.toUpper(), action);
+                                if (!reason.isEmpty()) line += QStringLiteral(" — ") + reason;
+                                if (!hint.isEmpty()) line += QStringLiteral("\n   `%1`").arg(hint);
+                                lines.append(line);
+                            }
+                        }
+                        core::AiMessage msg;
+                        msg.role = QStringLiteral("assistant");
+                        msg.content = lines.join(QStringLiteral("\n"));
+                        self->m_messages.append(msg);
+                        self->renderConversation();
+                    });
+}
+
+void AiConsoleView::analyzeTaskById(const QString& taskId, const QString& beaconId) {
+    if (!m_api || taskId.trimmed().isEmpty()) return;
+    if (!beaconId.trimmed().isEmpty()) {
+        selectBeaconInCombo(beaconId.trimmed());
+    }
+    bool okNum = false;
+    const qint64 numericTaskId = taskId.trimmed().toLongLong(&okNum);
+    if (!okNum || numericTaskId <= 0) {
+        showErrorBanner(tr("无效的任务 ID: %1").arg(taskId));
+        return;
+    }
+    clearErrorBanner();
+    if (m_streamStatusLabel) m_streamStatusLabel->setText(tr("分析任务 #%1 中…").arg(numericTaskId));
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/analyze-result"),
+                    QJsonObject{{QStringLiteral("task_id"), numericTaskId}},
+                    [self, numericTaskId, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
+                        if (self->m_streamStatusLabel && !self->m_streaming) {
+                            self->m_streamStatusLabel->setText(tr("就绪"));
+                        }
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("AI 分析任务 #%1 失败: %2")
+                                                      .arg(numericTaskId)
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        const QJsonObject data = unwrapDataObject(body);
+                        const QJsonObject analysis = data.value(QStringLiteral("analysis")).isObject()
+                            ? data.value(QStringLiteral("analysis")).toObject()
+                            : data;
+                        QStringList lines;
+                        lines.append(tr("### 任务 #%1 AI 分析").arg(numericTaskId));
+                        const QString summary = analysis.value(QStringLiteral("summary")).toString();
+                        if (!summary.isEmpty()) lines.append(summary);
+                        const QJsonArray highlights = analysis.value(QStringLiteral("highlights")).toArray();
+                        if (!highlights.isEmpty()) {
+                            lines.append(tr("**关键发现：**"));
+                            for (const QJsonValue& v : highlights) {
+                                if (!v.isObject()) continue;
+                                const QJsonObject h = v.toObject();
+                                lines.append(QStringLiteral("- [%1/%2] %3")
+                                                 .arg(h.value(QStringLiteral("severity")).toString(QStringLiteral("info")).toUpper(),
+                                                      h.value(QStringLiteral("kind")).toString(QStringLiteral("other")),
+                                                      h.value(QStringLiteral("text")).toString()));
+                            }
+                        }
+                        const QJsonArray nextSteps = analysis.value(QStringLiteral("next_steps")).toArray();
+                        if (!nextSteps.isEmpty()) {
+                            lines.append(tr("**建议下一步：**"));
+                            for (const QJsonValue& v : nextSteps) {
+                                if (!v.toString().trimmed().isEmpty()) {
+                                    lines.append(QStringLiteral("- %1").arg(v.toString().trimmed()));
+                                }
+                            }
+                        }
+                        core::AiMessage msg;
+                        msg.role = QStringLiteral("assistant");
+                        msg.content = lines.join(QStringLiteral("\n"));
+                        self->m_messages.append(msg);
+                        self->renderConversation();
+                    });
+}
+
+void AiConsoleView::runNlQuery(const QString& question) {
+    const QString q = question.trimmed();
+    if (!m_api || q.isEmpty()) return;
+    clearErrorBanner();
+    if (m_streamStatusLabel) m_streamStatusLabel->setText(tr("检索历史任务中…"));
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/nl-query"),
+                    QJsonObject{{QStringLiteral("question"), q}},
+                    [self, q, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
+                        if (self->m_streamStatusLabel && !self->m_streaming) {
+                            self->m_streamStatusLabel->setText(tr("就绪"));
+                        }
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("历史查询失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        const QJsonObject data = unwrapDataObject(body);
+                        const QJsonArray tasks = data.value(QStringLiteral("tasks")).toArray();
+                        QStringList lines;
+                        lines.append(tr("### 历史任务查询：%1（匹配 %2 条）").arg(q).arg(tasks.size()));
+                        if (tasks.isEmpty()) {
+                            lines.append(tr("未找到匹配的历史任务。"));
+                        } else {
+                            for (const QJsonValue& v : tasks) {
+                                if (!v.isObject()) continue;
+                                const QJsonObject t = v.toObject();
+                                const QString tid = jsonIdToString(t.value(QStringLiteral("id")));
+                                const QString aid = t.value(QStringLiteral("agent_id")).toString();
+                                const QString type = t.value(QStringLiteral("type")).toString();
+                                const QString st = t.value(QStringLiteral("status")).toString();
+                                const QString cmd = t.value(QStringLiteral("command")).toString();
+                                const QString res = t.value(QStringLiteral("result")).toString();
+                                QString line = QStringLiteral("- `#%1` [%2/%3] `%4`").arg(tid, type, st, aid);
+                                if (!cmd.isEmpty()) line += QStringLiteral(" `%1`").arg(cmd);
+                                if (!res.isEmpty()) line += QStringLiteral(" — %1").arg(res.left(120));
+                                lines.append(line);
+                            }
+                        }
+                        core::AiMessage msg;
+                        msg.role = QStringLiteral("assistant");
+                        msg.content = lines.join(QStringLiteral("\n"));
+                        self->m_messages.append(msg);
+                        self->renderConversation();
+                    });
+}
+
+void AiConsoleView::generatePlaybook(const QString& goal) {
+    const QString g = goal.trimmed();
+    if (!m_api || g.isEmpty()) return;
+    clearErrorBanner();
+    if (m_streamStatusLabel) m_streamStatusLabel->setText(tr("生成战术剧本中…"));
+    QJsonObject payload{{QStringLiteral("goal"), g}};
+    if (m_beaconCombo) {
+        const QString aid = m_beaconCombo->currentData().toString();
+        if (!aid.isEmpty()) payload.insert(QStringLiteral("agent_id"), aid);
+    }
+    const quint64 viewGen = m_viewGen;
+    const quint64 sessionGen = m_sessionGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/generate-playbook"),
+                    payload,
+                    [self, viewGen, sessionGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen || self->m_sessionGen != sessionGen) return;
+                        if (self->m_streamStatusLabel && !self->m_streaming) {
+                            self->m_streamStatusLabel->setText(tr("就绪"));
+                        }
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("生成剧本失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        const QJsonObject pb = unwrapDataObject(body);
+                        self->m_lastDraftedPlaybook = pb;
+                        if (self->m_savePlaybookBtn) {
+                            self->m_savePlaybookBtn->show();
+                        }
+                        const QString name = pb.value(QStringLiteral("name")).toString(QStringLiteral("playbook"));
+                        const QString desc = pb.value(QStringLiteral("description")).toString();
+                        const QJsonArray steps = pb.value(QStringLiteral("steps")).toArray();
+                        QStringList lines;
+                        lines.append(tr("### 剧本草案：`%1`").arg(name));
+                        if (!desc.isEmpty()) lines.append(desc);
+                        int idx = 1;
+                        for (const QJsonValue& v : steps) {
+                            if (!v.isObject()) continue;
+                            const QJsonObject st = v.toObject();
+                            QString line = QStringLiteral("%1. `%2` (%3)")
+                                               .arg(idx++)
+                                               .arg(st.value(QStringLiteral("command")).toString(),
+                                                    st.value(QStringLiteral("shell")).toString(QStringLiteral("cmd.exe")));
+                            const QString why = st.value(QStringLiteral("rationale")).toString();
+                            if (!why.isEmpty()) line += QStringLiteral(" — ") + why;
+                            lines.append(line);
+                        }
+                        core::AiMessage msg;
+                        msg.role = QStringLiteral("assistant");
+                        msg.content = lines.join(QStringLiteral("\n"));
+                        self->m_messages.append(msg);
+                        self->renderConversation();
+                    });
+}
+
+void AiConsoleView::saveLastPlaybook() {
+    if (!m_api || m_lastDraftedPlaybook.isEmpty()) return;
+    const quint64 viewGen = m_viewGen;
+    QPointer<AiConsoleView> self(this);
+    m_api->postJson(QStringLiteral("/api/ai/save-playbook"),
+                    m_lastDraftedPlaybook,
+                    [self, viewGen](const QByteArray& body, int status, const QString& err) {
+                        if (!self || self->m_viewGen != viewGen) return;
+                        if (!err.isEmpty() || status < 200 || status >= 300) {
+                            self->showErrorBanner(tr("保存剧本失败: %1")
+                                                      .arg(extractErrorMessage(body, status, err)));
+                            return;
+                        }
+                        self->clearErrorBanner();
+                        const QJsonObject saved = unwrapDataObject(body);
+                        const QString name = saved.value(QStringLiteral("name")).toString();
+                        self->m_lastDraftedPlaybook = {};
+                        if (self->m_savePlaybookBtn) self->m_savePlaybookBtn->hide();
+                        core::AiMessage msg;
+                        msg.role = QStringLiteral("assistant");
+                        msg.content = tr("已将剧本 `%1` 保存为命令宏，可在任务/宏管理中按审批策略执行。").arg(name);
+                        self->m_messages.append(msg);
+                        self->renderConversation();
+                    });
 }
 
 void AiConsoleView::sendPrompt() {
@@ -1067,6 +2089,18 @@ void AiConsoleView::startRunWithSession(const QString& sessionId, const QString&
                 runBody.insert(QStringLiteral("profile_id"), static_cast<qint64>(numericPid));
             }
         }
+    }
+    const QStringList attIds = selectedAttachmentIds();
+    if (!attIds.isEmpty()) {
+        QJsonArray attArr;
+        for (const QString& aid : attIds) attArr.append(aid);
+        runBody.insert(QStringLiteral("attachment_ids"), attArr);
+    }
+    const QList<qint64> colIds = selectedKnowledgeCollectionIds();
+    if (!colIds.isEmpty()) {
+        QJsonArray colArr;
+        for (qint64 cid : colIds) colArr.append(cid);
+        runBody.insert(QStringLiteral("knowledge_collection_ids"), colArr);
     }
 
     QPointer<AiConsoleView> self(this);

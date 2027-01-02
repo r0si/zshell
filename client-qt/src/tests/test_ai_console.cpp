@@ -981,6 +981,279 @@ private slots:
             QVERIFY(req.method != QLatin1String("GET_STREAM"));
         }
     }
+
+    void sessionSearchRenameAndBranchFlow() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"sessions\":["
+                              "{\"id\":10,\"title\":\"DC01 Recon\"},"
+                              "{\"id\":11,\"title\":\"Web Triage\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/10/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":["
+                              "{\"id\":54,\"role\":\"user\",\"content\":\"check dc\"},"
+                              "{\"id\":55,\"role\":\"assistant\",\"content\":\"DC01 online\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/10")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":10,\"title\":\"DC01 PrivEsc\"}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/10/branch")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":20,\"title\":\"DC01 PrivEsc (branch)\"}}"),
+            201, {}
+        };
+        transport.routes[QStringLiteral("/ai/sessions/20/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[{\"id\":60,\"role\":\"assistant\",\"content\":\"Branched content\"}]}}"),
+            200, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        view.loadSessions();
+
+        auto* filterEdit = view.findChild<QLineEdit*>(QStringLiteral("aiSessionFilterEdit"));
+        auto* list = view.findChild<QListWidget*>(QStringLiteral("aiSessionList"));
+        auto* branchBtn = view.findChild<QPushButton*>(QStringLiteral("aiBranchSessionBtn"));
+        QVERIFY(filterEdit && list && branchBtn);
+        QCOMPARE(list->count(), 2);
+
+        filterEdit->setText(QStringLiteral("dc01"));
+        int visibleCount = 0;
+        for (int i = 0; i < list->count(); ++i) {
+            if (!list->item(i)->isHidden()) ++visibleCount;
+        }
+        QCOMPARE(visibleCount, 1);
+        filterEdit->clear();
+
+        view.selectSession(QStringLiteral("10"));
+        QVERIFY(branchBtn->isEnabled());
+
+        transport.requests.clear();
+        view.renameSession(QStringLiteral("10"), QStringLiteral("DC01 PrivEsc"));
+        bool sawRenamePut = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("PUT_JSON") && req.path == QLatin1String("/ai/sessions/10")) {
+                QCOMPARE(req.jsonBody.toObject().value(QStringLiteral("title")).toString(), QStringLiteral("DC01 PrivEsc"));
+                sawRenamePut = true;
+            }
+        }
+        QVERIFY(sawRenamePut);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("DC01 PrivEsc"));
+
+        transport.requests.clear();
+        view.branchActiveSession();
+        bool sawBranchPost = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") && req.path == QLatin1String("/ai/sessions/10/branch")) {
+                QCOMPARE(req.jsonBody.toObject().value(QStringLiteral("message_id")).toInt(), 55);
+                sawBranchPost = true;
+            }
+        }
+        QVERIFY(sawBranchPost);
+        QCOMPARE(list->count(), 3);
+        QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), QStringLiteral("20"));
+    }
+
+    void attachmentsAndKnowledgeDrawerLazyLoadsAndInjectsIntoRuns() {
+        zshell::core::AppState state;
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/ai/sessions/10/messages")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"messages\":[]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/sessions/10/attachments")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":\"att-1\",\"filename\":\"scan.log\",\"size\":128}]}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/knowledge/collections")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":3,\"name\":\"Internal SOP\",\"shared\":false}]}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/knowledge/collections/3/attachments/att-1")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":9,\"name\":\"scan.log\"}}"),
+            201, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/runs")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":\"run-rag-1\",\"status\":\"queued\"}}"),
+            202, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+        view.loadSessions();
+        view.selectSession(QStringLiteral("10"));
+
+        // Closed drawer must make zero attachments or knowledge calls.
+        for (const auto& req : transport.requests) {
+            QVERIFY(!req.path.contains(QStringLiteral("/attachments")));
+            QVERIFY(!req.path.contains(QStringLiteral("/knowledge")));
+        }
+
+        auto* drawerToggle = view.findChild<QPushButton*>(QStringLiteral("aiDrawerToggleBtn"));
+        auto* drawer = view.findChild<QFrame*>(QStringLiteral("aiContextDrawer"));
+        auto* attList = view.findChild<QListWidget*>(QStringLiteral("aiAttachmentsList"));
+        auto* colList = view.findChild<QListWidget*>(QStringLiteral("aiCollectionsList"));
+        auto* errorBanner = view.findChild<QFrame*>(QStringLiteral("aiErrorBanner"));
+        QVERIFY(drawerToggle && drawer && attList && colList && errorBanner);
+        QVERIFY(drawer->isHidden());
+
+        drawerToggle->click();
+        QVERIFY(!drawer->isHidden());
+        QCOMPARE(attList->count(), 1);
+        QCOMPARE(colList->count(), 1);
+
+        // Upload a local file via multipart postRaw.
+        QTemporaryDir tmpDir(
+            QCoreApplication::applicationDirPath() + QStringLiteral("/ai-att-test-XXXXXX"));
+        QVERIFY2(tmpDir.isValid(), qPrintable(tmpDir.errorString()));
+        const QString samplePath = tmpDir.filePath(QStringLiteral("notes.txt"));
+        {
+            QFile f(samplePath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("target host findings");
+        }
+        transport.routes[QStringLiteral("/api/ai/sessions/10/attachments")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":[{\"id\":\"att-2\",\"filename\":\"notes.txt\",\"size\":20}]}"),
+            201, {}
+        };
+        transport.requests.clear();
+        view.uploadAttachmentFile(samplePath);
+        bool sawRawUpload = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_RAW") && req.path == QLatin1String("/api/ai/sessions/10/attachments")) {
+                const QJsonObject rawObj = req.jsonBody.toObject();
+                QVERIFY(rawObj.value(QStringLiteral("content_type")).toString().startsWith(QStringLiteral("multipart/form-data; boundary=")));
+                QVERIFY(rawObj.value(QStringLiteral("body")).toString().contains(QStringLiteral("target host findings")));
+                sawRawUpload = true;
+            }
+        }
+        QVERIFY(sawRawUpload);
+        QCOMPARE(attList->count(), 2);
+
+        // Failed upload surfaces error banner without mutating existing list state.
+        transport.routes[QStringLiteral("/api/ai/sessions/10/attachments")] = {
+            QByteArrayLiteral("{\"error\":\"unsupported file type\"}"),
+            400, {}
+        };
+        view.uploadAttachmentFile(samplePath);
+        QVERIFY(!errorBanner->isHidden());
+        QCOMPARE(attList->count(), 2);
+
+        // Promote attachment to collection.
+        transport.requests.clear();
+        view.promoteAttachmentToCollection(QStringLiteral("att-1"), QStringLiteral("3"));
+        bool sawPromote = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") &&
+                req.path == QLatin1String("/api/ai/knowledge/collections/3/attachments/att-1")) {
+                sawPromote = true;
+            }
+        }
+        QVERIFY(sawPromote);
+
+        // Check att-1 + collection 3 and verify both flow into POST /api/ai/runs.
+        attList->item(0)->setCheckState(Qt::Checked);
+        attList->item(1)->setCheckState(Qt::Unchecked);
+        colList->item(0)->setCheckState(Qt::Checked);
+        auto* promptEdit = view.findChild<QPlainTextEdit*>(QStringLiteral("aiPromptEdit"));
+        auto* sendBtn = view.findChild<QPushButton*>(QStringLiteral("aiSendBtn"));
+        QVERIFY(promptEdit && sendBtn);
+        transport.requests.clear();
+        promptEdit->setPlainText(QStringLiteral("query SOP"));
+        sendBtn->click();
+
+        bool sawRagRun = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") && req.path == QLatin1String("/api/ai/runs")) {
+                const QJsonObject body = req.jsonBody.toObject();
+                const QJsonArray aIds = body.value(QStringLiteral("attachment_ids")).toArray();
+                const QJsonArray cIds = body.value(QStringLiteral("knowledge_collection_ids")).toArray();
+                QCOMPARE(aIds.size(), 1);
+                QCOMPARE(aIds.at(0).toString(), QStringLiteral("att-1"));
+                QCOMPARE(cIds.size(), 1);
+                QCOMPARE(cIds.at(0).toInt(), 3);
+                sawRagRun = true;
+            }
+        }
+        QVERIFY(sawRagRun);
+    }
+
+    void tacticalQuickActionsAndPublicEntryPoints() {
+        zshell::core::AppState state;
+        zshell::core::Beacon b;
+        b.id = QStringLiteral("b-dc01");
+        b.hostname = QStringLiteral("DC01");
+        b.status = QStringLiteral("online");
+        state.setBeacons({b});
+
+        MockAiTransport transport;
+        transport.routes[QStringLiteral("/api/ai/suggest-next-steps")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"agent_id\":\"b-dc01\",\"hostname\":\"DC01\",\"suggestions\":["
+                              "{\"action\":\"Check local privileges\",\"reason\":\"Non-elevated shell\",\"risk\":\"low\",\"command_hint\":\"whoami /priv\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/analyze-result")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"analysis\":{\"summary\":\"Defender active on DC01\","
+                              "\"highlights\":[{\"kind\":\"av\",\"severity\":\"high\",\"text\":\"MsMpEng.exe detected\"}],"
+                              "\"next_steps\":[\"Avoid noisy shell commands\"]}}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/nl-query")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"tasks\":[{\"id\":91,\"agent_id\":\"b-dc01\",\"type\":\"shell\",\"command\":\"net user\",\"status\":\"failed\",\"result\":\"access denied\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/generate-playbook")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"name\":\"enum_shares\",\"description\":\"List SMB shares\","
+                              "\"steps\":[{\"command\":\"net view\",\"shell\":\"cmd.exe\",\"rationale\":\"Find shares\"}]}}"),
+            200, {}
+        };
+        transport.routes[QStringLiteral("/api/ai/save-playbook")] = {
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"id\":12,\"name\":\"enum_shares\",\"steps\":1}}"),
+            200, {}
+        };
+
+        zshell::ui::AiConsoleView view(&state, &transport);
+
+        // Zero inline stylesheets & comfortable minimum width.
+        for (QWidget* w : view.findChildren<QWidget*>()) {
+            QVERIFY2(w->styleSheet().isEmpty(), qPrintable(QStringLiteral("Inline stylesheet on: ") + w->objectName()));
+        }
+        QVERIFY2(view.minimumSizeHint().width() <= 900,
+                 qPrintable(QStringLiteral("AiConsoleView min width too large: %1").arg(view.minimumSizeHint().width())));
+
+        view.focusBeaconContext(QStringLiteral("b-dc01"), QStringLiteral("check privileges"), false);
+        auto* beaconCombo = view.findChild<QComboBox*>(QStringLiteral("aiBeaconCombo"));
+        auto* promptEdit = view.findChild<QPlainTextEdit*>(QStringLiteral("aiPromptEdit"));
+        QVERIFY(beaconCombo && promptEdit);
+        QCOMPARE(beaconCombo->currentData().toString(), QStringLiteral("b-dc01"));
+        QCOMPARE(promptEdit->toPlainText(), QStringLiteral("check privileges"));
+
+        view.suggestNextStepsForBeacon(QStringLiteral("b-dc01"));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("Check local privileges")));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("whoami /priv")));
+
+        view.analyzeTaskById(QStringLiteral("88"), QStringLiteral("b-dc01"));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("Defender active on DC01")));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("MsMpEng.exe detected")));
+
+        view.runNlQuery(QStringLiteral("recent failed tasks"));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("net user")));
+
+        view.generatePlaybook(QStringLiteral("enum shares"));
+        QVERIFY(view.renderedConversationText().contains(QStringLiteral("enum_shares")));
+        auto* savePlaybookBtn = view.findChild<QPushButton*>(QStringLiteral("aiSavePlaybookBtn"));
+        QVERIFY(savePlaybookBtn && !savePlaybookBtn->isHidden());
+        transport.requests.clear();
+        savePlaybookBtn->click();
+        bool sawSavePlaybook = false;
+        for (const auto& req : transport.requests) {
+            if (req.method == QLatin1String("POST_JSON") && req.path == QLatin1String("/api/ai/save-playbook")) {
+                sawSavePlaybook = true;
+            }
+        }
+        QVERIFY(sawSavePlaybook);
+    }
 };
 
 QTEST_MAIN(AiConsoleTest)
