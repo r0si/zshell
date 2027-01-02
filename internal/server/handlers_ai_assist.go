@@ -32,26 +32,88 @@ const aiSuggestionMaxItems = 6
 // aiPlaybookMaxSteps caps a drafted playbook; the macro runner takes the rest.
 const aiPlaybookMaxSteps = 12
 
-// aiAssistReady reports whether one-shot AI helpers may run.
+// aiAssistReady reports whether legacy config AI helpers may run.
 func (s *Server) aiAssistReady() bool {
 	if s.cfg == nil {
 		return false
 	}
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
-	return s.cfg.AI.Enabled && s.cfg.AI.APIKey != ""
+	return s.cfg.AI.Enabled && (strings.TrimSpace(s.cfg.AI.APIKey) != "" || strings.TrimSpace(os.Getenv("FORGEC2_AI_API_KEY")) != "")
+}
+
+func (s *Server) countEnabledAIProfilesWithKey(tenantID uint) int64 {
+	if s == nil || s.db == nil || !s.db.Migrator().HasTable(&db.AIProviderProfile{}) {
+		return 0
+	}
+	var count int64
+	if err := s.db.Model(&db.AIProviderProfile{}).
+		Where("tenant_id = ? AND enabled = ? AND TRIM(api_key) <> ''", tenantID, true).
+		Count(&count).Error; err != nil {
+		return 0
+	}
+	return count
+}
+
+func (s *Server) aiAssistPrincipal(c *gin.Context) aiPrincipal {
+	if c == nil {
+		return aiPrincipal{}
+	}
+	if s.db != nil && s.db.Migrator().HasTable(&db.User{}) {
+		if p, ok := s.currentAIPrincipal(c); ok {
+			return p
+		}
+	}
+	return aiPrincipal{
+		UserID:   c.GetUint("user_id"),
+		Username: c.GetString("user"),
+		TenantID: c.GetUint("tenant_id"),
+		Role:     c.GetString("user_role"),
+	}
+}
+
+// aiAssistReadyFor reports whether one-shot AI helpers may run for this
+// request, honoring both enabled tenant AIProviderProfile records and legacy
+// config.yaml credentials.
+func (s *Server) aiAssistReadyFor(c *gin.Context) (aiPrincipal, bool) {
+	principal := s.aiAssistPrincipal(c)
+	if s.countEnabledAIProfilesWithKey(principal.TenantID) > 0 {
+		return principal, true
+	}
+	return principal, s.aiAssistReady()
 }
 
 // aiOneShot performs a single non-streaming completion (system + user) and
 // returns the assistant text. It reuses aiDoRequest so SSRF protection,
 // endpoint resolution, claude conversion and retry/backoff all apply.
 func (s *Server) aiOneShot(parent context.Context, system, user string, maxTokens int) (string, error) {
-	providerConfig, err := s.aiProviderRequestConfigSnapshot()
-	if err != nil {
-		return "", err
+	return s.aiOneShotFor(parent, aiPrincipal{}, system, user, maxTokens)
+}
+
+func (s *Server) aiOneShotFor(parent context.Context, principal aiPrincipal, system, user string, maxTokens int) (string, error) {
+	var providerConfig aiProviderRequestConfig
+	resolved := false
+	if s.db != nil && s.db.Migrator().HasTable(&db.AIProviderProfile{}) && s.countEnabledAIProfilesWithKey(principal.TenantID) > 0 {
+		if profile, err := s.resolveAIRunProfile(principal, nil); err == nil {
+			providerConfig = aiProviderRequestConfig{
+				enabled:  true,
+				provider: profile.Provider,
+				endpoint: profile.Endpoint,
+				apiKey:   profile.APIKey,
+				model:    profile.Model,
+			}
+			resolved = true
+		}
 	}
-	if !providerConfig.enabled || strings.TrimSpace(providerConfig.apiKey) == "" {
-		return "", errAIDisabled
+	if !resolved {
+		var err error
+		providerConfig, err = s.aiProviderRequestConfigSnapshot()
+		if err != nil {
+			return "", err
+		}
+		if !providerConfig.enabled || strings.TrimSpace(providerConfig.apiKey) == "" {
+			return "", errAIDisabled
+		}
 	}
 	if maxTokens <= 0 {
 		maxTokens = 2048
@@ -199,9 +261,10 @@ func aiAssistUnavailable(c *gin.Context) {
 // entirely when the subsystem is off (graceful degradation contract).
 func (s *Server) handleAIStatus(c *gin.Context) {
 	type aiStatus struct {
-		Enabled      bool `json:"enabled"`
-		HasAPIKey    bool `json:"has_api_key"`
-		AllowExecute bool `json:"allow_execute"`
+		Enabled      bool  `json:"enabled"`
+		HasAPIKey    bool  `json:"has_api_key"`
+		AllowExecute bool  `json:"allow_execute"`
+		ProfileCount int64 `json:"profile_count"`
 	}
 	st := aiStatus{}
 	if s.cfg != nil {
@@ -212,13 +275,20 @@ func (s *Server) handleAIStatus(c *gin.Context) {
 		st.AllowExecute = s.cfg.AI.AllowExecute
 		s.configMu.RUnlock()
 	}
+	principal := s.aiAssistPrincipal(c)
+	if count := s.countEnabledAIProfilesWithKey(principal.TenantID); count > 0 {
+		st.ProfileCount = count
+		st.Enabled = true
+		st.HasAPIKey = true
+	}
 	respond(c, st)
 }
 
 // handleAIAnalyzeResult summarizes one task's raw output into structured,
 // scannable findings. Read-only; never executes anything.
 func (s *Server) handleAIAnalyzeResult(c *gin.Context) {
-	if !s.aiAssistReady() {
+	principal, ready := s.aiAssistReadyFor(c)
+	if !ready {
 		aiAssistUnavailable(c)
 		return
 	}
@@ -258,7 +328,7 @@ func (s *Server) handleAIAnalyzeResult(c *gin.Context) {
 {"summary":"2-3 sentence plain summary","highlights":[{"kind":"priv|av|network|path|cred|other","severity":"info|low|medium|high","text":"short finding"}],"next_steps":["imperative suggestion"]}
 Highlight rules: privileged processes/SYSTEM/admin groups -> kind=priv; antivirus/EDR (Defender, 360, Huorong, CrowdStrike, SentinelOne...) -> kind=av severity=high; unusual outbound connections/RDP/tunnels -> kind=network; sensitive paths (passwords, keys, DB dumps) -> kind=path; credentials/tokens/hashes -> kind=cred severity=high. Max 8 highlights, max 4 next_steps. Reply in the language of the output data.`
 
-	text, err := s.aiOneShot(c.Request.Context(), system, "Task type: "+task.Type+"\nCommand: "+truncateStr(task.Command, 500)+"\n\nOutput:\n"+excerpt, 1500)
+	text, err := s.aiOneShotFor(c.Request.Context(), principal, system, "Task type: "+task.Type+"\nCommand: "+truncateStr(task.Command, 500)+"\n\nOutput:\n"+excerpt, 1500)
 	if err != nil {
 		if errors.Is(err, errAIDisabled) {
 			aiAssistUnavailable(c)
@@ -337,7 +407,8 @@ func (s *Server) buildAttackSurfaceData(agent db.Implant) (map[string]interface{
 // handleAISuggestNextSteps ranks concrete follow-up actions for one agent.
 // Purely advisory: execution still goes through normal approval semantics.
 func (s *Server) handleAISuggestNextSteps(c *gin.Context) {
-	if !s.aiAssistReady() {
+	principal, ready := s.aiAssistReadyFor(c)
+	if !ready {
 		aiAssistUnavailable(c)
 		return
 	}
@@ -387,7 +458,7 @@ func (s *Server) handleAISuggestNextSteps(c *gin.Context) {
 	system := `You are a senior red-team operator advising on next steps for one compromised host. Given the JSON context, reply with ONLY a JSON array (max 6 items), each: {"action":"short imperative title","reason":"why now, grounded in the data","risk":"low|medium|high","command_hint":"concrete command or empty"}.
 Order by operational value. Prefer OPSEC-quiet actions. If host is elevated with creds nearby, prioritize credential access/lateral movement; if not elevated, privilege escalation; if stale/offline, re-acquisition. Never include destructive commands. Reply in Chinese when hostnames/domains look Chinese-domain-joined, else English.`
 
-	text, err := s.aiOneShot(c.Request.Context(), system, string(surfaceJSON), 1200)
+	text, err := s.aiOneShotFor(c.Request.Context(), principal, system, string(surfaceJSON), 1200)
 	if err != nil {
 		if errors.Is(err, errAIDisabled) {
 			aiAssistUnavailable(c)
@@ -452,7 +523,8 @@ func (s *Server) handleAINLQuery(c *gin.Context) {
 		respondError(c, http.StatusForbidden, "tasks read permission required")
 		return
 	}
-	if !s.aiAssistReady() {
+	principal, ready := s.aiAssistReadyFor(c)
+	if !ready {
 		aiAssistUnavailable(c)
 		return
 	}
@@ -467,7 +539,7 @@ func (s *Server) handleAINLQuery(c *gin.Context) {
 	system := `Convert the user's question about C2 task history into a search filter. Reply with ONLY JSON: {"keywords":["substring",...],"agent_hostname":"","task_type":"","status":"","since_days":30}.
 Rules: keywords = distinctive words likely inside command/result text ([] for none); status only one of pending/pending_approval/running/completed/failed/cancelled else ""; task_type examples shell,screenshot,keylogger_dump,download,upload,lateral else ""; since_days integer 1-365 default 30. Empty string means no filter.`
 
-	text, err := s.aiOneShot(c.Request.Context(), system, strings.TrimSpace(req.Question), 300)
+	text, err := s.aiOneShotFor(c.Request.Context(), principal, system, strings.TrimSpace(req.Question), 300)
 	if err != nil {
 		if errors.Is(err, errAIDisabled) {
 			aiAssistUnavailable(c)
@@ -546,7 +618,8 @@ Rules: keywords = distinctive words likely inside command/result text ([] for no
 // handleAIGeneratePlaybook drafts a macro from a natural-language goal,
 // optionally personalized for one agent's profile. Draft only - nothing runs.
 func (s *Server) handleAIGeneratePlaybook(c *gin.Context) {
-	if !s.aiAssistReady() {
+	principal, ready := s.aiAssistReadyFor(c)
+	if !ready {
 		aiAssistUnavailable(c)
 		return
 	}
@@ -571,7 +644,7 @@ func (s *Server) handleAIGeneratePlaybook(c *gin.Context) {
 	system := `You are a red-team playbook designer for Windows/Linux implants managed by Zshell. Given a goal (and optional target profile), draft a step-by-step macro. Reply with ONLY JSON: {"name":"snake_case_name","description":"one line","steps":[{"command":"shell command","shell":"cmd.exe|powershell.exe|/bin/sh","rationale":"why this step"}]}.
 Rules: 2-8 steps, each step self-contained and quiet (prefer built-in tools over downloads). Steps run sequentially on ONE agent. No destructive or persistence-without-consent steps. Use powershell.exe shell for PowerShell cmdlets, /bin/sh on non-Windows targets.`
 
-	text, err := s.aiOneShot(c.Request.Context(), system, "Goal: "+strings.TrimSpace(req.Goal)+contextLine, 1400)
+	text, err := s.aiOneShotFor(c.Request.Context(), principal, system, "Goal: "+strings.TrimSpace(req.Goal)+contextLine, 1400)
 	if err != nil {
 		if errors.Is(err, errAIDisabled) {
 			aiAssistUnavailable(c)
@@ -715,7 +788,8 @@ func (s *Server) handleAISavePlaybook(c *gin.Context) {
 // non-streaming completion over a capped transcript. Accepts either run_id
 // or session_id (latest completed/failed run in that session).
 func (s *Server) handleAIRunReview(c *gin.Context) {
-	if !s.aiAssistReady() {
+	_, ready := s.aiAssistReadyFor(c)
+	if !ready {
 		aiAssistUnavailable(c)
 		return
 	}
@@ -784,7 +858,7 @@ func (s *Server) handleAIRunReview(c *gin.Context) {
 	system := `You are a red-team operations analyst inside a C2 console. Review the finished AI assistant run below and reply with ONLY a JSON object, no prose, in this exact schema:
 {"summary":"2-3 sentence plain summary of what was done","what_worked":["concrete completed item"],"gaps":["what failed or is still unknown"],"next_steps":["imperative follow-up suggestion"]}
 Max 5 items per list. Reply in the language of the transcript.`
-	text, err := s.aiOneShot(c.Request.Context(), system, "Original goal: "+truncateStr(run.Input, 500)+"\n\nTranscript:\n"+transcript, 1500)
+	text, err := s.aiOneShotFor(c.Request.Context(), principal, system, "Original goal: "+truncateStr(run.Input, 500)+"\n\nTranscript:\n"+transcript, 1500)
 	if err != nil {
 		if errors.Is(err, errAIDisabled) {
 			aiAssistUnavailable(c)

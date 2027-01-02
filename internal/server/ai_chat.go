@@ -25,14 +25,18 @@ func (s *Server) aiConfigPublicView() gin.H {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
 	return gin.H{
-		"enabled":          s.cfg.AI.Enabled,
-		"has_api_key":      s.cfg.AI.APIKey != "",
-		"provider":         s.cfg.AI.Provider,
-		"model":            s.cfg.AI.Model,
-		"endpoint":         s.cfg.AI.Endpoint,
-		"system_prompt":    s.cfg.AI.SystemPrompt,
-		"allow_execute":    s.cfg.AI.AllowExecute,
-		"engagement_notes": s.cfg.AI.EngagementNotes,
+		"enabled":                   s.cfg.AI.Enabled,
+		"has_api_key":               s.cfg.AI.APIKey != "",
+		"provider":                  s.cfg.AI.Provider,
+		"model":                     s.cfg.AI.Model,
+		"endpoint":                  s.cfg.AI.Endpoint,
+		"system_prompt":             s.cfg.AI.SystemPrompt,
+		"allow_execute":             s.cfg.AI.AllowExecute,
+		"engagement_notes":          s.cfg.AI.EngagementNotes,
+		"auto_summarize_on_connect": s.cfg.AI.AutoSummarizeOnConnect,
+		"auto_triage_alerts":        s.cfg.AI.AutoTriageAlerts,
+		"auto_run_cooldown_seconds": s.cfg.AI.AutoRunCooldownSeconds,
+		"auto_run_daily_limit":      s.cfg.AI.AutoRunDailyLimit,
 	}
 }
 
@@ -75,14 +79,18 @@ func (s *Server) handleAIConfig(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Enabled         bool   `json:"enabled"`
-		Provider        string `json:"provider"`
-		APIKey          string `json:"api_key"`
-		Model           string `json:"model"`
-		Endpoint        string `json:"endpoint"`
-		SystemPrompt    string `json:"system_prompt"`
-		EngagementNotes string `json:"engagement_notes"`
-		AllowExecute    bool   `json:"allow_execute"`
+		Enabled                bool   `json:"enabled"`
+		Provider               string `json:"provider"`
+		APIKey                 string `json:"api_key"`
+		Model                  string `json:"model"`
+		Endpoint               string `json:"endpoint"`
+		SystemPrompt           string `json:"system_prompt"`
+		EngagementNotes        string `json:"engagement_notes"`
+		AllowExecute           bool   `json:"allow_execute"`
+		AutoSummarizeOnConnect *bool  `json:"auto_summarize_on_connect"`
+		AutoTriageAlerts       *bool  `json:"auto_triage_alerts"`
+		AutoRunCooldownSeconds *int   `json:"auto_run_cooldown_seconds"`
+		AutoRunDailyLimit      *int   `json:"auto_run_daily_limit"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, AIConfigRequestMaxBytes)
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -127,6 +135,14 @@ func (s *Server) handleAIConfig(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, fmt.Sprintf("engagement notes too large (max %d chars)", aiMaxNotesLen))
 		return
 	}
+	if req.AutoRunCooldownSeconds != nil && (*req.AutoRunCooldownSeconds < 0 || *req.AutoRunCooldownSeconds > 86400) {
+		respondError(c, http.StatusBadRequest, "auto_run_cooldown_seconds must be between 0 and 86400")
+		return
+	}
+	if req.AutoRunDailyLimit != nil && (*req.AutoRunDailyLimit < 0 || *req.AutoRunDailyLimit > 10000) {
+		respondError(c, http.StatusBadRequest, "auto_run_daily_limit must be between 0 and 10000")
+		return
+	}
 	if req.Endpoint != "" {
 		if err := s.validateAIEndpoint(req.Endpoint); err != nil {
 			respondError(c, http.StatusBadRequest, "AI endpoint is invalid or blocked")
@@ -137,7 +153,12 @@ func (s *Server) handleAIConfig(c *gin.Context) {
 	s.configMu.RLock()
 	hasExistingAPIKey := strings.TrimSpace(s.cfg.AI.APIKey) != ""
 	s.configMu.RUnlock()
-	if req.Enabled && req.APIKey == "" && !hasExistingAPIKey {
+	hasEnabledProfile := false
+	if s.db != nil {
+		principal := s.aiAssistPrincipal(c)
+		hasEnabledProfile = s.countEnabledAIProfilesWithKey(principal.TenantID) > 0
+	}
+	if req.Enabled && req.APIKey == "" && !hasExistingAPIKey && !hasEnabledProfile {
 		respondError(c, http.StatusBadRequest, "API key is required when AI is enabled")
 		return
 	}
@@ -156,6 +177,18 @@ func (s *Server) handleAIConfig(c *gin.Context) {
 	nextAI.SystemPrompt = req.SystemPrompt
 	nextAI.AllowExecute = req.AllowExecute
 	nextAI.EngagementNotes = req.EngagementNotes
+	if req.AutoSummarizeOnConnect != nil {
+		nextAI.AutoSummarizeOnConnect = *req.AutoSummarizeOnConnect
+	}
+	if req.AutoTriageAlerts != nil {
+		nextAI.AutoTriageAlerts = *req.AutoTriageAlerts
+	}
+	if req.AutoRunCooldownSeconds != nil {
+		nextAI.AutoRunCooldownSeconds = *req.AutoRunCooldownSeconds
+	}
+	if req.AutoRunDailyLimit != nil {
+		nextAI.AutoRunDailyLimit = *req.AutoRunDailyLimit
+	}
 	s.cfg.AI = nextAI
 	s.configMu.Unlock()
 	configPath := s.configPath

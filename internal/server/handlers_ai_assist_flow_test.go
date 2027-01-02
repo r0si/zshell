@@ -336,3 +336,108 @@ func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestAIAssistStatusAndOneShotUseEnabledProfileWithoutLegacyKey(t *testing.T) {
+	s := assistTestServer(t)
+	// Clear legacy key/switch so only the DB AIProviderProfile can satisfy AI assist.
+	s.cfg.AI.Enabled = false
+	s.cfg.AI.APIKey = ""
+	s.cfg.AI.Endpoint = ""
+	s.configPath = t.TempDir() + "/config.yaml"
+
+	srv, last := fakeProvider(t, http.StatusOK,
+		`{"choices":[{"message":{"content":"[{\"action\":\"Enumerate shares\",\"reason\":\"Host is online\",\"risk\":\"low\",\"command_hint\":\"net view\"}]"}}]}`)
+
+	if err := s.db.Create(&db.User{Username: "alice", Role: db.RoleAdmin, TenantID: 1, IsActive: true}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := s.db.Create(&db.Implant{
+		ID: "agent-prof-1", TenantID: 1, Hostname: "WEB-01", OS: "windows", Arch: "amd64", Status: "online",
+	}).Error; err != nil {
+		t.Fatalf("seed agent: %v", err)
+	}
+	if err := s.db.Create(&db.AIProviderProfile{
+		TenantID:  1,
+		Name:      "Primary Profile",
+		Provider:  "openai",
+		Model:     "profile-model-x",
+		Endpoint:  srv.URL + "/v1/chat/completions",
+		APIKey:    "sk-profile-secret",
+		Enabled:   true,
+		IsDefault: true,
+	}).Error; err != nil {
+		t.Fatalf("seed profile: %v", err)
+	}
+
+	c, w := assistCtx(http.MethodGet, "")
+	s.handleAIStatus(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+	var st struct {
+		Enabled      bool  `json:"enabled"`
+		HasAPIKey    bool  `json:"has_api_key"`
+		ProfileCount int64 `json:"profile_count"`
+	}
+	unmarshalData(t, w.Body.Bytes(), &st)
+	if !st.Enabled || !st.HasAPIKey || st.ProfileCount != 1 {
+		t.Fatalf("unexpected profile-backed AI status: %+v", st)
+	}
+
+	c, w = assistCtx(http.MethodPost, `{"agent_id":"agent-prof-1"}`)
+	s.handleAISuggestNextSteps(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("suggest-next-steps with profile = %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(*last, `"profile-model-x"`) {
+		t.Fatalf("expected request to use profile model, got: %s", *last)
+	}
+	if !strings.Contains(w.Body.String(), "Enumerate shares") {
+		t.Fatalf("expected suggestion in body: %s", w.Body.String())
+	}
+}
+
+func TestAIConfigAutopilotFieldsAndProfileOnlyEnable(t *testing.T) {
+	s := assistTestServer(t)
+	s.cfg.AI.Enabled = false
+	s.cfg.AI.APIKey = ""
+	s.configPath = t.TempDir() + "/config.yaml"
+	if err := s.db.Create(&db.User{Username: "alice", Role: db.RoleAdmin, TenantID: 1, IsActive: true}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	// Without any legacy key OR DB profile, enabling AI must still be rejected (400).
+	c, w := assistCtx(http.MethodPost, `{"enabled":true,"provider":"openai","model":"gpt-4o"}`)
+	s.handleAIConfig(c)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("enable without any key/profile = %d, want 400", w.Code)
+	}
+
+	// Out-of-range autopilot cooldown must be rejected (400).
+	c, w = assistCtx(http.MethodPost, `{"enabled":false,"provider":"openai","auto_run_cooldown_seconds":999999}`)
+	s.handleAIConfig(c)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cooldown = %d, want 400", w.Code)
+	}
+
+	// Seed an enabled profile -> now enabling AI + Autopilot without legacy api_key must succeed.
+	if err := s.db.Create(&db.AIProviderProfile{
+		TenantID: 1, Name: "Active", Provider: "openai", Model: "gpt-4o-mini",
+		APIKey: "sk-prof-1", Enabled: true, IsDefault: true,
+	}).Error; err != nil {
+		t.Fatalf("seed profile: %v", err)
+	}
+	c, w = assistCtx(http.MethodPost, `{"enabled":true,"provider":"openai","model":"gpt-4o-mini","auto_summarize_on_connect":true,"auto_triage_alerts":true,"auto_run_cooldown_seconds":180,"auto_run_daily_limit":25}`)
+	s.handleAIConfig(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save config with profile-only key = %d %s", w.Code, w.Body.String())
+	}
+
+	view := s.aiConfigPublicView()
+	if view["enabled"] != true || view["auto_summarize_on_connect"] != true || view["auto_triage_alerts"] != true {
+		t.Fatalf("public view missing autopilot booleans: %+v", view)
+	}
+	if view["auto_run_cooldown_seconds"] != 180 || view["auto_run_daily_limit"] != 25 {
+		t.Fatalf("public view missing autopilot limits: %+v", view)
+	}
+}
