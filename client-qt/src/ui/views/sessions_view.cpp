@@ -806,6 +806,14 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
         tr("配置管理（工作区）"));
 
     menu.addSeparator();
+    QAction* aiAnalyzeAct = menu.addAction(
+        theme::svgIcon(QStringLiteral("ai"), theme::Tokens::accent, 15),
+        tr("AI 协作分析（打开 AI 控制台）"));
+    QAction* aiSuggestAct = menu.addAction(
+        theme::svgIcon(QStringLiteral("ai"), theme::Tokens::textSecondary, 15),
+        tr("AI 推荐下一步"));
+
+    menu.addSeparator();
     // P2 interaction / media / browser automation actions are directly
     // reachable here (no need to open the workspace and switch to its tab).
     m_interactionActions = addInteractionActions(menu);
@@ -834,6 +842,10 @@ void SessionsView::onTableContextMenuRequested(const QPoint& pos) {
         emit openWorkspaceRequested(QStringLiteral("screen"), primary);
     } else if (chosen == manageAct) {
         emit openWorkspaceRequested(QStringLiteral("manage"), primary);
+    } else if (chosen == aiAnalyzeAct) {
+        emit askAiForBeaconRequested(primary.id);
+    } else if (chosen == aiSuggestAct) {
+        emit suggestNextStepsRequested(primary.id);
     } else if (runInteractionMenuAction(chosen, m_interactionActions, this, m_api, primary,
                                         [self](const QString& msg) {
                                             if (!self) return;

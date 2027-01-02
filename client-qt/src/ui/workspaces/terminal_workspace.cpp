@@ -15,6 +15,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputMethodEvent>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -270,7 +271,32 @@ void TerminalWorkspace::setupUi() {
     m_wechatContactsBtn->setToolTip(tr("下发 wechat_history 任务（filter=contacts），读取目标本机微信联系人"));
     connect(m_wechatContactsBtn, &QPushButton::clicked, this, &TerminalWorkspace::collectWechatContacts);
     quickRow->addWidget(m_wechatContactsBtn);
+
     quickRow->addStretch(1);
+
+    m_aiAnalyzeBtn = new QPushButton(tr("AI 分析"), toolbar);
+    m_aiAnalyzeBtn->setObjectName(QStringLiteral("terminalAiAnalyzeBtn"));
+    m_aiAnalyzeBtn->setProperty("variant", QStringLiteral("chip"));
+    m_aiAnalyzeBtn->setIcon(theme::svgIcon(QStringLiteral("ai"), theme::Tokens::accent, 13));
+    m_aiAnalyzeBtn->setIconSize(QSize(13, 13));
+    m_aiAnalyzeBtn->setFixedHeight(26);
+    m_aiAnalyzeBtn->setToolTip(tr("使用 AI 分析最近一条已完成任务的输出"));
+    connect(m_aiAnalyzeBtn, &QPushButton::clicked, this, &TerminalWorkspace::analyzeLastOutputWithAi);
+    quickRow->addWidget(m_aiAnalyzeBtn);
+
+    m_askAiBtn = new QPushButton(tr("问 AI"), toolbar);
+    m_askAiBtn->setObjectName(QStringLiteral("terminalAskAiBtn"));
+    m_askAiBtn->setProperty("variant", QStringLiteral("chip"));
+    m_askAiBtn->setFixedHeight(26);
+    m_askAiBtn->setToolTip(tr("携带当前 Beacon 上下文跳转 AI 控制台"));
+    connect(m_askAiBtn, &QPushButton::clicked, this, [this]() {
+        const QString host = m_beacon.hostname.isEmpty() ? m_beacon.id : m_beacon.hostname;
+        const QString prefill = m_lastCompletedTaskId.isEmpty()
+            ? tr("请分析主机 %1 (%2) 的当前状态并建议下一步操作。").arg(host, m_beacon.id)
+            : tr("请结合主机 %1 (%2) 最近任务 #%3 的输出，分析关键发现并建议下一步。").arg(host, m_beacon.id, m_lastCompletedTaskId);
+        emit askAiRequested(m_beacon.id, prefill);
+    });
+    quickRow->addWidget(m_askAiBtn);
 
     tbVBox->addLayout(quickRow);
 
@@ -827,6 +853,77 @@ void TerminalWorkspace::collectWechatContacts() {
         });
 }
 
+void TerminalWorkspace::analyzeLastOutputWithAi() {
+    if (!m_api) {
+        return;
+    }
+    if (m_lastCompletedTaskId.isEmpty()) {
+        appendOutput(tr("[AI 分析] 当前终端尚无已完成任务的输出可供分析。"), QStringLiteral("muted"));
+        return;
+    }
+    bool okNum = false;
+    const qint64 numericTaskId = m_lastCompletedTaskId.toLongLong(&okNum);
+    if (!okNum || numericTaskId <= 0) {
+        appendOutput(tr("[AI 分析] 任务 ID (%1) 无法提交分析。").arg(m_lastCompletedTaskId), QStringLiteral("muted"));
+        return;
+    }
+    appendOutput(tr("[AI 分析] 正在分析任务 #%1 的输出…").arg(numericTaskId), QStringLiteral("muted"));
+    QPointer<TerminalWorkspace> guard(this);
+    m_api->postJson(
+        QStringLiteral("/api/ai/analyze-result"),
+        QJsonObject{{QStringLiteral("task_id"), numericTaskId}},
+        [guard, numericTaskId](const QByteArray& body, int status, const QString& err) {
+            if (!guard) {
+                return;
+            }
+            if (!err.isEmpty() || status < 200 || status >= 300) {
+                QString reason = err;
+                if (reason.isEmpty()) {
+                    const QJsonObject errObj = QJsonDocument::fromJson(body).object();
+                    reason = errObj.value(QStringLiteral("error")).toString();
+                    if (reason.isEmpty()) reason = tr("HTTP %1").arg(status);
+                }
+                guard->appendOutput(tr("[AI 分析] 任务 #%1 分析失败: %2").arg(numericTaskId).arg(reason),
+                                    QStringLiteral("error"));
+                return;
+            }
+            const QJsonObject root = QJsonDocument::fromJson(body).object();
+            const QJsonObject data = root.value(QStringLiteral("data")).isObject()
+                ? root.value(QStringLiteral("data")).toObject()
+                : root;
+            const QJsonObject analysis = data.value(QStringLiteral("analysis")).isObject()
+                ? data.value(QStringLiteral("analysis")).toObject()
+                : data;
+
+            const QString summary = analysis.value(QStringLiteral("summary")).toString().trimmed();
+            guard->appendOutput(
+                summary.isEmpty()
+                    ? tr("[AI 分析 · 任务 #%1] 未返回摘要。").arg(numericTaskId)
+                    : tr("[AI 分析 · 任务 #%1] %2").arg(numericTaskId).arg(summary),
+                QStringLiteral("success"));
+
+            const QJsonArray highlights = analysis.value(QStringLiteral("highlights")).toArray();
+            for (const QJsonValue& v : highlights) {
+                if (!v.isObject()) continue;
+                const QJsonObject h = v.toObject();
+                const QString sev = h.value(QStringLiteral("severity")).toString(QStringLiteral("info")).toUpper();
+                const QString kind = h.value(QStringLiteral("kind")).toString(QStringLiteral("other"));
+                const QString text = h.value(QStringLiteral("text")).toString();
+                guard->appendOutput(
+                    QStringLiteral("  · [%1/%2] %3").arg(sev, kind, text),
+                    sev == QLatin1String("HIGH") ? QStringLiteral("error") : QStringLiteral("stdout"));
+            }
+
+            const QJsonArray nextSteps = analysis.value(QStringLiteral("next_steps")).toArray();
+            for (const QJsonValue& v : nextSteps) {
+                const QString step = v.toString().trimmed();
+                if (!step.isEmpty()) {
+                    guard->appendOutput(tr("  → 下一步: %1").arg(step), QStringLiteral("muted"));
+                }
+            }
+        });
+}
+
 bool TerminalWorkspace::exportLogToFile(const QString& filePath, QString* errorOut) {
     if (filePath.isEmpty()) {
         if (errorOut) {
@@ -1326,6 +1423,9 @@ void TerminalWorkspace::onTaskUpdated(const core::Task& task) {
 
     const bool hasId = !task.id.isEmpty();
     const bool isError = isErrorTaskStatus(task.status);
+    if (hasId && (isCompletedTaskStatus(task.status) || isError)) {
+        m_lastCompletedTaskId = task.id;
+    }
     const QString kind = isError ? QStringLiteral("error") : QStringLiteral("stdout");
 
     if (!task.output.isEmpty()) {

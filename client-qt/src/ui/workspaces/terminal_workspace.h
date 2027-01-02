@@ -76,6 +76,10 @@ public slots:
     void collectBrowserHistory();
     void collectQQContacts();
     void collectWechatContacts();
+    void analyzeLastOutputWithAi();
+
+signals:
+    void askAiRequested(const QString& beaconId, const QString& prefillPrompt);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -130,6 +134,8 @@ private:
     QPushButton* m_qqContactsBtn = nullptr;
     QPushButton* m_wechatContactsBtn = nullptr;
     QPushButton* m_browserHistoryBtn = nullptr;
+    QPushButton* m_aiAnalyzeBtn = nullptr;
+    QPushButton* m_askAiBtn = nullptr;
     QPushButton* m_clearBtn = nullptr;
     QPushButton* m_exportBtn = nullptr;
 
@@ -158,6 +164,7 @@ private:
 
     QStringList m_history;
     int m_historyIndex = 0;
+    QString m_lastCompletedTaskId;
     QString m_historyDraft;
 
     QHash<QString, QString> m_lastTaskOutput;

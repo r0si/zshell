@@ -63,6 +63,8 @@ public slots:
 signals:
     void beaconSelected(zshell::core::Beacon beacon);
     void openWorkspaceRequested(QString kind, zshell::core::Beacon beacon);
+    void askAiForBeaconRequested(const QString& beaconId);
+    void suggestNextStepsRequested(const QString& beaconId);
 
 private slots:
     void onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected);

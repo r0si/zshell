@@ -94,6 +94,7 @@ public:
     SessionsView* sessionsView() const;
     TopologyView* topologyView() const;
     ScreenWallView* screenWallView() const;
+    AiConsoleView* aiConsoleView() const;
 
     void setTrayEnabledForTesting(bool enabled);
     void resetForServerSwitch();
@@ -102,6 +103,11 @@ public:
 
 public slots:
     void toggleNavExpanded();
+    void openAiConsoleForBeacon(const QString& beaconId,
+                                const QString& prefillPrompt = {},
+                                bool autoSend = false);
+    void openAiAnalyzeTask(const QString& taskId, const QString& beaconId = {});
+    void openAiSuggestNextSteps(const QString& beaconId);
 
 signals:
     void domainChanged(zshell::ui::WorkDomain domain);

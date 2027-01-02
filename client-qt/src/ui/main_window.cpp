@@ -216,6 +216,12 @@ void MainWindow::setupUi() {
     m_sessionsView = new SessionsView(m_state, m_api, this);
     connect(m_sessionsView, &SessionsView::openWorkspaceRequested,
             this, &MainWindow::openBeaconWorkspace);
+    connect(m_sessionsView, &SessionsView::askAiForBeaconRequested,
+            this, [this](const QString& beaconId) {
+                openAiConsoleForBeacon(beaconId, {}, false);
+            });
+    connect(m_sessionsView, &SessionsView::suggestNextStepsRequested,
+            this, &MainWindow::openAiSuggestNextSteps);
 
     m_topologyView = new TopologyView(this);
     m_topologyView->setTransport(m_api);
@@ -730,6 +736,45 @@ ScreenWallView* MainWindow::screenWallView() const {
     return m_screenWallView;
 }
 
+AiConsoleView* MainWindow::aiConsoleView() const {
+    return m_aiConsoleView;
+}
+
+void MainWindow::openAiConsoleForBeacon(const QString& beaconId,
+                                        const QString& prefillPrompt,
+                                        bool autoSend) {
+    switchDomain(WorkDomain::AiConsole);
+    if (m_aiConsoleView) {
+        m_aiConsoleView->focusBeaconContext(beaconId, prefillPrompt, autoSend);
+    }
+    if (isVisible()) {
+        raise();
+        activateWindow();
+    }
+}
+
+void MainWindow::openAiAnalyzeTask(const QString& taskId, const QString& beaconId) {
+    switchDomain(WorkDomain::AiConsole);
+    if (m_aiConsoleView) {
+        m_aiConsoleView->analyzeTaskById(taskId, beaconId);
+    }
+    if (isVisible()) {
+        raise();
+        activateWindow();
+    }
+}
+
+void MainWindow::openAiSuggestNextSteps(const QString& beaconId) {
+    switchDomain(WorkDomain::AiConsole);
+    if (m_aiConsoleView) {
+        m_aiConsoleView->suggestNextStepsForBeacon(beaconId);
+    }
+    if (isVisible()) {
+        raise();
+        activateWindow();
+    }
+}
+
 void MainWindow::setTrayEnabledForTesting(bool enabled) {
     m_trayEnabledOverride = enabled;
 }
@@ -1090,6 +1135,10 @@ void MainWindow::openBeaconWorkspace(const QString& kind, const core::Beacon& be
 
     if (kind == QLatin1String("terminal")) {
         auto* terminal = new TerminalWorkspace(beacon, m_state, m_api, nullptr);
+        connect(terminal, &TerminalWorkspace::askAiRequested,
+                this, [this](const QString& beaconId, const QString& prefill) {
+                    openAiConsoleForBeacon(beaconId, prefill, false);
+                });
         openWorkspaceWindow(key, title, terminal, chrome);
         return;
     }

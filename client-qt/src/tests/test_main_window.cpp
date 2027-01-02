@@ -1,8 +1,10 @@
 #include <QtTest/QtTest>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -19,6 +21,9 @@
 #include "net/transport_iface.h"
 #include "ui/main_window.h"
 #include "ui/theme/light_palette.h"
+#include "ui/views/ai_console_view.h"
+#include "ui/views/sessions_view.h"
+#include "ui/workspaces/terminal_workspace.h"
 #include "ui/workspaces/workspace_window.h"
 
 namespace {
@@ -350,6 +355,35 @@ private slots:
         QCOMPARE(win.workspaceWindowCount(), 0);
         QVERIFY(!win.hasWorkspaceWindow(QStringLiteral("terminal:b1")));
         QVERIFY(win.workspaceWindow(QStringLiteral("terminal:b1")) == nullptr);
+    }
+
+    void openAiConsoleForBeaconRoutesFromTerminalAndSessions() {
+        zshell::core::AppState state;
+        zshell::core::Beacon b;
+        b.id = QStringLiteral("b-1");
+        b.hostname = QStringLiteral("HOST-1");
+        b.status = QStringLiteral("online");
+        state.setBeacons({b});
+
+        DummyTransport transport;
+        zshell::ui::MainWindow win(&state, &transport);
+
+        QVERIFY(win.aiConsoleView() != nullptr);
+        QCOMPARE(win.currentDomain(), zshell::ui::WorkDomain::Sessions);
+
+        win.openAiConsoleForBeacon(QStringLiteral("b-1"), QStringLiteral("analyze host"), false);
+        QCOMPARE(win.currentDomain(), zshell::ui::WorkDomain::AiConsole);
+        auto* combo = win.aiConsoleView()->findChild<QComboBox*>(QStringLiteral("aiBeaconCombo"));
+        auto* promptEdit = win.aiConsoleView()->findChild<QPlainTextEdit*>(QStringLiteral("aiPromptEdit"));
+        QVERIFY(combo && promptEdit);
+        QCOMPARE(combo->currentData().toString(), QStringLiteral("b-1"));
+        QCOMPARE(promptEdit->toPlainText(), QStringLiteral("analyze host"));
+
+        // Verify SessionsView signal routes directly to AiConsole.
+        win.switchDomain(zshell::ui::WorkDomain::Sessions);
+        QCOMPARE(win.currentDomain(), zshell::ui::WorkDomain::Sessions);
+        emit win.sessionsView()->askAiForBeaconRequested(QStringLiteral("b-1"));
+        QCOMPARE(win.currentDomain(), zshell::ui::WorkDomain::AiConsole);
     }
 };
 

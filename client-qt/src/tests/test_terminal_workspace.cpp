@@ -50,7 +50,11 @@ public:
     void postJson(const QString& path, const QJsonValue& body, zshell::net::ApiCallback cb) override {
         posts.append({path, body});
         if (cb) {
-            cb(QByteArrayLiteral("{\"task_id\":\"t-1\"}"), nextPostStatus, nextPostError);
+            if (postResponses.contains(path)) {
+                cb(postResponses.value(path), nextPostStatus, nextPostError);
+            } else {
+                cb(QByteArrayLiteral("{\"task_id\":\"t-1\"}"), nextPostStatus, nextPostError);
+            }
         }
     }
     void putJson(const QString&, const QJsonValue&, zshell::net::ApiCallback) override {}
@@ -59,6 +63,7 @@ public:
 
     int nextPostStatus = 200;
     QString nextPostError;
+    QHash<QString, QByteArray> postResponses;
     QList<RecordedPost> posts;
 
 private:
@@ -546,6 +551,63 @@ private slots:
         QTest::keyClick(output, Qt::Key_Delete);
         QCOMPARE(term.currentInputText(), QStringLiteral("Zbc"));
         QVERIFY(output->toPlainText().endsWith(QStringLiteral("WIN-DC01> Zbc")));
+    }
+
+    void aiAnalyzeLastOutputAndAskAiSignalWorkWithinMinWidth() {
+        zshell::core::AppState state;
+        RecordingTransport transport;
+        transport.postResponses.insert(
+            QStringLiteral("/api/ai/analyze-result"),
+            QByteArrayLiteral("{\"success\":true,\"data\":{\"analysis\":{"
+                              "\"summary\":\"Host has Windows Defender active.\","
+                              "\"highlights\":[{\"kind\":\"av\",\"severity\":\"high\",\"text\":\"MsMpEng.exe running\"}],"
+                              "\"next_steps\":[\"Use quiet recon tools\"]}}}"));
+        const auto beacon = makeBeacon(QStringLiteral("b-ai-term"));
+        zshell::ui::TerminalWorkspace term(beacon, &state, &transport);
+
+        // Toolbar must keep TerminalWorkspace compact (<= 760px) and free of inline styles.
+        QVERIFY2(term.minimumSizeHint().width() <= 760,
+                 qPrintable(QStringLiteral("TerminalWorkspace min width too large: %1").arg(term.minimumSizeHint().width())));
+        for (QWidget* w : term.findChildren<QWidget*>()) {
+            QVERIFY2(w->styleSheet().isEmpty(), qPrintable(QStringLiteral("Inline stylesheet on: ") + w->objectName()));
+        }
+
+        auto* analyzeBtn = term.findChild<QPushButton*>(QStringLiteral("terminalAiAnalyzeBtn"));
+        auto* askAiBtn = term.findChild<QPushButton*>(QStringLiteral("terminalAskAiBtn"));
+        auto* output = term.findChild<QPlainTextEdit*>(QStringLiteral("terminalOutputView"));
+        QVERIFY(analyzeBtn && askAiBtn && output);
+
+        // Emit a completed task for this beacon so m_lastCompletedTaskId is recorded.
+        state.handleWsFrame(QStringLiteral("task_update"), QJsonObject{
+            {QStringLiteral("agent_id"), QStringLiteral("b-ai-term")},
+            {QStringLiteral("task_id"), 77},
+            {QStringLiteral("task_type"), QStringLiteral("shell")},
+            {QStringLiteral("status"), QStringLiteral("completed")},
+            {QStringLiteral("result"), QStringLiteral("MsMpEng.exe 1234")},
+        });
+        term.flushOutputNow();
+
+        transport.posts.clear();
+        analyzeBtn->click();
+        term.flushOutputNow();
+
+        bool sawAnalyze = false;
+        for (const auto& p : transport.posts) {
+            if (p.path == QLatin1String("/api/ai/analyze-result")) {
+                QCOMPARE(p.body.toObject().value(QStringLiteral("task_id")).toInt(), 77);
+                sawAnalyze = true;
+            }
+        }
+        QVERIFY(sawAnalyze);
+        const QString text = output->toPlainText();
+        QVERIFY(text.contains(QStringLiteral("AI 分析")));
+        QVERIFY(text.contains(QStringLiteral("Windows Defender active")));
+        QVERIFY(text.contains(QStringLiteral("MsMpEng.exe running")));
+
+        QSignalSpy askSpy(&term, &zshell::ui::TerminalWorkspace::askAiRequested);
+        askAiBtn->click();
+        QCOMPARE(askSpy.count(), 1);
+        QCOMPARE(askSpy.at(0).at(0).toString(), QStringLiteral("b-ai-term"));
     }
 };
 
